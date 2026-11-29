@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["01"]
 ---
 
 # 03: R2 — parent edit cap becomes 2 files within the 20-line total budget (pi + Vibe)
 
 **Blocked by:** 01
-**Status:** ready
+**Status:** done
 
 ## What to build
 

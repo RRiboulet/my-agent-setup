@@ -283,7 +283,7 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 			nestedCall("cm-w", 8, "edit", { path: "src/two.ts", oldText: "x", newText: "y" }),
 		);
 		assert.equal(secondNestedEdit, undefined);
-		assert.ok(host.notifications.some((n) => n.type === "warning" && /at most 1 file/i.test(n.message)));
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /at most 2 file/i.test(n.message)));
 		assert.equal(await host.fire("tool_call", nestedCall("cm-w", 9, "read", { path: "src/three.ts" })), undefined);
 		await host.fire(
 			"tool_result",
@@ -294,7 +294,7 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 			nestedCall("cm-w", 10, "edit", { path: "src/three.ts", oldText: "x", newText: "y" }),
 		)) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(thirdNestedEdit?.block, true);
-		assert.match(thirdNestedEdit?.reason ?? "", /at most 1 file/i);
+		assert.match(thirdNestedEdit?.reason ?? "", /at most 2 file/i);
 
 		// Nested read-only bash allowed; nested mutating/test bash blocked
 		assert.equal(
