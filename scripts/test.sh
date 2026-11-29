@@ -17,6 +17,16 @@ stale_root=""
 stale_root_owned=""
 stale_parent_orig=""
 
+# The nested stale layout roots the checkout one level deeper inside its own
+# root (/opt/agent-setup-vibe/my-agent-setup/...), which has no unique-name
+# freedom: the leaf directory must be called exactly my-agent-setup for the
+# recorded stale target to name it. The leaf is therefore claimed atomically
+# with plain mkdir - a run that loses it (a real old layout, a competitor)
+# simply skips the live case instead of touching the directory.
+nested_root=""
+nested_root_owned=""
+nested_parent_orig=""
+
 # provision_stale_root <root> - create <root> for the live stale-link case and
 # mark it owned only when this invocation created it. Only the shared parent
 # is provisioned (created with mkdir -p if absent, made writable with a sudo
@@ -59,7 +69,44 @@ release_stale_root() {
 	stale_parent_orig=""
 }
 
-trap 'rm -rf "$WORK"; release_stale_root' EXIT
+# provision_nested_root - create /opt/agent-setup-vibe/my-agent-setup for the
+# live nested stale-link case and mark it owned only when this invocation
+# created it. The same protocol as provision_stale_root, one level down: only
+# the parent /opt/agent-setup-vibe is provisioned (created with sudo mkdir -p
+# if absent, made writable with a sudo chown if needed; /opt itself is never
+# touched) and never claimed or removed; the fixed-name leaf is then created
+# with plain mkdir, so a directory already there - a real old layout or
+# another run's claim - is never claimed or removed.
+provision_nested_root() {
+	nested_root_owned=""
+	nested_parent_orig=""
+	nested_root="/opt/agent-setup-vibe/my-agent-setup"
+	if [ ! -d /opt/agent-setup-vibe ] && ! mkdir -p /opt/agent-setup-vibe 2>/dev/null; then
+		sudo -n mkdir -p /opt/agent-setup-vibe 2>/dev/null || return 1
+	fi
+	if [ ! -w /opt/agent-setup-vibe ]; then
+		nested_parent_orig="$(stat -c '%U:%G' /opt/agent-setup-vibe 2>/dev/null || true)"
+		sudo -n chown "$(id -u):$(id -g)" /opt/agent-setup-vibe 2>/dev/null || return 1
+	fi
+	mkdir "$nested_root" 2>/dev/null || return 1
+	nested_root_owned=1
+}
+
+# release_nested_root - remove the nested leaf only when this run created it,
+# and restore the parent's ownership if provisioning had to change it.
+release_nested_root() {
+	if [ -n "$nested_root_owned" ] && [ -d "$nested_root" ]; then
+		rm -rf "$nested_root" 2>/dev/null ||
+			sudo -n rm -rf "$nested_root" 2>/dev/null || true
+	fi
+	if [ -n "$nested_parent_orig" ] && [ -d /opt/agent-setup-vibe ]; then
+		sudo -n chown "$nested_parent_orig" /opt/agent-setup-vibe 2>/dev/null || true
+	fi
+	nested_root_owned=""
+	nested_parent_orig=""
+}
+
+trap 'rm -rf "$WORK"; release_stale_root; release_nested_root' EXIT
 
 export HOME="$WORK/home"
 export XDG_STATE_HOME="$WORK/state"
@@ -526,6 +573,104 @@ EOF
 	else
 		printf 'note: could not create %s (no write access and no passwordless sudo); live stale-link case skipped\n' "$stale_root" >&2
 	fi
+
+	# Nested stale links: one earlier layout nested the checkout inside the
+	# vibe root (/opt/agent-setup-vibe/my-agent-setup/...), so the recorded
+	# target carries one extra directory component before the managed subpath.
+	# Dangling first: only the recorded target names the layout, so migration
+	# must not need --force here either.
+	nest_home="$WORK/stale-nested-home"
+	mkdir -p "$nest_home/.agents/skills" "$nest_home/.vibe/plugins"
+	ln -s /opt/agent-setup-vibe/my-agent-setup/skills/tdd "$nest_home/.agents/skills/tdd"
+	ln -s /opt/agent-setup-vibe/my-agent-setup/vibe-plugin "$nest_home/.vibe/plugins/my-agent-vibe"
+	out="$(env HOME="$nest_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe 2>&1)" ||
+		fail "install refused a dangling nested stale managed link"
+	printf '%s\n' "$out" | grep -q 'migrating stale tdd link' ||
+		fail "the dangling nested stale skill link was not reported as migrated"
+	printf '%s\n' "$out" | grep -q 'migrating stale plugin link' ||
+		fail "the dangling nested stale plugin link was not reported as migrated"
+	[ "$(readlink "$nest_home/.agents/skills/tdd")" = "$REPO/skills/tdd" ] ||
+		fail "the dangling nested stale skill link was not relinked to this checkout"
+	[ -f "$nest_home/.agents/skills/tdd/SKILL.md" ] ||
+		fail "the migrated nested skill link does not resolve"
+	[ "$(readlink "$nest_home/.vibe/plugins/my-agent-vibe")" = "$REPO/vibe-plugin" ] ||
+		fail "the dangling nested stale plugin link was not relinked to this checkout"
+	[ -f "$nest_home/.vibe/plugins/my-agent-vibe/plugin.json" ] ||
+		fail "the migrated nested plugin link does not resolve"
+	ok "install migrates dangling nested stale managed links without --force"
+
+	# Live nested stale links: the nested layout exists on disk. Like the live
+	# flat case above, the link is replaced and the old layout's files are
+	# left untouched; the fixed-name nested root means the case is skipped
+	# whenever the name is already taken - by a real old layout or a rival
+	# run - rather than claiming it.
+	if provision_nested_root; then
+		live_nest_home="$WORK/stale-nested-live-home"
+		mkdir -p "$live_nest_home/.agents/skills" "$live_nest_home/.vibe/plugins" \
+			"$nested_root/skills/tdd" "$nested_root/vibe-plugin"
+		printf 'stale-layout\n' >"$nested_root/skills/tdd/SKILL.md"
+		printf '%s\n' '{"name": "stale-layout"}' >"$nested_root/vibe-plugin/plugin.json"
+		ln -s "$nested_root/skills/tdd" "$live_nest_home/.agents/skills/tdd"
+		ln -s "$nested_root/vibe-plugin" "$live_nest_home/.vibe/plugins/my-agent-vibe"
+		quiet env HOME="$live_nest_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe ||
+			fail "install refused a live nested stale managed link"
+		[ "$(readlink "$live_nest_home/.agents/skills/tdd")" = "$REPO/skills/tdd" ] ||
+			fail "the live nested stale skill link was not relinked to this checkout"
+		cmp -s "$live_nest_home/.agents/skills/tdd/SKILL.md" "$REPO/skills/tdd/SKILL.md" ||
+			fail "the migrated nested skill link does not read this checkout's skill"
+		[ "$(readlink "$live_nest_home/.vibe/plugins/my-agent-vibe")" = "$REPO/vibe-plugin" ] ||
+			fail "the live nested stale plugin link was not relinked to this checkout"
+		cmp -s "$live_nest_home/.vibe/plugins/my-agent-vibe/plugin.json" "$REPO/vibe-plugin/plugin.json" ||
+			fail "the migrated nested plugin link does not read this checkout's plugin"
+		[ "$(cat "$nested_root/skills/tdd/SKILL.md")" = "stale-layout" ] ||
+			fail "migration removed the nested old layout's files"
+		ok "install migrates live nested stale managed links and leaves the old layout alone"
+		release_nested_root
+	else
+		printf 'note: could not create %s (no write access and no passwordless sudo, or the name is taken); live nested stale-link case skipped\n' "/opt/agent-setup-vibe/my-agent-setup" >&2
+	fi
+
+	# Negative control: the nested alternative is exact. A look-alike package
+	# name (my-agent-setup-evil) keeps the foreign-entry refusal - a naive
+	# prefix or glob match would migrate it.
+	ev_home="$WORK/stale-nested-evil-home"
+	mkdir -p "$ev_home/.agents/skills" "$ev_home/.vibe/plugins" \
+		"$WORK/evil-nested-tdd" "$WORK/evil-nested-plugin"
+	printf 'mine\n' >"$WORK/evil-nested-tdd/SKILL.md"
+	printf 'foreign\n' >"$WORK/evil-nested-plugin/plugin.json"
+	ln -s /opt/agent-setup-vibe/my-agent-setup-evil/skills/tdd "$ev_home/.agents/skills/tdd"
+	ln -s /opt/agent-setup-vibe/my-agent-setup-evil/vibe-plugin "$ev_home/.vibe/plugins/my-agent-vibe"
+	if env HOME="$ev_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe >"$WORK/stale-evil.out" 2>&1; then
+		fail "a my-agent-setup-evil nested link was migrated without --force"
+	fi
+	[ "$(cat "$WORK/evil-nested-tdd/SKILL.md")" = "mine" ] ||
+		fail "the my-agent-setup-evil skill link was modified"
+	[ "$(cat "$WORK/evil-nested-plugin/plugin.json")" = "foreign" ] ||
+		fail "the my-agent-setup-evil plugin link was modified"
+	grep -q 'use --force' "$WORK/stale-evil.out" ||
+		fail "the my-agent-setup-evil refusal did not say how to proceed"
+	ok "a my-agent-setup-evil nested stale-shape link stays refused without --force"
+
+	# Negative control: deeper paths stay foreign too - only exactly one
+	# directory level (my-agent-setup) between the root and the managed
+	# subpath is the old layout's shape.
+	deep_home="$WORK/stale-nested-deep-home"
+	mkdir -p "$deep_home/.agents/skills" "$deep_home/.vibe/plugins" \
+		"$WORK/deep-nested-tdd" "$WORK/deep-nested-plugin"
+	printf 'mine\n' >"$WORK/deep-nested-tdd/SKILL.md"
+	printf 'foreign\n' >"$WORK/deep-nested-plugin/plugin.json"
+	ln -s /opt/agent-setup-vibe/my-agent-setup/nested/skills/tdd "$deep_home/.agents/skills/tdd"
+	ln -s /opt/agent-setup-vibe/my-agent-setup/nested/vibe-plugin "$deep_home/.vibe/plugins/my-agent-vibe"
+	if env HOME="$deep_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe >"$WORK/stale-deep.out" 2>&1; then
+		fail "a stale-shape link deeper than the nested managed shape was migrated"
+	fi
+	[ "$(cat "$WORK/deep-nested-tdd/SKILL.md")" = "mine" ] ||
+		fail "the deeper nested skill link was modified"
+	[ "$(cat "$WORK/deep-nested-plugin/plugin.json")" = "foreign" ] ||
+		fail "the deeper nested plugin link was modified"
+	grep -q 'use --force' "$WORK/stale-deep.out" ||
+		fail "the deeper-path refusal did not say how to proceed"
+	ok "a stale-shape link one level deeper than the nested managed shape stays refused"
 
 	# Control: a foreign link at the same names keeps the normal refusal.
 	fr_home="$WORK/stale-foreign-home"

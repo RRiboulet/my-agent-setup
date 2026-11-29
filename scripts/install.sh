@@ -234,10 +234,16 @@ is_our_copy() {
 # is_stale_managed_link <link> <managed-subpath>
 # Exit 0 when <link> is a symlink whose recorded target is exactly
 # <stale-root>/<managed-subpath> for one of the roots above - "skills/<name>"
-# for a skill link, "vibe-plugin" for the plugin. Only the target string is
-# examined, so a live and a dangling stale link behave the same, and a link
-# into one of these roots that does not have the managed shape (or points
-# anywhere else at all) is not stale-managed.
+# for a skill link, "vibe-plugin" for the plugin. One earlier layout nested
+# the checkout one level deeper inside the vibe root
+# (/opt/agent-setup-vibe/my-agent-setup/...), so an exact alternative
+# <stale-root>/my-agent-setup/<managed-subpath> is accepted too. The nested
+# name must match exactly, so a look-alike directory (my-agent-setup-evil)
+# and anything deeper than one level before the managed subpath are not
+# stale-managed. Only the target string is examined, so a live and a
+# dangling stale link behave the same, and a link into one of these roots
+# that does not have the managed shape (or points anywhere else at all) is
+# not stale-managed.
 is_stale_managed_link() {
 	[ -L "$1" ] || return 1
 	local target rest
@@ -256,7 +262,7 @@ is_stale_managed_link() {
 			;;
 		*) return 1 ;;
 	esac
-	[ "$rest" = "$2" ]
+	[ "$rest" = "$2" ] || [ "$rest" = "my-agent-setup/$2" ]
 }
 
 backup_root="${XDG_STATE_HOME:-$HOME/.local/state}/agent-skills/backups/$(date +%Y%m%d-%H%M%S)"

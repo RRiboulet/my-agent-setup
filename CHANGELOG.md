@@ -6,6 +6,20 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Fixed:
+
+- **Nested stale managed links are migrated too (#PR, `scripts/install.sh`,
+  `scripts/test.sh`, `docs/harness/vibe.md`).** One earlier layout nested the
+  checkout one level deeper inside the vibe root, so a link through
+  `/opt/agent-setup-vibe/my-agent-setup/...` (skill or plugin, live or
+  dangling) carries one extra directory component before the managed subpath
+  and was refused without `--force` even though this installer had made it.
+  The stale-link allowlist now also accepts the exact nested shape
+  (`<root>/my-agent-setup/<managed-subpath>`); a look-alike name
+  (`my-agent-setup-evil`) and anything deeper than that one nested level
+  still keep the foreign-entry refusal. Pinned red-first by dangling, live,
+  and negative-control cases in `scripts/test.sh`.
+
 ## v2.2.1 — 2026-11-29
 
 Added:
