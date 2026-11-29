@@ -43,7 +43,9 @@ Keeping them *inside* the repo matters: project trust in
 `~/.pi/agent/trust.json` is keyed on `/workspace` and inherited by
 descendants, so a worktree under `/workspace` loads this repo's project
 extensions and skills. A worktree outside the repo (e.g. in `/tmp`) is a
-different project and may not load them in headless mode.
+different project and may not load them in headless mode. (Vibe: Vibe's
+`enter_worktree`/`start_session` tools create and trust their own worktrees;
+plain-git worktrees still belong under `.worktrees/`.)
 
 Before creating the first one, make sure the ignore entry exists (idempotent).
 The guard resolves the **main** checkout root first: this section is the first
@@ -142,5 +144,7 @@ inside the tree being removed.
   lives under the agent dir, outside this repo - so the `.worktrees/`
   convention here does not apply to it.
 - `repo-explorer` (`/explore`) reads another branch's files without any
-  checkout - prefer it for read-only review.
-- `/review` folder mode already covers reviewing a worktree directory.
+  checkout - prefer it for read-only review. (Vibe: no port; `git show
+  <branch>:<path>` covers it.)
+- `/review` folder mode already covers reviewing a worktree directory (Vibe:
+  the `review-change` skill).

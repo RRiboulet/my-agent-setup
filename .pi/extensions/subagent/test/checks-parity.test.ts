@@ -34,9 +34,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-const REPO_ROOT = path.resolve(new URL("../../../..", import.meta.url).pathname);
+const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 const AGENTS = readFileSync(path.join(REPO_ROOT, "AGENTS.md"), "utf8");
 const WORKFLOW = readFileSync(path.join(REPO_ROOT, ".github", "workflows", "checks.yml"), "utf8");
 
@@ -55,8 +56,8 @@ const AGENTS_PREP = new Map([
 /** Prep, on the CI side: runnable setup whose exit status is not a verdict on the change. */
 const CI_PREP = new Map([
 	[
-		"npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@1.6.1",
-		"install pi, because setup-deps.sh links the globally installed packages",
+		'bash .devcontainer/resolve-agent-versions.sh && npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@$(cat .devcontainer/pi-cli.resolved)"',
+		"resolve and install the recorded pi release, because setup-deps.sh links the globally installed packages",
 	],
 	["git fetch origin dev", "the branch-base gate compares against origin/dev"],
 	[

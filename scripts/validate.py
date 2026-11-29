@@ -208,7 +208,14 @@ def check_scripts(skill: Skill, errors: list[str]) -> None:
 
 def check_links(errors: list[str]) -> None:
     for md in sorted(REPO.rglob("*.md")):
-        if ".git" in md.parts:
+        # Skip .git (repository data) and .worktrees/ (live agent checkouts).
+        # .worktrees/ is gitignored and holds throwaway per-session trees: a
+        # stale host worktree carries links that moved on its branch, and a
+        # live worker's node_modules ships upstream READMEs — neither is this
+        # repository's documentation, so neither belongs in the repo-wide
+        # link gate (which otherwise goes red inside the devcontainer, where
+        # the mounted checkout keeps the host's worktrees).
+        if ".git" in md.parts or ".worktrees" in md.parts:
             continue
         text = md.read_text(encoding="utf-8")
         text = re.sub(r"```.*?```", "", text, flags=re.S)

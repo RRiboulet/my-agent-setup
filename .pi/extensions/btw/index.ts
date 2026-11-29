@@ -776,11 +776,12 @@ export default function btwExtension(pi: ExtensionAPI): void {
 			// The indent the transcript gives a code block, when the session
 			// moved it away from pi-tui's default.
 			codeBlockIndent: settings.markdown?.codeBlockIndent,
-			// The main loop forwards these so the provider maps thinking and
-			// attributes the request identically; see request.ts.
+			// The main loop forwards these so the provider maps thinking
+			// identically; see request.ts. (Attribution needs no setting
+			// since pi 1.7.0: the identity pi attaches is unconditional, so
+			// request.ts mirrors its headers unconditionally too.)
 			thinkingBudgets: settings.thinkingBudgets,
 			thinkingLevel: pi.getThinkingLevel(),
-			enableInstallTelemetry: settings.enableInstallTelemetry === true,
 		};
 	};
 	const stopActive = async (): Promise<void> => {

@@ -1,8 +1,8 @@
-# Harness Compatibility Matrix (`pi`)
+# Harness Compatibility Matrix
 
-`my-agent-setup` supports the **`pi` coding agent**. Canonical skills live in [`skills/`](../skills/) and `pi` extensions in `.pi/extensions/`. [`scripts/install.sh`](../scripts/install.sh) can also symlink the skill stack into other skill-directories (Codex, Claude Code, OpenCode, Cursor, Gemini CLI, or any `--target DIR`).
+`my-agent-setup` supports the **`pi` coding agent** (the canonical harness) and **Mistral Vibe**. The canonical skills live in [`skills/`](../skills/) and are shared by both; `pi` extensions live in `.pi/extensions/` and the Vibe plugin in [`vibe-plugin/`](../vibe-plugin/). [`scripts/install.sh`](../scripts/install.sh) can also symlink the skill stack into other skill-directories (Codex, Claude Code, OpenCode, Cursor, Gemini CLI, or any `--target DIR`).
 
-> Checked against the harness's current behavior in this repository. Where upstream documentation disagrees with an implementation detail here, verify with the harness's live `--help` or `scripts/test.sh`.
+> Checked against the harnesses' current behavior in this repository. Where upstream documentation disagrees with an implementation detail here, verify with the harness's live `--help` or `scripts/test.sh`. The complete Vibe path — install, waves, gates, model ladder, containers, kit recipe — is documented in [`harness/vibe.md`](harness/vibe.md).
 
 ---
 
@@ -30,6 +30,22 @@
    - **Single checkout on a host:** remove any `git:` install and use `pi install /path/to/my-agent-setup`.
    - **Linked worktrees on a host:** run [`bin/pi-agent-dir`](../bin/pi-agent-dir) (`--shell` installs the `~/.bashrc` hook; `--check` verifies trust/settings; `--print` prints the per-checkout agent dir without `.packages`). For non-login launchers (tmux, CI, cron, editor tasks), invoke [`bin/pi-wrapped`](../bin/pi-wrapped) instead of `pi`, or pass `PI_CODING_AGENT_DIR="$(bin/pi-agent-dir --print)"` explicitly.
    - **Devcontainer:** [`.devcontainer/devcontainer.json`](../.devcontainer/devcontainer.json) sets a dedicated `PI_CODING_AGENT_DIR` on a private volume with no `.packages`, and `postCreate.sh` seeds settings and [`mcp/catalogue.json`](../mcp/catalogue.json).
+
+### Mistral Vibe
+
+One command sets up everything except credentials (deep dive: [`harness/vibe.md`](harness/vibe.md)):
+
+```bash
+bash scripts/install.sh --vibe          # skills -> ~/.agents/skills, routing snippet
+                                       # -> ~/.vibe/AGENTS.md, plugin -> ~/.vibe/plugins/
+                                       # (symlink; junction on Windows; --copy fallback),
+                                       # CLI via 'uv tool install --python 3.14 mistral-vibe'
+bash scripts/install.sh --vibe --uninstall   # removes exactly what it installed (CLI stays)
+```
+
+- The plugin (`my-agent-vibe`) provides `/orchestrate`, the role profiles, and the commit/verification gates; `/plugins` lists it after a fresh session (or `/reload-plugins`).
+- `~/.vibe/config.toml` is never touched — model selection stays with the user; the Vibe Desktop app shares `~/.vibe` and inherits the setup.
+- The installer is idempotent (re-run refreshes the snippet block, keeps correct links); a foreign plugin entry is refused without `--force`. MCP servers are documented, not installed (`vibe mcp add figma …`, `vibe mcp add playwright …`).
 
 ### Other harnesses
 
@@ -76,6 +92,17 @@ All **32 skills** live in [`skills/`](../skills/): **8 user-invoked** (`disable-
 | 31 | `worktree` | Model (`worktree`) | `.worktrees/<slug>` lifecycle; `pi` child runs inside `.worktrees/` must use `bin/pi-agent-dir` / `bin/pi-wrapped`. |
 | 32 | `writing-for-agents` | Model (`writing-for-agents`) | Authoring guide for skills, `AGENTS.md`, and pointer docs (`references/skill-mechanics.md`). |
 
+### The 32 skills on Mistral Vibe
+
+All **32 skills work on Vibe**: the library is the same (loaded from `~/.agents/skills` via the routing snippet), invocation is `/name` rather than `pi`'s `/skill:<name>`, and Vibe honors `disable-model-invocation`, so the 8 user-invoked skills keep their user-only contract (settled by direct evidence — no `user-invocable` frontmatter key was needed, and `scripts/validate.py` stays untouched). Prose notes that were pi-specific carry `(Vibe: …)` equivalents beside them. Two skills are **pi-harness-specific** and are marked so in their descriptions:
+
+| Skill | On Vibe |
+|---|---|
+| `add-model` | No role — Vibe models live in its config (`[[models]]`/`[[providers]]`), not a provider extension. |
+| `native-web-search` | No role — Vibe ships a built-in web search connector. |
+
+The rest work unchanged or with the annotated adjustments: `handoff`/`recall` read Vibe session storage under `~/.vibe`, `teach` uses `~/.vibe/learning/<topic-slug>`, `librarian` wants `LIBRARIAN_CACHE_ROOT` (no pi agent dir exists), and `worktree`/`implement-spec` map to Vibe's native worktrees. The scan behind the annotations is recorded in [`vibe-plugin/docs/skill-porting-notes.md`](../vibe-plugin/docs/skill-porting-notes.md).
+
 ---
 
 ## 3. Extensions compatibility matrix
@@ -95,6 +122,23 @@ All **32 skills** live in [`skills/`](../skills/): **8 user-invoked** (`disable-
 | `mcp-catalogue` | `.pi/extensions/mcp-catalogue.ts` | `/mcp-catalogue` installs `mcp/catalogue.json` (Figma, Playwright) into `<agent dir>/mcp.json` |
 | `native-web-search` | `.pi/extensions/native-web-search.ts` | Registers `web_search` tool backed by `skills/native-web-search/search.mjs` |
 | `opencode-go-provider` | `.pi/extensions/opencode-go-provider/index.ts` | `opencode-go` `/model` provider and usage budget widget |
+
+### Mistral Vibe plugin (`vibe-plugin/`, Agent Plugins 1.0)
+
+The orchestrator layer ported to Vibe's declarative surfaces — no code extensions; the plugin is skills + agent profiles + fail-open hooks, installed by linking into `~/.vibe/plugins/`:
+
+| Component | Path | Purpose |
+|---|---|---|
+| Manifest | `vibe-plugin/plugin.json` | Agent Plugins 1.0 manifest; the `ai.mistral.vibe` extension carries hooks and agents |
+| `/orchestrate` wave skill | `vibe-plugin/skills/orchestrate/SKILL.md` | Wave dispatcher (`start`/`status`/`abort`), driven by `.vibe/wave.json` |
+| Frontier calculator | `vibe-plugin/skills/orchestrate/scripts/frontier.mjs` | Ready-frontier computation over `blocked-by` DAGs; cycle/dangling detection |
+| Role profiles | `vibe-plugin/ai.mistral.vibe/agents/*.toml` | `coder`, `reviewer`, `security-reviewer`, `explore` — each pinned to the model ladder |
+| Commit gate | `vibe-plugin/ai.mistral.vibe/scripts/commit-gate.mjs` | `pre_tool`: while a wave is active, `git commit` requires a `ready_to_commit` ticket |
+| Verification gate | `vibe-plugin/ai.mistral.vibe/scripts/verify-gate.mjs` | `post_agent`: parks until children settle and tickets are terminal, then runs `verifyCommand` |
+| Hook wiring | `vibe-plugin/ai.mistral.vibe/hooks.toml` | Declarative registration of both gates (timeouts, match rules) |
+| Tests | `vibe-plugin/tests/*.test.mjs` | `node --test` suites: frontier, both gates, agent profiles |
+
+Gate and wave semantics, the ticket contract, and the model ladder: [`harness/vibe.md`](harness/vibe.md).
 
 ---
 
@@ -116,12 +160,14 @@ The harness implements the **Pragmatic Orchestrator** split in-process: keep con
 | **Worker exemption** | Processes with `PI_ORCHESTRATOR_ROLE=worker` (`isDelegatedWorker === true`) are inert |
 | **Telemetry & extras** | `/gate`, settlement gate (`openTodos`, `repeatedFailure`, `verification.command`), loop breaker, `advisor`, `orchestrator_override`, `orchestrator_compact-snapshot` |
 
-For deep dives on the `pi` internals, see [`docs/harness/extensions.md`](harness/extensions.md), [`docs/harness/subagents.md`](harness/subagents.md), [`docs/harness/reviews.md`](harness/reviews.md), [`docs/harness/skills.md`](harness/skills.md), and [`docs/harness/workflow-schema.md`](harness/workflow-schema.md).
+For deep dives on the `pi` internals, see [`docs/harness/extensions.md`](harness/extensions.md), [`docs/harness/subagents.md`](harness/subagents.md), [`docs/harness/reviews.md`](harness/reviews.md), [`docs/harness/skills.md`](harness/skills.md), and [`docs/harness/workflow-schema.md`](harness/workflow-schema.md). For the complete Vibe path (install, waves, gates, model ladder, ssh+tmux, the devcontainer, and the kit recipe), see [`docs/harness/vibe.md`](harness/vibe.md).
 
 ---
 
 ## 5. Known limitations & unsupported features
 
 - **Project trust boundary:** project-local `.pi/settings.json`, `.pi/mcp.json`, and `.pi/orchestrator.json` (`verification.command`, `advisor`, `delegation` project overrides) are ignored silently until project trust is granted.
-- **Worktree duplicate-tool trap:** launching `pi` inside a linked `.worktrees/<slug>` with a package-installed `PI_CODING_AGENT_DIR` exits `1` on duplicate tool registration; always use `bin/pi-agent-dir` / `bin/pi-wrapped` or `.devcontainer/`.
+- **Worktree duplicate-tool trap:** launching `pi` inside a linked `.worktrees/<slug>` with a package-installed `PI_CODING_AGENT_DIR` exits `1` on duplicate tool registration; always use `bin/pi-agent-dir` / `bin/pi-wrapped` or `.devcontainer/`. (Vibe has no code extensions to double-register, so the trap does not exist there.)
 - **`native-web-search` credentials:** requires `BRAVE_API_KEY`, OpenRouter, Anthropic, or OpenAI-Codex auth (`opencode-go` models cannot execute hosted web search).
+- **Vibe runs no `pi` extension code:** the 11 `.pi/extensions/` are `pi`-specific. On Vibe only the plugin's declarative surfaces exist (`/orchestrate` wave skill, four role profiles, two fail-open gates); the full settlement state machine (evidence re-arming, loop breaker, advisor second opinions, file locks) and the parent's hard delegation enforcement (edit caps, discovery budgets, steer-to-unlock) are deliberately not ported — Vibe's built-in 3-denies-per-turn budget is the `attemptCap` analog. Per-role model routing exists, but there is no per-turn turn classifier or ladder override chain.
+- **Vibe waves are in-session only:** there is no scripted `vibe -p` wave driver; `/orchestrate` runs inside the session with agent children and the gates reading `.vibe/wave.json`.

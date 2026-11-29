@@ -52,7 +52,8 @@ config, and per-project blockers. If it says nothing blocking, go ahead.
 
 If `docker info` fails with "permission denied", this agent process predates the
 user's addition to the `docker` group: prefix commands with
-`sg docker -c '...'`, or tell the user to re-login and restart pi.
+`sg docker -c '...'`, or tell the user to re-login and restart pi (Vibe: restart
+the Vibe session).
 
 ## Long builds
 
@@ -91,7 +92,8 @@ nothing here; do not "fix" a missing port by publishing `0.0.0.0`.
 
 - Never run `docker compose down -v`, `docker system prune --volumes`, or
   anything that removes a named volume. They hold each container's pi sessions,
-  gh config and (analytics) the Olist database. Provider keys and `GH_TOKEN`
+  gh config and (analytics) the Olist database; on Vibe the `VIBE_HOME` volume
+  holds Vibe state the same way. Provider keys and `GH_TOKEN`
   are **not** in a volume; they arrive from the host environment through
   `${localEnv:...}` and `~/.config/devc/env`.
 - Never run `devc` or `devcontainer` under `sudo`. Root skips the uid remap, and
@@ -115,7 +117,7 @@ nothing here; do not "fix" a missing port by publishing `0.0.0.0`.
 | command not found inside | `devc <name> -- bash -lc 'command -v x'`; `echo $PATH` | the tool is missing from the image, or only on a login shell |
 | build fails with "additional privileges requested: … fs.read" | `docker compose build` needs the feature Dockerfile inlined | declare `features` explicitly in `devcontainer.json` (auto-mapped defaults take the broken path on CLI 0.90 + Docker 29) |
 | Postgres unreachable | `devc analytics-agent -- bash -lc 'exec 3<>/dev/tcp/postgres/5432'` | it is a compose service, not `localhost`; `devc doctor` for state |
-| pi looks different inside a tmux panel (256 colours, blended tool/thinking sections) | `devc <name> -- bash -lc 'echo PI_TRUE_COLOR=$PI_TRUE_COLOR COLORTERM=$COLORTERM'` | those variables are missing because tmux does not forward `COLORTERM`: `~/.tmux.conf` has to supply them (`setenv -g COLORTERM truecolor`, `setenv -g PI_TRUE_COLOR 1`). `set -as terminal-features ",*:RGB"` is not the fix for this — it tells tmux what the *outer* terminal can render and changes no inner environment (measured: `TERM` and `tput colors` are identical with or without it). Rebuild after a config change to re-copy `~/.tmux.conf`, and remember a long-lived server does **not** re-read it: `setenv -g` reaches only panes created afterwards, so existing panels keep the old environment until the server is restarted (see the `tmux` skill for what that kills) |
+| pi looks different inside a tmux panel (256 colours, blended tool/thinking sections) | `devc <name> -- bash -lc 'echo PI_TRUE_COLOR=$PI_TRUE_COLOR COLORTERM=$COLORTERM'` | those variables are missing because tmux does not forward `COLORTERM`: `~/.tmux.conf` has to supply them (`setenv -g COLORTERM truecolor`, `setenv -g PI_TRUE_COLOR 1`). `set -as terminal-features ",*:RGB"` is not the fix for this — it tells tmux what the *outer* terminal can render and changes no inner environment (measured: `TERM` and `tput colors` are identical with or without it). Rebuild after a config change to re-copy `~/.tmux.conf`, and remember a long-lived server does **not** re-read it: `setenv -g` reaches only panes created afterwards, so existing panels keep the old environment until the server is restarted (see the `tmux` skill for what that kills; `PI_TRUE_COLOR` is pi's — on Vibe only `COLORTERM` applies) |
 | container exists but is the old config | `devc doctor` | `devc rebuild <name>` |
 
 ## Host and project facts (this VM)
@@ -128,7 +130,8 @@ nothing here; do not "fix" a missing port by publishing `0.0.0.0`.
   inside is 895 tests. cloudflared is installed per architecture.
 - **lol-dataset** (`~/lol-dataset`): the dataset tooling; its devcontainer uses
   a private `lol-dataset-pi-config` volume and excludes the vendored
-  `.pi/extensions`/`.pi/skills` tree so only the image-baked package loads.
+  `.pi/extensions`/`.pi/skills` tree so only the image-baked package loads
+  (Vibe: no Vibe wiring — lol-dataset is recipe-only).
 - **Every project except my-agent-setup** bakes `my-agent-setup` at the tag in
   its `.devcontainer/pi-agent-setup.version` under
   `/opt/pi-packages/my-agent-setup`. A stale image is a `devc rebuild`, not a
