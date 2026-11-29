@@ -8,7 +8,7 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 Fixed:
 
-- **Nested stale managed links are migrated too (#PR, `scripts/install.sh`,
+- **Nested stale managed links are migrated too (#252, `scripts/install.sh`,
   `scripts/test.sh`, `docs/harness/vibe.md`).** One earlier layout nested the
   checkout one level deeper inside the vibe root, so a link through
   `/opt/agent-setup-vibe/my-agent-setup/...` (skill or plugin, live or
