@@ -48,7 +48,7 @@ const MAX_INSTRUCTIONS = 65_536;
 // The R7 model ladder (docs/specs/2026-11-29-mistral-vibe-harness.md): each
 // role pins its active_model; the pinned ladder is the contract, not a default.
 const LADDER = {
-	"coder.toml": "zai-glm-5-3-flash",
+	"coder.toml": "mistral-medium",
 	"explore.toml": "deepseek-v4-1-flash-1017",
 	"reviewer.toml": "zai-glm-5-3",
 	"security-reviewer.toml": "zai-glm-5-3",

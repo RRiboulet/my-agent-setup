@@ -85,7 +85,7 @@ The whole ladder runs on Mistral-hosted models for now; each profile pins `activ
 |---|---|
 | session/parent default | `zai-glm-5-3` |
 | `reviewer`, `security-reviewer` | `zai-glm-5-3` |
-| `coder` | `zai-glm-5-3-flash` |
+| `coder` | `mistral-medium` |
 | `explore` | `deepseek-v4-1-flash-1017` |
 
 The parent default is seeded, never forced: the installer does not touch `~/.vibe/config.toml`, and the devcontainer's seeder writes `active_model = "zai-glm-5-3"` only when the key is absent (§5). Per-role *thinking levels* use duplicate `[[models]]` aliases of the same underlying model in `~/.vibe/config.toml` (the alias mechanism is the upgrade path; see [`vibe-plugin/README.md`](../../vibe-plugin/README.md) for the exact snippet). The opencode-go provider hookup is deferred: when it lands, `explore`/`coder` switch `active_model` to their `[[providers]]` entry with no other wiring.
