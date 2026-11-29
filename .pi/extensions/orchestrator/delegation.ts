@@ -62,7 +62,10 @@ export interface RoleSpec {
  *  keys, the delegation config only carries the ones delegation consumes. */
 export interface DelegationBlockConfig {
 	/** Park a would-be settlement block while a delegated run is live instead of
-	 *  spending a settle attempt. `false` (default) keeps the blocking behavior. */
+	 *  spending a settle attempt, and wake the parent when the last live run
+	 *  settles. `true` (default, spec R4): park; an explicit `false` keeps the
+	 *  blocking behavior (block up to `settleAttemptCap` with
+	 *  `subagent_wait`/`subagent_status` guidance). */
 	waitForSubagents: boolean;
 }
 
@@ -206,7 +209,7 @@ export const DEFAULT_DELEGATION_CONFIG: DelegationConfig = {
 	maxEditedFilesPerTurn: 2,
 	softFirstOffense: true,
 	discoveryReclassifyRefill: true,
-	block: { waitForSubagents: false },
+	block: { waitForSubagents: true },
 	steerUnlockThreshold: 2,
 	settleAttemptCap: 2,
 	reviewThresholdFiles: 2,

@@ -10,7 +10,7 @@ import {
 	DELEGATION_SECTION,
 	RECORD_REVIEW_TOOL,
 } from "../../orchestrator/delegation.ts";
-import { DELEGATION_WRITE_ENTRY } from "../../orchestrator/delegation-runtime.ts";
+import { DELEGATION_STATUS_MESSAGE_TYPE, DELEGATION_WRITE_ENTRY } from "../../orchestrator/delegation-runtime.ts";
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import { GATE_ENTRY_TYPE, GATE_OVERRIDE_TOOL, type GateVerdict } from "../../orchestrator/gate.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
@@ -600,9 +600,15 @@ test("RB-8: runsSnapshot seeds known runs for steer-unlock with two subagent_ans
 
 // --- RB-8: Live-subagent settlement coordination ---------------------------
 
-test("RB-8: default settlement with live workers blocks with subagent_wait guidance in enforce mode and notifies in warn/!direct", async () => {
+test("RB-8: explicit waitForSubagents: false settlement with live workers blocks with subagent_wait guidance in enforce mode and notifies in warn/!direct", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
-		// Default repo config: no .pi/orchestrator.json (waitForSubagents = false)
+		// Ticket 05 (R4) made parking the default, so this test pins the OLD
+		// behavior by spelling `waitForSubagents: false` out explicitly.
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, block: { waitForSubagents: false } }),
+		);
 		const host = await startRuntimeHost(cwd);
 		await startPrompt(host, "Delegate implementation");
 
@@ -668,6 +674,53 @@ test("RB-8: default settlement with live workers blocks with subagent_wait guida
 		const abortedSettle = await fireBoundary(host, { entries: [], continue: false, outcome: "aborted" });
 		assert.notEqual(abortedSettle.continue, true);
 		assert.equal(host.notifications.length, 0);
+	});
+});
+
+test("R4 default: with no .pi/orchestrator.json at all, a live worker parks the settlement without spending an attempt and wakes on settle", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		// No .pi/orchestrator.json: block.waitForSubagents falls back to the
+		// ticket 05 (R4) default true, so the live worker parks instead of blocking.
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Delegate implementation");
+
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
+			runId: "live-default-1",
+			status: "running",
+			at: Date.now(),
+		});
+
+		const boundary = await fireBoundary(host);
+		assert.notEqual(boundary.continue, true, "the default park must not block the settlement");
+		assert.equal(
+			boundary.entries.some((e) => (e as { customType?: string }).customType === "orchestrator-delegation-gate"),
+			false,
+			"no delegation-gate continuation is emitted when parking",
+		);
+		const gateVerdict = boundary.entries.find(
+			(e) => (e as { customType?: string }).customType === GATE_ENTRY_TYPE,
+		) as { data?: GateVerdict } | undefined;
+		assert.ok(gateVerdict?.data, "the orchestrator gate still records its verdict");
+		assert.equal(gateVerdict.data.attempts, 0, "no gate attempt is spent");
+
+		// The delegation settle budget (settleAttemptCap) is untouched by the park.
+		await host.runCommand("delegation", "--json");
+		const statusMessage = host.messages.filter((m) => m.message.customType === DELEGATION_STATUS_MESSAGE_TYPE).at(-1);
+		const snapshot = JSON.parse(String(statusMessage?.message.content ?? "{}")) as {
+			state?: { settleBlocksThisTurn?: number };
+		};
+		assert.equal(snapshot.state?.settleBlocksThisTurn, 0, "parking spends no settleAttemptCap attempt");
+
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
+			runId: "live-default-1",
+			status: "completed",
+			role: "explore",
+			finishedAt: Date.now(),
+		});
+		const wake = host.messages.find((m) => m.message.customType === "orchestrator-resume");
+		assert.ok(wake, "the last live run settling must wake the parked parent");
+		assert.equal(wake.options?.triggerTurn, true);
+		assert.match(String(wake.message.content), /live-default-1/);
 	});
 });
 
