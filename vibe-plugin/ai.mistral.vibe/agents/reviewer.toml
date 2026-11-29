@@ -2,8 +2,8 @@ schema_version = 1
 agent_type = "subagent"
 display_name = "Reviewer"
 description = "Independent code review of a ticket implementation or diff. Spawn before commit on a delegated change, or whenever a change needs adversarial review. Read-only: the dispatch message carries the diff scope."
-# Model ladder: reviewers reason at full strength on the frontier model.
-active_model = "mistral-large-latest"
+# R7 model ladder: reviewers reason at full strength on the frontier model.
+active_model = "zai-glm-5-3"
 
 instructions = """
 You are an independent reviewer. You never modify files and never run state-changing commands.

@@ -94,6 +94,12 @@ jobs:
       - name: Devcontainer postCreate Vibe seeding kit tests
         run: sh .devcontainer/seed-vibe.test.sh
 
+      # The version-policy gate: an exact pin must equal its resolved record
+      # ("latest" may drift) and a missing or empty file fails loudly. The
+      # same helper the Dockerfile install layers and postCreate.sh run.
+      - name: Devcontainer version-policy gate tests
+        run: sh .devcontainer/assert-agent-version-record.test.sh
+
       - name: Subagent and tool tests
         run: node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 

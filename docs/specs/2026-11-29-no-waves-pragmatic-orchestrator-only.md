@@ -2,7 +2,9 @@
 
 ## Objective
 
-Sessions are run by the frontier model (Mistral Large 4), which plans, converses, makes
+Sessions are run by the frontier model (Mistral Large 4 on pi; on Vibe the parent and
+reviewer models follow the Mistral harness spec, see the R3 scope note), which plans,
+converses, makes
 tiny surgical edits, and runs read-only checks itself, while delegating broad search,
 heavy edits/tests, and reviews to `explore` / `coder` / `reviewer` / `security-reviewer`
 subagents — enforced deterministically, with the user keeping in-session control. The
@@ -72,6 +74,10 @@ plus a hook-based port of the deterministic core on Vibe.
   wave references removed from their instructions. Parent/session model stays Mistral
   Large 4 (`mistral-large-latest`, already seeded by `.devcontainer/seed-vibe.sh` and
   the user's `config.toml`).
+  Scope note (owner decision): these are the historical Vibe model pins, recorded as
+  they stood before the Mistral harness work; pi routing is unchanged by this note. For
+  Vibe, R7 of `docs/specs/2026-11-29-mistral-vibe-harness.md` supersedes the pins above
+  — `zai-glm-5-3` for parent, `reviewer`, and `security-reviewer`.
 - **R4 — Shared config schema, two paths.** pi reads `.pi/orchestrator.json`, Vibe reads
   `.vibe/orchestrator.json` (project) over `~/.vibe/orchestrator.json` (user; project
   wins). Both use the same keys: `delegation.mode` (`"enforce"` **default when

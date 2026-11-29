@@ -59,6 +59,10 @@ Options:
   -h, --help            show this help
 
 Symlinks point into $REPO, so 'git pull' updates every harness at once.
+
+Links this installer made through earlier layouts (/agent-setup-vibe,
+/opt/agent-setup-vibe, /opt/pi-packages/my-agent-setup-*) are migrated to
+this checkout; anything else this repo did not install still needs --force.
 EOF
 }
 
@@ -187,6 +191,9 @@ install_entry() {
 	if [ -e "$target" ] || [ -L "$target" ]; then
 		if is_our_link "$target" || is_our_copy "$target"; then
 			run rm -rf "$target"
+		elif is_stale_managed_link "$target" "skills/$name"; then
+			say "  migrating stale $name link ($(readlink "$target"))"
+			run rm -rf "$target"
 		elif [ "$force" -eq 1 ]; then
 			backup "$target"
 		else
@@ -213,6 +220,43 @@ install_entry() {
 is_our_copy() {
 	[ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/$COPY_MARKER" ] &&
 		[ "$(cat "$1/$COPY_MARKER")" = "$REPO" ]
+}
+
+# --- migration of stale managed links from prior layouts ----------------------
+# Earlier release layouts installed the skills and the plugin through absolute
+# roots outside any checkout: /agent-setup-vibe, /opt/agent-setup-vibe, and
+# /opt/pi-packages/my-agent-setup-*. A symlink into one of those roots is this
+# installer's own work from an older layout even though it does not point into
+# the current checkout, so it is migrated (removed and relinked) without
+# demanding --force. The shape check below is the whole allowlist: any other
+# link at the same names is a user's own and keeps the foreign-entry refusal.
+
+# is_stale_managed_link <link> <managed-subpath>
+# Exit 0 when <link> is a symlink whose recorded target is exactly
+# <stale-root>/<managed-subpath> for one of the roots above - "skills/<name>"
+# for a skill link, "vibe-plugin" for the plugin. Only the target string is
+# examined, so a live and a dangling stale link behave the same, and a link
+# into one of these roots that does not have the managed shape (or points
+# anywhere else at all) is not stale-managed.
+is_stale_managed_link() {
+	[ -L "$1" ] || return 1
+	local target rest
+	target="$(readlink "$1")" && [ -n "$target" ] || return 1
+	case "$target" in
+		/agent-setup-vibe/*) rest="${target#/agent-setup-vibe/}" ;;
+		/opt/agent-setup-vibe/*) rest="${target#/opt/agent-setup-vibe/}" ;;
+		/opt/pi-packages/my-agent-setup-*)
+			rest="${target#/opt/pi-packages/}"
+			case "$rest" in
+				# The package directory is a single path component, so
+				# my-agent-setup-<id>/<subpath> - not anything deeper.
+				my-agent-setup-*/*) rest="${rest#*/}" ;;
+				*) return 1 ;;
+			esac
+			;;
+		*) return 1 ;;
+	esac
+	[ "$rest" = "$2" ]
 }
 
 backup_root="${XDG_STATE_HOME:-$HOME/.local/state}/agent-skills/backups/$(date +%Y%m%d-%H%M%S)"
@@ -352,6 +396,9 @@ install_plugin() {
 	fi
 	if [ -e "$target" ] || [ -L "$target" ]; then
 		if is_our_plugin "$target"; then
+			run rm -rf "$target"
+		elif is_stale_managed_link "$target" "vibe-plugin"; then
+			say "  migrating stale plugin link ($(readlink "$target"))"
 			run rm -rf "$target"
 		elif [ "$force" -eq 1 ]; then
 			backup "$target"

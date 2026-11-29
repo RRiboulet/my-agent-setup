@@ -1,5 +1,6 @@
 #!/bin/sh
-# Seed a Vibe home (VIBE_HOME) from a workspace checkout, idempotently.
+# Seed a Vibe home (VIBE_HOME) from a checkout - the project repo or a baked
+# release - idempotently.
 #
 # postCreate.sh runs this on every container create, and the named volume it
 # seeds survives rebuilds, so every step below must be a no-op on a volume that
@@ -10,7 +11,7 @@
 #     (vibe-plugin/ -> ~/.vibe/plugins/my-agent-vibe). Re-running refreshes
 #     the block in place and leaves correct links alone (scripts/test.sh
 #     covers its own behaviour).
-#   - config.toml gains the parent default, active_model = "mistral-large-latest",
+#   - config.toml gains the parent default, active_model = "zai-glm-5-3",
 #     only when the key is absent: model selection stays with whoever uses this
 #     container, the same rule pi's settings template has ("a rebuild never
 #     overwrites a setting made in here").
@@ -24,7 +25,9 @@
 # seeds, reads or touches $VIBE_HOME/.env.
 #
 # Usage: seed-vibe.sh <repo> <vibe-dir>
-#   <repo>      the workspace checkout (skills, snippet and plugin source)
+#   <repo>      the checkout to seed from (skills, snippet and plugin source):
+#               the project repo or a baked release checkout; both carry
+#               scripts/install.sh, the routing snippet and vibe-plugin/
 #   <vibe-dir>  the Vibe home to seed ($VIBE_HOME in this container)
 set -eu
 
@@ -58,9 +61,9 @@ if ! grep -qE '^[[:space:]]*active_model[[:space:]]*=' "$config" 2>/dev/null; th
 	# renamed, like postCreate's other config writes, so a 0-byte file can
 	# never land here.
 	if [ -f "$config" ]; then
-		{ printf 'active_model = "mistral-large-latest"\n\n'; cat "$config"; } > "$config.tmp"
+		{ printf 'active_model = "zai-glm-5-3"\n\n'; cat "$config"; } > "$config.tmp"
 	else
-		printf 'active_model = "mistral-large-latest"\n' > "$config.tmp"
+		printf 'active_model = "zai-glm-5-3"\n' > "$config.tmp"
 	fi
 	mv -f "$config.tmp" "$config"
 fi
