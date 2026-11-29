@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: []
 ---
 
 # 01: Kickoff probes recorded in the spec
 
 **Blocked by:** None (can start immediately)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
