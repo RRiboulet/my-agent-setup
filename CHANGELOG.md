@@ -8,7 +8,138 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 Added:
 
-- **The Vibe plugin ships in the repository (`vibe-plugin/`), with its test suites wired into the AGENTS.md Tests list and CI.** The tested scratch prototype at `~/.vibe/plugins/my-agent-vibe` was the only copy of the orchestrator's Vibe port — one `rm` away from being gone, invisible to every check this repo runs, and out of date the moment a role or gate changed. It is now a sanctioned repo component: the Agent Plugins 1.0 manifest with the `ai.mistral.vibe` extension, the `/orchestrate` wave skill with its frontier script, the four role subagent profiles pinned to the Mistral-hosted model ladder (reviewer and security-reviewer on `zai-glm-5-3`, coder on `zai-glm-5-3-flash`, explore on `deepseek-v4-1-flash-1017`), the fail-open commit and verification gates, the demo ticket set, and the skill porting notes. The prototype's 18 standalone checks became `node --test` suites in the repo's own style (`vibe-plugin/tests/`, 28 tests over the frontier calculator's ready/cycle/dangling/done/numeric-id matrices and both gates' deny/allow/park/fail-open matrices), so drift between the plugin and its contract now fails a build instead of a wave in production.
+- **The Vibe plugin ships in the repository (`vibe-plugin/`), with its test
+  suites wired into the AGENTS.md Tests list and CI.** The tested scratch
+  prototype at `~/.vibe/plugins/my-agent-vibe` was the only copy of the
+  orchestrator's Vibe port — one `rm` away from being gone, invisible to every
+  check this repo runs, and out of date the moment a role or gate changed. It
+  is now a sanctioned repo component: the Agent Plugins 1.0 manifest with the
+  `ai.mistral.vibe` extension, the `/orchestrate` wave skill with its frontier
+  script, the four role subagent profiles pinned to the Mistral-hosted model
+  ladder (reviewer and security-reviewer on `zai-glm-5-3`, coder on
+  `zai-glm-5-3-flash`, explore on `deepseek-v4-1-flash-1017`), the fail-open
+  commit and verification gates, the demo ticket set, and the skill porting
+  notes. The prototype's 18 standalone checks became `node --test` suites in
+  the repo's own style (`vibe-plugin/tests/`, now 31 tests over the frontier
+  calculator's ready/cycle/dangling/done/numeric-id matrices, both gates'
+  deny/allow/park/fail-open matrices, and the agent-profile document
+  contract), so drift between the plugin and its contract now fails a build
+  instead of a wave in production. Every profile also carries the
+  `schema_version = 1` the CLI's agent-document parser requires: the first
+  oracle host smoke (mistral-vibe 3.1.5) silently dropped all four profiles
+  without it — every wave would have dispatched with no roles — and the new
+  `agent-profiles.test.mjs` pins the key whitelist, required fields, types,
+  and length caps the CLI enforces plus the ladder pins per role.
+
+- **`install.sh --vibe` sets up Mistral Vibe end to end
+  (`scripts/install.sh`, `scripts/test.sh`, `instructions/AGENTS.md`).** One
+  destination flag instead of a pile of per-piece wiring: the skills into
+  `~/.agents/skills` through the existing `--user` machinery, the managed
+  routing block refreshed in `~/.vibe/AGENTS.md`, the plugin linked into
+  `~/.vibe/plugins/my-agent-vibe` (a junction on Windows — junctions need no
+  elevation and read back through `readlink` like symlinks, and link and
+  target go to `cmd //c mklink //J` as separate arguments because the
+  single-string form fails on paths with spaces; a symlink elsewhere;
+  `--copy` as the fallback), and the CLI installed with
+  `uv tool install --python 3.14 mistral-vibe` when `vibe` is not on PATH
+  (uv itself installed from its official script on Linux/macOS; on Windows
+  the run prints the PowerShell one-liner to run by hand instead; retried
+  without the pin when the local uv cannot provide Python 3.14). Re-runs are
+  idempotent, `--uninstall` removes exactly what was installed and leaves
+  foreign entries alone, and the CLI itself stays. Eight roundtrip cases in
+  `scripts/test.sh` pin every part — install, the no-op plugin re-run, the
+  pinned uv invocation and its unpinned retry, the no-CLI dry-run, foreign
+  plugin protection with `--force` backup, the uninstall roundtrip, and the
+  `--copy` roundtrip — asserting through file contents rather than link
+  types, so they hold on symlinks, junctions, and copies alike.
+
+- **The canonical resolve/version/seed kit for agent devcontainers
+  (`.devcontainer/resolve-agent-versions.sh` + `.test.sh`,
+  `.devcontainer/seed-vibe.sh` + `.test.sh`, the three
+  `.devcontainer/<subject>.version` files).** One version file per subject — `pi-cli`,
+  `mistral-vibe`, `my-agent-setup` — each a single line, `latest` or an
+  exact pin. The resolver runs at build time (devcontainer.json's
+  `initializeCommand`) and records each resolution in a gitignored
+  `<subject>.resolved` next to its version file, where the Dockerfile
+  copies it from so a changed resolution invalidates the cached install
+  layer; the three records commit together or not at all, so a failed run
+  never mixes fresh and stale records, and a successful re-run rewrites
+  byte-identical records. `latest` is the recorded registry query per
+  subject (npm dist-tags for the pi CLI, PyPI's package document for
+  mistral-vibe, the newest stable `vX.Y.Z` tag of this repository), an
+  exact pin stays offline and deterministic, and junk from either side
+  fails loudly, naming the file. The seeder makes a `VIBE_HOME` usable
+  idempotently at postCreate — `install.sh --vibe` from the checkout, the
+  R7 parent default in `config.toml` only when the key is absent, trust
+  for the workspace folder in Vibe's own `trusted_folders.toml` form —
+  and refuses to run against a home that is not `$HOME/.vibe`, rather
+  than silently splitting state across two homes. Both halves carry
+  offline sh test suites (fake registries, a fake repo and HOME), wired
+  into the AGENTS.md Tests list and CI in order. Vendored per project
+  rather than single-sourced from a clone: the initializeCommand and
+  Dockerfile-time steps cannot depend on the very repository that
+  provides them, and the records are what make latest-tracking
+  explainable after the fact.
+
+- **This repository's devcontainer runs Mistral Vibe beside pi
+  (`.devcontainer/Dockerfile`, `docker-compose.yml`, `devcontainer.json`,
+  `postCreate.sh`).** The image installs the recorded `mistral-vibe`
+  release through uv, with every directory the installer would take from
+  `$HOME` relocated into `/usr/local` and `/opt` — the build runs as root,
+  so uv's defaults would bury the CLI under `/root`, invisible to the
+  `vscode` user the container runs as — and asserts `vibe --version`
+  equals the record, mirroring the pi layer's assertion.
+  `VIBE_HOME=/home/vscode/.vibe` sits on a second private named volume
+  (`my-agent-setup-vibe-config`, explicitly named like the pi one so a
+  repo rename cannot silently repoint it) holding config, sessions, and
+  trust — and, one deliberate difference from the pi volume, never
+  credentials: Vibe reads provider keys from the process environment, so
+  `MISTRAL_API_KEY` arrives through `containerEnv` from the devc env file
+  and no auth file exists in the image, the volume, or any committed file.
+  postCreate repairs the volume's ownership before anything writes into
+  it (a first-run volume can arrive root-owned and the first write would
+  die `EACCES` under `set -e`, aborting setup before the chown that fixes
+  it), then runs the seeder; a seeding failure is fatal, because a
+  container without the skill set and the plugin is not "partially
+  ready" — it is the acceptance failing.
+
+- **The shared skills carry Vibe annotations beside the pi notes
+  (`skills/`, `README.md`).** Sixteen skills the porting scan flagged
+  gained short `(Vibe: …)` equivalents rather than pi-only prose: the
+  eight user-invoked skills spell both invocation syntaxes in their
+  descriptions (`pi: /skill:name`, `vibe: /name`), `add-model` and
+  `native-web-search` are marked pi-harness-specific (Vibe models live
+  in its config, not a provider extension; Vibe ships a web search
+  connector), and prose touching pi tools, `PI_*` env vars, or `.pi/`
+  paths gained Vibe equivalents (session storage under `~/.vibe` for
+  `handoff`/`recall`, `teach`'s learning root, `librarian`'s
+  `LIBRARIAN_CACHE_ROOT`, `implement-spec`'s `start_session` worktrees).
+  No frontmatter keys were added: direct evidence settled that Vibe
+  resolves `/name` for user-invoked skills without a `user-invocable`
+  flag, so `scripts/validate.py`'s `ALLOWED_KEYS` stays untouched and CI
+  stayed green throughout. The README's generated skill index was
+  re-rendered from the changed descriptions (`tools/skills-index.mjs`).
+
+- **The Vibe path is documented end to end (`docs/harness/vibe.md`,
+  `docs/harnesses.md`, `docs/harness/extensions.md`, `README.md`).** A new
+  harness deep dive covers installation (`install.sh --vibe`, the
+  junction/symlink/`--copy` link mechanics, uv + CLI), wave usage (the
+  ticket contract, `.vibe/wave.json` semantics, both fail-open gates and
+  the 3-denies-per-turn budget, how the role profiles spawn), the
+  Mistral-hosted model ladder, the ssh+tmux workflow (the TUI's mouse
+  capture and its Shift/copy-mode escape hatches, `COLORTERM` where pi
+  needs `PI_TRUE_COLOR`), this repository's container story, and the kit
+  recipe for adopting another project — lol-dataset named as the next
+  candidate, and the note that the vibe-side agent-setup source pin
+  upgrades to the resolved release tag once the Vibe work ships in a
+  release, because no tag contains `vibe-plugin/` yet. The harness
+  matrix gains the Vibe coverage (install, all 32 skills with the two
+  pi-only ones marked, the plugin components, and the known limits — no
+  pi extension code, in-session waves only), `extensions.md`'s
+  other-projects paragraph now describes the kit that supersedes the old
+  `pi-agent-setup.version` + `PI_AGENT_SETUP_TAG` mechanism, and the
+  README's Quick Start gains the one-command Vibe install.
+
 Changed:
 
 - **The devcontainer and CI install the recorded latest pi release instead of
@@ -27,6 +158,21 @@ Changed:
   request sends the OpenRouter / NVIDIA attribution headers unconditionally
   and the drift gate pins the new reality (`.pi/extensions/btw/request.ts`,
   `CACHE.md`, `.pi/extensions/subagent/test/btw-request.test.ts`).
+
+Fixed:
+
+- **The repo-wide markdown link check no longer descends into `.worktrees/`
+  (`scripts/validate.py`, `scripts/test.sh`).** The check walked every
+  `*.md` under the checkout, and `.worktrees/` holds live, gitignored agent
+  checkouts: a stale host worktree carries links that moved with its branch,
+  and a live worker's `node_modules` ships upstream READMEs — so on the
+  devcontainer host, where the mounted checkout keeps the host's worktrees,
+  `scripts/validate.py` went red inside the container on files that are not
+  this repository's documentation. The walk now skips `.worktrees/` the way
+  it always skipped `.git/`, the validator's self-tests pin both sides (a
+  stale-worktree link stays invisible to the gate while a broken link in a
+  tracked doc still fails it), and the self-tests' repo copies tar-exclude
+  `.worktrees/` so they stay hermetic on hosts that have worktrees.
 
 ## v2.1.2 — 2026-11-27
 

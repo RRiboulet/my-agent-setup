@@ -32,26 +32,40 @@ ok "validate.py passes on the repository"
 
 copy="$WORK/repo-copy"
 mkdir -p "$copy"
-(cd "$REPO" && tar --exclude=.git -cf - .) | (cd "$copy" && tar -xf -)
+(cd "$REPO" && tar --exclude=.git --exclude=.worktrees -cf - .) | (cd "$copy" && tar -xf -)
 printf -- '---\nname: tdd\ndescription: "x"\nargument-hint: "y"\n---\nbody\n' >"$copy/skills/tdd/SKILL.md"
 errors="$(python3 "$copy/scripts/validate.py" 2>&1)" && fail "validate.py accepted a broken skill"
 printf '%s' "$errors" | grep -q "'argument-hint' is not portable" || fail "validate.py missed the non-portable key"
 printf '%s' "$errors" | grep -q "needs 'Use when:' triggers" || fail "validate.py missed the missing triggers"
 ok "validate.py rejects non-portable frontmatter and missing triggers"
 
-(cd "$REPO" && tar --exclude=.git -cf - .) | (cd "$copy" && tar -xf -)
+(cd "$REPO" && tar --exclude=.git --exclude=.worktrees -cf - .) | (cd "$copy" && tar -xf -)
 # shellcheck disable=SC2016 # the backticks are literal Markdown
 printf '\nLoad the `implement` skill.\n' >>"$copy/skills/tdd/SKILL.md"
 errors="$(python3 "$copy/scripts/validate.py" 2>&1)" && fail "validate.py accepted loading a user-invoked skill"
 printf '%s' "$errors" | grep -q "loads user-invoked skill 'implement'" || fail "validate.py missed the user-invoked load"
 ok "validate.py rejects a model-invoked skill loading a user-invoked one"
 
-(cd "$REPO" && tar --exclude=.git -cf - .) | (cd "$copy" && tar -xf -)
+(cd "$REPO" && tar --exclude=.git --exclude=.worktrees -cf - .) | (cd "$copy" && tar -xf -)
 # shellcheck disable=SC2016 # the backticks are literal Markdown
 printf '\nThen run `handoff`.\n' >>"$copy/skills/tdd/SKILL.md"
 errors="$(python3 "$copy/scripts/validate.py" 2>&1)" && fail "validate.py accepted a bare user-invoked name"
 printf '%s' "$errors" | grep -q "refers to user-invoked skill as \`handoff\`" || fail "validate.py missed the bare name"
 ok "validate.py rejects other wording that points a model-invoked skill at a user-invoked one"
+
+(cd "$REPO" && tar --exclude=.git --exclude=.worktrees -cf - .) | (cd "$copy" && tar -xf -)
+# The repo-wide link walk gates tracked documentation and must not descend
+# into .worktrees/: those are gitignored, throwaway per-session checkouts —
+# a stale host worktree's links moved with its branch, a live worker's
+# node_modules ships upstream READMEs — and on a devcontainer host the
+# mounted checkout carries them all, which went red inside the container.
+mkdir -p "$copy/.worktrees/stale-worker"
+printf '# Stale worker checkout\n\nSee [the moved doc](no-such-file.md).\n' >"$copy/.worktrees/stale-worker/NOTES.md"
+quiet python3 "$copy/scripts/validate.py" || fail "validate.py tripped on a stale .worktrees checkout"
+printf '\n[also gone](docs/no-such-doc.md)\n' >>"$copy/AGENTS.md"
+errors="$(python3 "$copy/scripts/validate.py" 2>&1)" && fail "validate.py accepted a broken link in a tracked doc"
+printf '%s' "$errors" | grep -q "broken link 'docs/no-such-doc.md'" || fail "validate.py missed a broken link in a tracked doc"
+ok "validate.py gates tracked docs and skips .worktrees/"
 
 # --- default install ---------------------------------------------------------
 quiet "$INSTALL" || fail "default install failed"

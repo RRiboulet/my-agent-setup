@@ -35,6 +35,14 @@ Both host worktrees and the devcontainer therefore keep the working tree's `.pi/
 - **Host with linked worktrees (`.worktrees/<slug>`):** A worktree's `.pi/extensions/` resolves to a different path than a local-path package pointing at the main checkout, so [`bin/pi-agent-dir`](bin/pi-agent-dir) creates a dedicated, package-free `PI_CODING_AGENT_DIR` (`~/.pi/agent-<main checkout directory name>`, seeded from base settings without `.packages` and trusting the main checkout). Use `bin/pi-agent-dir --shell` for interactive shells, and [`bin/pi-wrapped`](bin/pi-wrapped) for non-login launchers (tmux, CI, editor tasks).
 - **This repo's devcontainer:** [`.devcontainer/devcontainer.json`](.devcontainer/devcontainer.json) sets a dedicated `PI_CODING_AGENT_DIR` on a private volume (`my-agent-setup-pi-config`), and [`.devcontainer/postCreate.sh`](.devcontainer/postCreate.sh) initializes it from [`.devcontainer/pi/settings.json`](.devcontainer/pi/settings.json) with no `.packages` and adds `/workspace` to `trust.json`.
 
+### Mistral Vibe
+
+```bash
+bash scripts/install.sh --vibe   # skills + routing snippet + plugin + CLI (uv)
+```
+
+Installs the full skill stack into `~/.agents/skills`, the routing snippet into `~/.vibe/AGENTS.md`, and the [`vibe-plugin/`](vibe-plugin/) orchestrator plugin (`/orchestrate` waves, role subagents, commit/verification gates) into `~/.vibe/plugins/`. The complete Vibe path — waves, gates, model ladder, containers, and the kit recipe: [`docs/harness/vibe.md`](docs/harness/vibe.md).
+
 ### Other harnesses
 
 [`scripts/install.sh`](scripts/install.sh) also supports Codex (`--user`), Claude Code (`--claude`), OpenCode, Cursor, Gemini CLI, and custom skill directories (`--target DIR`, `--project DIR`, `--copy`, `--uninstall`). See [`docs/harnesses.md`](docs/harnesses.md).
@@ -75,16 +83,18 @@ in-your-own-words ──► grilling (if coupled decisions remain)
 
 | Path | What it is |
 |---|---|
-| [`docs/harnesses.md`](docs/harnesses.md) | Authoritative harness compatibility matrix (`pi`): setup, all 32 skills, all 11 `pi` extensions, and known limits |
-| `docs/harness/` | `pi` deep dives: [`branches.md`](docs/harness/branches.md), [`extensions.md`](docs/harness/extensions.md), [`github-auth.md`](docs/harness/github-auth.md), [`pi-local-setup.md`](docs/harness/pi-local-setup.md), [`reviews.md`](docs/harness/reviews.md), [`skills.md`](docs/harness/skills.md), [`subagents.md`](docs/harness/subagents.md), [`testing.md`](docs/harness/testing.md), [`workflow-schema.md`](docs/harness/workflow-schema.md) |
+| [`docs/harnesses.md`](docs/harnesses.md) | Authoritative harness compatibility matrix (`pi` + Mistral Vibe): setup, the 32 shared skills, the `pi` extensions, the Vibe plugin, and known limits |
+| `docs/harness/` | Harness deep dives: [`vibe.md`](docs/harness/vibe.md) (the Vibe path), plus the `pi` internals: [`branches.md`](docs/harness/branches.md), [`extensions.md`](docs/harness/extensions.md), [`github-auth.md`](docs/harness/github-auth.md), [`pi-local-setup.md`](docs/harness/pi-local-setup.md), [`reviews.md`](docs/harness/reviews.md), [`skills.md`](docs/harness/skills.md), [`subagents.md`](docs/harness/subagents.md), [`testing.md`](docs/harness/testing.md), [`workflow-schema.md`](docs/harness/workflow-schema.md) |
 | `docs/specs/` | Architecture specs and ticket sets, including [`2026-11-26-orchestration-skills-extensions-alignment.md`](docs/specs/2026-11-26-orchestration-skills-extensions-alignment.md) |
-| [`skills/`](skills/) | 32 canonical Agent Skills (8 user-invoked, 24 model-invoked) |
+| [`skills/`](skills/) | 32 canonical Agent Skills (8 user-invoked, 24 model-invoked), shared by `pi` and Mistral Vibe |
+| [`vibe-plugin/`](vibe-plugin/) | Mistral Vibe plugin (Agent Plugins 1.0): `/orchestrate` wave skill, `coder`/`reviewer`/`security-reviewer`/`explore` profiles, commit/verification gates |
 | `.pi/extensions/` | 11 `pi` extensions: `subagent`, `orchestrator`, `btw`, `repo-explorer`, `review`, `answer`, `continue`, `todos`, `mcp-catalogue`, `native-web-search`, `opencode-go-provider` |
 | [`.pi/settings.json`](.pi/settings.json) | Default `pi` tool config (`+tool_search`, `+codemode`, `codemode.mode: "on"`) |
 | [`instructions/AGENTS.md`](instructions/AGENTS.md) | Shared global instruction snippet injected by `scripts/install.sh --instructions` |
 | [`mcp/catalogue.json`](mcp/catalogue.json) | `pi` MCP server catalogue (Figma, Playwright; disabled with `exposure: "codemode"`) |
 | `bin/` | Host & container wrappers: [`devc`](bin/devc), [`mcp-catalogue`](bin/mcp-catalogue), [`pi-agent-dir`](bin/pi-agent-dir), [`pi-wrapped`](bin/pi-wrapped) |
-| [`scripts/`](scripts/install.sh) | Cross-harness [`install.sh`](scripts/install.sh), skill/manifest [`validate.py`](scripts/validate.py), and [`test.sh`](scripts/test.sh) || `tools/` | Node stdlib repo checkers and tooling (`skills-index.mjs`, `branch-base.mjs`, `mcp-catalogue.mjs`, `bench/`) |
+| [`scripts/`](scripts/install.sh) | Cross-harness [`install.sh`](scripts/install.sh) (including `--vibe`), skill/manifest [`validate.py`](scripts/validate.py), and [`test.sh`](scripts/test.sh) |
+| `tools/` | Node stdlib repo checkers and tooling (`skills-index.mjs`, `branch-base.mjs`, `mcp-catalogue.mjs`, `bench/`) |
 | [`AGENTS.md`](AGENTS.md) & [`REVIEW_GUIDELINES.md`](REVIEW_GUIDELINES.md) | Repository workflow invariants, rule-enforcement table, and review rubric |
 | [`NOTICE.md`](NOTICE.md) & [`licenses/`](licenses/NOTICE.md) | Upstream attributions and license texts |
 
