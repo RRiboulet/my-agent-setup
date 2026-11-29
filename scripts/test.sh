@@ -76,11 +76,18 @@ release_stale_root() {
 # if absent, made writable with a sudo chown if needed; /opt itself is never
 # touched) and never claimed or removed; the fixed-name leaf is then created
 # with plain mkdir, so a directory already there - a real old layout or
-# another run's claim - is never claimed or removed.
+# another run's claim - is never claimed or removed. A directory at the
+# fixed leaf name is detected before the parent is made writable, so the
+# vibe root is never chowned for a claim that cannot happen; the check only
+# gates provisioning, and the claim itself stays the atomic plain mkdir
+# below, which fails on anything that appears in the window between.
 provision_nested_root() {
 	nested_root_owned=""
 	nested_parent_orig=""
 	nested_root="/opt/agent-setup-vibe/my-agent-setup"
+	if [ -e "$nested_root" ]; then
+		return 1
+	fi
 	if [ ! -d /opt/agent-setup-vibe ] && ! mkdir -p /opt/agent-setup-vibe 2>/dev/null; then
 		sudo -n mkdir -p /opt/agent-setup-vibe 2>/dev/null || return 1
 	fi
@@ -522,6 +529,53 @@ EOF
 		printf 'note: could not create %s (no write access and no passwordless sudo); pre-existing-root guard skipped\n' "$guard_root" >&2
 	fi
 
+	# Regression guard for the nested provisioning order: a directory already
+	# at the fixed leaf name /opt/agent-setup-vibe/my-agent-setup is not this
+	# run's work, so provisioning must decline it - and it must do so before
+	# making the parent writable, so the vibe root is never chowned for a
+	# claim that cannot happen. The parent is arranged root-owned and not
+	# writable by this user (as in the real layout) when privileges allow, so
+	# the chown the old chown-before-leaf-check order performed is actually
+	# observable, and the leaf's canary pins that nothing is written into it
+	# or removed from it. Needs sudo; skipped without it or when the leaf
+	# name is already taken.
+	nest_guard_leaf="/opt/agent-setup-vibe/my-agent-setup"
+	nest_guard_owner=""
+	nest_guard_leaf_made=""
+	if [ ! -e "$nest_guard_leaf" ] &&
+		{ [ -d /opt/agent-setup-vibe ] || sudo -n mkdir /opt/agent-setup-vibe 2>/dev/null; }; then
+		nest_guard_owner="$(stat -c '%U:%G' /opt/agent-setup-vibe 2>/dev/null || true)"
+		if sudo -n chown root:root /opt/agent-setup-vibe 2>/dev/null &&
+			sudo -n mkdir "$nest_guard_leaf" 2>/dev/null; then
+			nest_guard_leaf_made=1
+			sudo -n sh -c "printf 'pre-existing\\n' >'$nest_guard_leaf/canary'" 2>/dev/null || true
+			guard_note=""
+			if provision_nested_root; then
+				guard_note="provisioning claimed a pre-existing fixed nested leaf"
+			elif [ "$(cat "$nest_guard_leaf/canary" 2>/dev/null)" != "pre-existing" ]; then
+				guard_note="provisioning touched a pre-existing nested leaf's canary"
+			elif [ "$(stat -c '%U:%G' /opt/agent-setup-vibe)" != "root:root" ]; then
+				# The root-owned arrangement must survive the declined call: a
+				# chown for a claim that cannot happen is itself the regression.
+				guard_note="provisioning chowned the vibe root for a claim it could not make"
+			fi
+			if [ -n "$guard_note" ]; then
+				sudo -n chown "$nest_guard_owner" /opt/agent-setup-vibe 2>/dev/null || true
+				if [ -n "$nest_guard_leaf_made" ]; then
+					sudo -n rm -rf "$nest_guard_leaf" 2>/dev/null || true
+				fi
+				fail "$guard_note"
+			fi
+			ok "a pre-existing fixed nested leaf is declined before any parent chown"
+		fi
+		sudo -n chown "$nest_guard_owner" /opt/agent-setup-vibe 2>/dev/null || true
+		if [ -n "$nest_guard_leaf_made" ]; then
+			sudo -n rm -rf "$nest_guard_leaf" 2>/dev/null || true
+		fi
+	else
+		printf 'note: could not arrange %s (no write access and no passwordless sudo, or the leaf name is taken); nested pre-existing-leaf guard skipped\n' "$nest_guard_leaf" >&2
+	fi
+
 	# Dangling stale links: the old layout is gone and only the recorded
 	# target names it. Migration must not need --force for these.
 	dang_home="$WORK/stale-dangling-home"
@@ -647,6 +701,10 @@ EOF
 		fail "the my-agent-setup-evil skill link was modified"
 	[ "$(cat "$WORK/evil-nested-plugin/plugin.json")" = "foreign" ] ||
 		fail "the my-agent-setup-evil plugin link was modified"
+	[ "$(readlink "$ev_home/.agents/skills/tdd")" = "/opt/agent-setup-vibe/my-agent-setup-evil/skills/tdd" ] ||
+		fail "the my-agent-setup-evil skill link was changed by the refused install"
+	[ "$(readlink "$ev_home/.vibe/plugins/my-agent-vibe")" = "/opt/agent-setup-vibe/my-agent-setup-evil/vibe-plugin" ] ||
+		fail "the my-agent-setup-evil plugin link was changed by the refused install"
 	grep -q 'use --force' "$WORK/stale-evil.out" ||
 		fail "the my-agent-setup-evil refusal did not say how to proceed"
 	ok "a my-agent-setup-evil nested stale-shape link stays refused without --force"
@@ -668,9 +726,44 @@ EOF
 		fail "the deeper nested skill link was modified"
 	[ "$(cat "$WORK/deep-nested-plugin/plugin.json")" = "foreign" ] ||
 		fail "the deeper nested plugin link was modified"
+	[ "$(readlink "$deep_home/.agents/skills/tdd")" = "/opt/agent-setup-vibe/my-agent-setup/nested/skills/tdd" ] ||
+		fail "the deeper nested skill link was changed by the refused install"
+	[ "$(readlink "$deep_home/.vibe/plugins/my-agent-vibe")" = "/opt/agent-setup-vibe/my-agent-setup/nested/vibe-plugin" ] ||
+		fail "the deeper nested plugin link was changed by the refused install"
 	grep -q 'use --force' "$WORK/stale-deep.out" ||
 		fail "the deeper-path refusal did not say how to proceed"
 	ok "a stale-shape link one level deeper than the nested managed shape stays refused"
+
+	# Negative controls: the nested alternative is the /opt vibe root's shape
+	# - the layout that nested the checkout one level deeper existed only
+	# there. The same my-agent-setup level under the other two stale roots
+	# (/agent-setup-vibe, /opt/pi-packages/my-agent-setup-*) is not an old
+	# layout's link and keeps the foreign-entry refusal - a root-agnostic
+	# alternative would migrate it, so each refused install must also leave
+	# both links pointing exactly where they did.
+	mkdir -p "$WORK/nx-nested-tdd" "$WORK/nx-nested-plugin"
+	printf 'mine\n' >"$WORK/nx-nested-tdd/SKILL.md"
+	printf 'foreign\n' >"$WORK/nx-nested-plugin/plugin.json"
+	for nx_root in /agent-setup-vibe /opt/pi-packages/my-agent-setup-notmine; do
+		nx_home="$WORK/nx-home-$(printf '%s' "$nx_root" | tr '/' '_')"
+		mkdir -p "$nx_home/.agents/skills" "$nx_home/.vibe/plugins"
+		ln -s "$nx_root/my-agent-setup/skills/tdd" "$nx_home/.agents/skills/tdd"
+		ln -s "$nx_root/my-agent-setup/vibe-plugin" "$nx_home/.vibe/plugins/my-agent-vibe"
+		if env HOME="$nx_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe >"$WORK/stale-nx.out" 2>&1; then
+			fail "a nested stale-shape link under $nx_root was migrated without --force"
+		fi
+		[ "$(cat "$WORK/nx-nested-tdd/SKILL.md")" = "mine" ] ||
+			fail "the $nx_root nested skill link's target was modified"
+		[ "$(cat "$WORK/nx-nested-plugin/plugin.json")" = "foreign" ] ||
+			fail "the $nx_root nested plugin link's target was modified"
+		[ "$(readlink "$nx_home/.agents/skills/tdd")" = "$nx_root/my-agent-setup/skills/tdd" ] ||
+			fail "the $nx_root nested skill link was changed by the refused install"
+		[ "$(readlink "$nx_home/.vibe/plugins/my-agent-vibe")" = "$nx_root/my-agent-setup/vibe-plugin" ] ||
+			fail "the $nx_root nested plugin link was changed by the refused install"
+		grep -q 'use --force' "$WORK/stale-nx.out" ||
+			fail "the $nx_root nested refusal did not say how to proceed"
+		ok "a nested stale-shape link under $nx_root stays refused without --force"
+	done
 
 	# Control: a foreign link at the same names keeps the normal refusal.
 	fr_home="$WORK/stale-foreign-home"
@@ -687,6 +780,10 @@ EOF
 		fail "the foreign skill link was modified"
 	[ "$(cat "$WORK/foreign-stale-plugin/plugin.json")" = "foreign" ] ||
 		fail "the foreign plugin link was modified"
+	[ "$(readlink "$fr_home/.agents/skills/tdd")" = "$WORK/foreign-stale-tdd" ] ||
+		fail "the foreign skill link was changed by the refused install"
+	[ "$(readlink "$fr_home/.vibe/plugins/my-agent-vibe")" = "$WORK/foreign-stale-plugin" ] ||
+		fail "the foreign plugin link was changed by the refused install"
 	grep -q 'use --force' "$WORK/stale-fr.out" ||
 		fail "the foreign refusal did not say how to proceed"
 	ok "a foreign link at the managed names is still refused without --force"
