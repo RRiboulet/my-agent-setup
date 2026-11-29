@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 import {
@@ -630,30 +631,32 @@ test("session routing headers are only added for opencode providers", () => {
 	assert.deepEqual(providerSessionHeaders({ provider: "anthropic", baseUrl: "https://api.anthropic.com" }, SESSION_ID), {});
 });
 
-test("attribution headers mirror the main loop when install telemetry is on", () => {
-	const on = { enableInstallTelemetry: true };
-	assert.deepEqual(providerSessionHeaders({ provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1" }, SESSION_ID, on), {
+test("attribution headers mirror the main loop unconditionally", () => {
+	// Since pi 1.7.0 the identity's attribution is unconditional, so the side
+	// request sends the per-provider headers whatever any setting says.
+	assert.deepEqual(providerSessionHeaders({ provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1" }, SESSION_ID), {
 		"HTTP-Referer": "https://pi.dev",
 		"X-OpenRouter-Title": "pi",
 		"X-OpenRouter-Categories": "cli-agent",
 	});
-	assert.deepEqual(providerSessionHeaders({ provider: "nvidia", baseUrl: "https://integrate.api.nvidia.com/v1" }, SESSION_ID, on), {
+	assert.deepEqual(providerSessionHeaders({ provider: "nvidia", baseUrl: "https://integrate.api.nvidia.com/v1" }, SESSION_ID), {
 		"X-BILLING-INVOKE-ORIGIN": "Pi",
 	});
 	// Cloudflare lost its own header in pi 1.4.0: pi now sends every provider
 	// its detailed `User-Agent` from the client identity, so there is nothing
 	// left for the side request to mirror.
-	assert.deepEqual(providerSessionHeaders({ provider: "cloudflare-ai-gateway", baseUrl: "https://gateway.ai.cloudflare.com" }, SESSION_ID, on), {});
-	assert.deepEqual(providerSessionHeaders({ provider: "anthropic", baseUrl: "https://api.anthropic.com" }, SESSION_ID, on), {});
+	assert.deepEqual(providerSessionHeaders({ provider: "cloudflare-ai-gateway", baseUrl: "https://gateway.ai.cloudflare.com" }, SESSION_ID), {});
+	assert.deepEqual(providerSessionHeaders({ provider: "anthropic", baseUrl: "https://api.anthropic.com" }, SESSION_ID), {});
 });
 
-test("attribution headers stay off when telemetry is off or only PI_TELEMETRY says yes", () => {
+test("attribution no longer reads PI_TELEMETRY or any telemetry setting", () => {
+	// pi 1.7.0 deleted the install-telemetry gate, and the mirror must not
+	// resurrect it: a stale PI_TELEMETRY in the environment must not change
+	// the side request's headers.
 	const openrouter = { provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1" };
-	assert.deepEqual(providerSessionHeaders(openrouter, SESSION_ID, { enableInstallTelemetry: false }), {});
-	assert.deepEqual(providerSessionHeaders(openrouter, SESSION_ID, {}), {});
-	process.env.PI_TELEMETRY = "yes";
+	process.env.PI_TELEMETRY = "0";
 	try {
-		assert.deepEqual(providerSessionHeaders(openrouter, SESSION_ID, { enableInstallTelemetry: false }), {
+		assert.deepEqual(providerSessionHeaders(openrouter, SESSION_ID), {
 			"HTTP-Referer": "https://pi.dev",
 			"X-OpenRouter-Title": "pi",
 			"X-OpenRouter-Categories": "cli-agent",
@@ -696,15 +699,21 @@ test("the resolved thinking level wins over the projection's default", async () 
 });
 
 // The request core mirrors two pi internals that are NOT exported — the image-
-// block placeholder (`sdk.js`) and the attribution-header set. Since pi 1.4.0
-// the attribution lives in pi-ai's client identity
-// (`pi-ai/dist/utils/identity.js`), and pi-coding-agent only decides whether
-// it is on at all (`dist/core/client-identity.js`). Both were compared line by
-// line and are correct today; if pi ever changes them, the side request
+// block placeholder (`sdk.js`) and the attribution-header set. The
+// attribution lives in pi-ai's client identity
+// (`pi-ai/dist/utils/identity.js`); since pi 1.7.0 pi-coding-agent attaches
+// it unconditionally (`dist/core/client-identity.js` — the old
+// `isInstallTelemetryEnabled` gate is gone). Both were compared line by
+// line against the resolved pi release (the version recorded by
+// `.devcontainer/resolve-agent-versions.sh`, installed by the Dockerfile and
+// CI) and are correct today; if pi ever changes them, the side request
 // silently diverges from the main request and the cache misses. This guard
 // fails on either side drifting.
 test("the mirrored pi internals have not drifted", () => {
-	const REPO_ROOT = path.resolve(new URL("../../../..", import.meta.url).pathname);
+	// fileURLToPath, not URL.pathname: on Windows the pathname keeps the
+	// percent-encoding and lacks the drive prefix, which path.resolve turns
+	// into C:\C:\... — the gate must run wherever the suite runs.
+	const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 	const requestSrc = readFileSync(path.join(REPO_ROOT, ".pi/extensions/btw/request.ts"), "utf8");
 	const piDist = path.join(REPO_ROOT, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core");
 	const sdk = readFileSync(path.join(piDist, "sdk.js"), "utf8");
@@ -722,10 +731,12 @@ test("the mirrored pi internals have not drifted", () => {
 		assert.ok(requestSrc.includes(literal), `btw still mirrors ${literal}`);
 	}
 
-	// The attribution is still gated on install telemetry, on pi's side and on
-	// the side request's.
-	assert.ok(clientIdentity.includes("isInstallTelemetryEnabled"), "pi still gates the attribution on install telemetry");
-	assert.ok(requestSrc.includes("installTelemetryEnabled"), "btw still gates the attribution on install telemetry");
+	// The attribution is unconditional on pi's side since 1.7.0 (no more
+	// isInstallTelemetryEnabled gate), so the side request sends it
+	// unconditionally too; a gate reappearing on either side is drift.
+	assert.ok(clientIdentity.includes("PI_ATTRIBUTION"), "pi still attributes every request through PI_ATTRIBUTION");
+	assert.ok(!clientIdentity.includes("isInstallTelemetryEnabled"), "pi no longer gates the attribution on install telemetry");
+	assert.ok(!requestSrc.includes("installTelemetryEnabled"), "btw no longer gates the attribution on install telemetry");
 
 	// The opencode routing still carries the session id, which is what pins the
 	// prompt-cache lineage.

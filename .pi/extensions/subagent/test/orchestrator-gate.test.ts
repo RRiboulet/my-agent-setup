@@ -1005,7 +1005,7 @@ test("readGateConfig defaults when absent, and reports a malformed file rather t
 		assert.equal(missing.source, "default");
 		assert.equal(missing.config.attemptCap, 3);
 		assert.equal(missing.config.verification, null);
-		assert.deepEqual(missing.config.block, { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: false, wave: true });
+		assert.deepEqual(missing.config.block, { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: false });
 		assert.deepEqual(missing.config.workspace, { lockScope: "worktree" }, "reservations stay worktree-scoped unless a project opts in");
 		assert.equal(missing.warning, undefined);
 
@@ -1033,7 +1033,7 @@ test("normalizeGateConfig validates the block keys, the verification command and
 				version: 1,
 				attemptCap: 5,
 				loopAttemptCap: 3,
-				block: { openTodos: true, repeatedFailure: false, loops: true, waitForSubagents: true, wave: true },
+				block: { openTodos: true, repeatedFailure: false, loops: true, waitForSubagents: true },
 				verification: {
 					command: "node --test",
 					timeoutMs: 300_000,

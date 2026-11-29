@@ -221,4 +221,28 @@ if ! pi update --models >/dev/null; then
   echo "postCreate: 'pi update --models' failed (run it again once this container has network and a provider key)" >&2
 fi
 
+# --- Mistral Vibe ---
+# This container runs Vibe beside pi (spec 2026-11-29, R4/R5), with the same
+# private-volume discipline and one deliberate difference: the Vibe volume
+# never holds credentials. Vibe reads provider keys from the process
+# environment - MISTRAL_API_KEY arrives through devcontainer.json from the
+# devc env file - so there is no auth file to seed, migrate or lose, only
+# config, sessions and trust. The ownership repair mirrors the pi volume's
+# above, for the same measured reason: a first-run volume can arrive carrying
+# the image's root-owned /home/vscode/.vibe, and the first write below would
+# fail EACCES under `set -e` before the chown that fixes it - so chown first,
+# then seed.
+VIBE_DIR="${VIBE_HOME:-/home/vscode/.vibe}"
+sudo chown -R vscode:vscode "$VIBE_DIR"
+
+# Seed the volume idempotently (seed-vibe.sh, covered offline by
+# seed-vibe.test.sh): skills, the routing snippet and the plugin through
+# scripts/install.sh --vibe, the R7 parent default in config.toml, and trust
+# for /workspace. A failure here is fatal, not a warning: a container without
+# the skill set and plugin is not "partially ready" - it is the ticket's
+# acceptance failing - and the skills link straight into /workspace, so this
+# also proves the checkout the container will work on is the one being seeded.
+bash "$REPO/.devcontainer/seed-vibe.sh" "$REPO" "$VIBE_DIR"
+
 echo "pi coding-agent ready. Sessions persist in the private my-agent-setup-pi-config volume."
+echo "Mistral Vibe ready. State persists in the private my-agent-setup-vibe-config volume; credentials arrive only via the environment."

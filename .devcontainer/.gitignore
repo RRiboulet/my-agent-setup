@@ -1,0 +1,3 @@
+# Generated before a devcontainer build by resolve-agent-versions.sh; these
+# record the resolutions the Dockerfile copies. Never commit them.
+*.resolved

@@ -274,8 +274,14 @@ test("a question resets the panel, starts the viewer and streams the answer", as
 			const paths = buildBtwPaths(agentDir, SID);
 			assert.equal(readFileSync(paths.answer, "utf8"), "# /btw\n\n> why?\n\nHello\n\n---\ninput 10 · cache read 500 · output 3\n");
 			assert.equal(readFileSync(paths.ownerPid, "utf8"), `${process.pid}\n`);
-			assert.equal(statSync(paths.answer).mode & 0o077, 0, "the answer is owner-only");
-			assert.equal(statSync(paths.runDir).mode & 0o077, 0, "the scratch dir is owner-only");
+			// Owner-only permission bits exist only on POSIX filesystems; on
+			// Windows statSync reports no permission bits (0o666 & 0o077 is
+			// 54), so the chmod contract is asserted where it is enforceable -
+			// the Linux container and CI runners this suite natively runs on.
+			if (process.platform !== "win32") {
+				assert.equal(statSync(paths.answer).mode & 0o077, 0, "the answer is owner-only");
+				assert.equal(statSync(paths.runDir).mode & 0o077, 0, "the scratch dir is owner-only");
+			}
 
 			assert.deepEqual(
 				calls.slice(0, 5).map((call) => call.args.join(" ")),

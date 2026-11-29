@@ -54,15 +54,18 @@ jobs:
       # The subagent suite imports pi's packages, and setup-deps.sh links the
       # globally installed ones (`npm root -g`). Without this the link step
       # fails on a clean runner, which is why it is not a local-only concern.
-      # Pinned to the pi release the `btw` mirror targets (the
+      # The release installed is the one the resolver records - the same
+      # resolve/install the devcontainer's initializeCommand + Dockerfile run
+      # (spec R3, ticket 06) - so CI and the container cannot drift apart.
+      # The recorded release is the one the `btw` mirror targets (the
       # "mirrored pi internals have not drifted" gate in
-      # `btw-request.test.ts`): `@latest` moved to a release whose internals
-      # the mirror does not match. 1.6.1 pins its sibling packages exactly,
-      # so this cannot produce the mixed family of issue #52. Move the pin
-      # and refresh the mirror in the same change. Same command as
-      # `.devcontainer/Dockerfile`, so CI and the container track one release.
-      - name: Install pi globally
-        run: npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@1.6.1
+      # `btw-request.test.ts`): when a new pi release moves the resolution,
+      # that gate goes red until the mirror is refreshed in the same change.
+      # Installing the exact record pins the sibling packages (pi-ai, pi-tui,
+      # pi-codemode, ...) exactly, so this cannot produce the mixed family of
+      # issue #52.
+      - name: Resolve and install the recorded pi release
+        run: bash .devcontainer/resolve-agent-versions.sh && npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@$(cat .devcontainer/pi-cli.resolved)"
 
       - name: Fetch the integration branch
         if: github.base_ref == 'dev' || github.ref == 'refs/heads/dev'
@@ -77,11 +80,28 @@ jobs:
       - name: Installer and validator self-tests
         run: bash scripts/test.sh
 
+      # The devcontainer resolve/version kit: the offline sh suite (fake
+      # npm/curl/git) covering "latest" and exact pins, idempotent records,
+      # and every registry failure mode. The same resolver initializeCommand
+      # runs before every container build.
+      - name: Devcontainer resolve/version kit tests
+        run: sh .devcontainer/resolve-agent-versions.test.sh
+
+      # The postCreate Vibe seeding kit: the real install.sh --vibe against a
+      # fake repo and HOME with a stub CLI, pinning the volume-seeding
+      # idempotency postCreate relies on - byte-identical re-runs, a model pin
+      # never clobbered, trust merged rather than overwritten.
+      - name: Devcontainer postCreate Vibe seeding kit tests
+        run: sh .devcontainer/seed-vibe.test.sh
+
       - name: Subagent and tool tests
         run: node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 
       - name: Provider tests
         run: cd .pi/extensions/opencode-go-provider && node --test
+
+      - name: Vibe plugin tests
+        run: node --test vibe-plugin/tests/*.test.mjs
 
       - name: Rule-table checker tests
         run: node --test skills/prevent-recurrence/scripts/test/*.test.mjs

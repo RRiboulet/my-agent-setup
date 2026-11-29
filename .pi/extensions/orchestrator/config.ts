@@ -124,8 +124,7 @@ export interface VerificationConfig {
 }
 
 /** Which conditions may stop a settlement. Every opt-in key defaults to
- *  `false`; `wave` defaults to `true` so an active wave cannot silently settle
- *  early unless a project disables it. */
+ *  `false`. */
 export interface GateBlockConfig {
 	openTodos: boolean;
 	repeatedFailure: boolean;
@@ -135,8 +134,6 @@ export interface GateBlockConfig {
 	 *  an attempt on a turn with nothing new to act on. The parent is woken once
 	 *  when the last run settles. */
 	waitForSubagents: boolean;
-	/** Block settlement when an active wave still has unfinished tickets. */
-	wave: boolean;
 }
 
 /**
@@ -202,7 +199,7 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 	version: GATE_CONFIG_VERSION,
 	attemptCap: DEFAULT_ATTEMPT_CAP,
 	loopAttemptCap: DEFAULT_LOOP_ATTEMPT_CAP,
-	block: { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: false, wave: true },
+	block: { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: false },
 	verification: null,
 	advisor: null,
 	workspace: { lockScope: "worktree" },

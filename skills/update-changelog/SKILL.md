@@ -170,7 +170,8 @@ see the prune below.
 not a section. `git show v0.9.0:CHANGELOG.md` prints that tag's changelog exactly
 as it shipped, including the sections since deleted, so nothing is lost by
 pruning — the tag was cut before the deletion. The structure test
-(`.pi/extensions/subagent/test/changelog-structure.test.ts`) fails on any
+(`.pi/extensions/subagent/test/changelog-structure.test.ts` — a plain
+`node --test` file; it runs the same under Vibe) fails on any
 release heading from an older major, which makes the prune part of the release
 rather than tidying for later.
 
