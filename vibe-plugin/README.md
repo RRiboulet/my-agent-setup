@@ -130,10 +130,9 @@ node --test vibe-plugin/tests/*.test.mjs                                        
 
 The suites also run in this repo's CI (`node --test vibe-plugin/tests/*.test.mjs` is a step in `.github/workflows/checks.yml`).
 
-## Installing (until `install.sh --vibe` lands)
+## Installing manually (fallback)
 
-Vibe discovers plugins by directory under `~/.vibe/plugins/`, so a link keeps one
-source of truth — this checkout:
+The scripted installer is the primary path: `bash scripts/install.sh --vibe` from the repo root links the skills, writes the routing snippet, links this plugin (junction on Windows, symlink elsewhere, `--copy` fallback), and checks the CLI; `--uninstall` removes exactly what it installed (see `docs/harness/vibe.md` §1). The manual equivalent, for where the installer cannot run:
 
 ```bash
 # Linux / macOS
@@ -145,9 +144,9 @@ ln -s "$(pwd)/vibe-plugin" ~/.vibe/plugins/my-agent-vibe
 cmd /c mklink /J "%USERPROFILE%\.vibe\plugins\my-agent-vibe" "%CD%\vibe-plugin"
 ```
 
-Where a link is not possible, copy the directory and re-copy on update (`--copy`
-fallback). The scripted installer that automates all of this — `install.sh --vibe`
-plus `--uninstall` — is a later ticket of the same spec.
+Where a link is not possible, copy the directory and re-copy on update.
+
+One asymmetry, deliberately: this plugin's own skill declares `user-invocable: true`, while the shared skills under the repo's `skills/` do not. Vibe resolves `/name` without the flag (proven in this spec's kickoff probes), and `scripts/validate.py` scopes its portable-frontmatter check to `skills/`; the plugin is a Vibe-native artifact and declares the key for explicitness.
 
 ## Deliberately left out (vs the pi orchestrator)
 

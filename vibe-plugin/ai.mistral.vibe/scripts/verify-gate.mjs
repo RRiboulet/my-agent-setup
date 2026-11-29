@@ -35,16 +35,24 @@ const statusOf = (file) => {
   try {
     const text = readFileSync(join(ticketsDir, file), "utf8");
     const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    const s = m ? (m[1].match(/^status:\s*(.+)\s*$/m)?.[1] ?? "ready") : "ready";
+    // A file without the frontmatter block is not a ticket (a README, notes):
+    // reading it as "ready" would park the gate on it forever, so skip it.
+    if (!m) return null;
+    const s = m[1].match(/^status:\s*(.+)\s*$/m)?.[1] ?? "ready";
     return s.trim().replace(/^["']|["']$/g, "").toLowerCase();
-  } catch { return "ready"; }
+  } catch { return null; }
 };
 const openTicket = files
   .filter((f) => f.endsWith(".md"))
-  .some((f) => !TERMINAL.has(statusOf(f)));
+  .some((f) => {
+    const st = statusOf(f);
+    return st !== null && !TERMINAL.has(st);
+  });
 if (openTicket) process.exit(0); // wave still has open tickets: park
 
-// Settle boundary: run the verification command.
+// Settle boundary: run the verification command. The 240s inner timeout sits
+// under the hooks.toml 300s hook timeout so this script's own ETIMEDOUT deny
+// message reaches the turn instead of the hook runner's kill.
 const res = spawnSync(verifyCommand, { cwd, shell: true, encoding: "utf8", timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
 if (!res.error && res.status === 0) process.exit(0);
 

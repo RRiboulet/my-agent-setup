@@ -81,6 +81,22 @@ test("parks while any ticket is still open, without running verifyCommand", () =
 	assert.equal(gate(cwd), "", "an open ticket must park, silently");
 });
 
+test("a stray non-ticket file beside the tickets does not park the gate", () => {
+	const cwd = project("stray-file", {
+		state: { ...SETTLED_WAVE, verifyCommand: "node fail.js" },
+		tickets: { "01-schema.md": "done" },
+	});
+	writeFailingCommand(cwd, 3);
+	// A README with no frontmatter block is not a ticket: the gate must reach
+	// the settle boundary and run verifyCommand despite it. Before the skip,
+	// this file read as "ready" and parked the gate forever.
+	writeFileSync(path.join(cwd, "tickets", "README.md"), "# Notes\n\nNot a ticket; no frontmatter.\n");
+
+	const decision = JSON.parse(gate(cwd));
+	assert.equal(decision.decision, "deny", "the settle boundary must be reached despite the stray file");
+	assert.match(decision.reason, /Wave verification failed \(exit 3\)/);
+});
+
 test("parks while children are outstanding, even with every ticket terminal", () => {
 	const cwd = project("outstanding", {
 		state: { ...SETTLED_WAVE, outstanding: 1 },

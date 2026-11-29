@@ -304,6 +304,9 @@ ensure_vibe_cli() {
 	fi
 	if command -v vibe >/dev/null 2>&1; then
 		say "Vibe CLI installed: $(command -v vibe)"
+	elif [ "$dry" -eq 1 ]; then
+		warn "[dry-run] nothing was installed; a real run needs 'vibe' on this shell's PATH afterwards"
+		warn "add uv's tool bin directory to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""
 	else
 		warn "mistral-vibe is installed, but 'vibe' is not on this shell's PATH"
 		warn "add uv's tool bin directory to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""
