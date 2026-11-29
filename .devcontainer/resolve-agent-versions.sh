@@ -18,9 +18,11 @@
 # offline and deterministic. Every resolution lands in a <subject>.resolved
 # file next to its version file, where the Dockerfile copies it from, so a
 # changed resolution invalidates the cached install layer on the next rebuild.
-# devcontainer.json's initializeCommand runs this script before the build (the
-# wiring is ticket 07's change); a direct `docker build` that skips this step
-# owns its own fallback (pupkeep's Dockerfile re-resolves inline).
+# devcontainer.json's initializeCommand runs this script before the build. The
+# committed record is authoritative: no install layer re-resolves inline, so a
+# direct `docker build` that skips this step installs from the committed
+# <subject>.resolved, and assert-agent-version-record.sh fails that build when
+# an exact pin no longer matches its record.
 #
 # The three records commit together or not at all: resolutions stage in a
 # temporary directory and move into place only after all three succeed, so a

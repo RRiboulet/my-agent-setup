@@ -1,5 +1,6 @@
 #!/bin/sh
-# Seed a Vibe home (VIBE_HOME) from a workspace checkout, idempotently.
+# Seed a Vibe home (VIBE_HOME) from a checkout - the project repo or a baked
+# release - idempotently.
 #
 # postCreate.sh runs this on every container create, and the named volume it
 # seeds survives rebuilds, so every step below must be a no-op on a volume that
@@ -24,7 +25,9 @@
 # seeds, reads or touches $VIBE_HOME/.env.
 #
 # Usage: seed-vibe.sh <repo> <vibe-dir>
-#   <repo>      the workspace checkout (skills, snippet and plugin source)
+#   <repo>      the checkout to seed from (skills, snippet and plugin source):
+#               the project repo or a baked release checkout; both carry
+#               scripts/install.sh, the routing snippet and vibe-plugin/
 #   <vibe-dir>  the Vibe home to seed ($VIBE_HOME in this container)
 set -eu
 
