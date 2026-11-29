@@ -33,6 +33,7 @@ import {
 	isReviewInspectionBashCommand,
 	normalizeFilePath,
 	readDelegationConfig,
+	reclassifyTurn,
 	recordChildSettled,
 	recordFileMutation,
 	recordMainModelReview,
@@ -83,6 +84,14 @@ function firstTextContent(content: unknown): string {
 		if (isRecord(block) && block.type === "text" && typeof block.text === "string") return block.text;
 	}
 	return "";
+}
+
+/** Text of a custom message that starts a run (`event.message.content`), either
+ *  a plain string or content blocks; "" when there is none. */
+function customMessageText(message: unknown): string {
+	if (!isRecord(message)) return "";
+	if (typeof message.content === "string") return message.content;
+	return firstTextContent(message.content);
 }
 
 function extractRunIdFromDetails(details: unknown): string {
@@ -379,6 +388,24 @@ export function registerDelegationRuntime(
 		if (isPromptStart) {
 			const classification = classifyTurn(event.prompt, config);
 			resetTurnState(state, classification);
+		} else if (event.messageType === "custom" && config.mode !== "off") {
+			// R3: a mid-turn custom message (wake/follow-up) whose text carries an
+			// explicit task shape reclassifies the turn; the discovery budget
+			// refills once per turn to the new mode's budget. Shape-less prose
+			// (`shapeMatched` false) never reclassifies.
+			const signal = customMessageText(event.message);
+			if (signal.trim()) {
+				const classification = classifyTurn(signal, config);
+				if (classification.shapeMatched === true) {
+					const reclassification = reclassifyTurn(state, config, classification);
+					if (reclassification.refilled) {
+						ctx.ui?.notify?.(
+							`Turn reclassified to "${state.turnMode}"; discovery budget refilled to ${state.discoveryBudget} calls for this turn.`,
+							"info",
+						);
+					}
+				}
+			}
 		}
 
 		if ((isPromptStart || event.messageType === "custom") && config.mode !== "off") {
@@ -673,6 +700,7 @@ export function registerDelegationRuntime(
 						turnMode: state.turnMode,
 						discoveryBudget: state.discoveryBudget,
 						discoveryCount: state.discoveryCount,
+						discoveryReclassifyRefillUsed: state.discoveryReclassifyRefillUsed,
 						directBypass: state.directBypass,
 						promptHasModelMention: state.promptHasModelMention,
 						editedFilesThisTurn: [...state.editedFilesThisTurn],

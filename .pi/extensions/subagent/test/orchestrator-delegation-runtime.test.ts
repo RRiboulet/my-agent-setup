@@ -1788,3 +1788,158 @@ test("read-only bash guardrail returns role-accurate block messages in enforce a
 
 
 
+// --- Ticket 04 (R3): discovery budget refills once per turn on reclassification ---
+
+async function fireCustomTurn(host: FakeHost, content: string, sections: Record<string, string> = {}): Promise<void> {
+	await host.fire("before_agent_start", {
+		type: "before_agent_start",
+		messageType: "custom",
+		message: { role: "custom", customType: "orchestrator-resume", content },
+		systemPrompt: "base system prompt",
+		systemPromptOptions: { sections },
+	});
+}
+
+test("Ticket 04 (R3): mid-turn reclassification (implement -> debug) refills the discovery budget once; a second reclassification does not refill; overflow after the refill warns once (R1) then blocks to explore", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Implement the retry logic in the API client");
+
+		// implement budget = 4: four discovery calls land without overflowing
+		const implementCalls: [string, Record<string, unknown>][] = [
+			["read", { path: "a.ts" }],
+			["grep", { pattern: "retry" }],
+			["find", { pattern: "*.ts" }],
+			["ls", { path: "." }],
+		];
+		for (const [toolName, input] of implementCalls) {
+			assert.equal(await host.fire("tool_call", { toolName, input }), undefined);
+		}
+
+		// Mid-turn task-shape change: a custom wake/follow-up that reads as a debug task
+		const sections: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
+		assert.match(
+			sections[DELEGATION_SECTION] ?? "",
+			/Mode: debug \(direct discovery budget: 5\)\./,
+			"reclassification adopts the debug mode and budget",
+		);
+
+		// The refill grants the debug budget (5) as fresh calls
+		for (let i = 0; i < 5; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `b-${i}.ts` } }), undefined);
+		}
+
+		// R1 layering intact: the first overflow of the turn warns + steers, the second hard-denies
+		const warned = await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } });
+		assert.equal(warned, undefined, "first over-budget call after the refill warns and proceeds (R1)");
+		assert.ok(
+			host.notifications.some(
+				(n) =>
+					n.type === "warning" &&
+					/Discovery budget exceeded \(5\/5 calls in "debug" mode\)/.test(n.message) &&
+					/explore/.test(n.message),
+			),
+		);
+		const blocked = (await host.fire("tool_call", { toolName: "find", input: { pattern: "*" } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(blocked?.block, true, "second over-budget call after the refill blocks");
+		assert.match(blocked?.reason ?? "", /Discovery budget exceeded \(5\/5 calls in "debug" mode\)/);
+		assert.match(blocked?.reason ?? "", /role: "explore"/);
+
+		// A second reclassification in the same turn does NOT refill
+		const sections2: Record<string, string> = {};
+		await fireCustomTurn(host, "Review the PR diff on this branch", sections2);
+		assert.match(
+			sections2[DELEGATION_SECTION] ?? "",
+			/Mode: debug \(direct discovery budget: 5\)\./,
+			"second reclassification keeps the already-refilled mode and budget",
+		);
+		const afterSecond = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(afterSecond?.block, true, "still over budget after the non-refilling reclassification");
+		assert.match(afterSecond?.reason ?? "", /Discovery budget exceeded/);
+
+		// A shape-less custom message (plain wake prose) never reclassifies
+		const sections3: Record<string, string> = {};
+		await fireCustomTurn(host, "wake", sections3);
+		assert.match(sections3[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+	});
+});
+
+test("Ticket 04 (R3): discoveryReclassifyRefill: false restores the fixed per-turn budget (mid-turn reclassification is a no-op)", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, delegation: { discoveryReclassifyRefill: false } }),
+		);
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Implement the retry logic in the API client");
+
+		for (let i = 0; i < 4; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `a-${i}.ts` } }), undefined);
+		}
+
+		const sections: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
+		assert.match(
+			sections[DELEGATION_SECTION] ?? "",
+			/Mode: implement \(direct discovery budget: 4\)\./,
+			"with the toggle off the turn classification stays fixed",
+		);
+
+		// Fixed budget: first overflow warns (R1), second blocks with the explore routing
+		assert.equal(await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } }), undefined);
+		assert.ok(
+			host.notifications.some((n) =>
+				n.type === "warning" && /Discovery budget exceeded \(4\/4 calls in "implement" mode\)/.test(n.message),
+			),
+		);
+		const blocked = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(blocked?.block, true);
+		assert.match(blocked?.reason ?? "", /Discovery budget exceeded \(4\/4 calls in "implement" mode\)/);
+		assert.match(blocked?.reason ?? "", /role: "explore"/);
+	});
+});
+
+test("Ticket 04 (R3): the next user prompt resets the budget and re-arms the once-per-turn refill", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Implement the retry logic in the API client");
+		for (let i = 0; i < 4; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `a-${i}.ts` } }), undefined);
+		}
+
+		// Consume the one refill of the first turn (implement -> debug, budget 5)
+		const refillSections: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug why the checkout test fails", refillSections);
+		assert.match(refillSections[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+		assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: "b.ts" } }), undefined);
+
+		// Next user prompt: full reset back to implement/4 and the refill flag is re-armed
+		const nextSections: Record<string, string> = {};
+		await startPrompt(host, "Implement something else entirely", nextSections);
+		assert.match(nextSections[DELEGATION_SECTION] ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
+		for (let i = 0; i < 4; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `c-${i}.ts` } }), undefined);
+		}
+		assert.equal(await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } }), undefined, "R1 warn on first overflow of the new turn");
+		const blocked = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(blocked?.block, true, "second overflow of the new turn blocks");
+
+		// The refill is available again in the new turn
+		const refill2: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug the crash in the worker", refill2);
+		assert.match(refill2[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+		for (let i = 0; i < 5; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `d-${i}.ts` } }), undefined);
+		}
+	});
+});

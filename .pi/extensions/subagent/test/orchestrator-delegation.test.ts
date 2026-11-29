@@ -244,12 +244,13 @@ test("readDelegationConfig layers the roundtrip-reduction knobs (softFirstOffens
 		await mkdir(agentDir, { recursive: true });
 		await mkdir(path.join(projectDir, ".pi"), { recursive: true });
 
-		// Defaults: ticket 02 flipped softFirstOffense to true (spec R1); the
+		// Defaults: ticket 02 flipped softFirstOffense to true (spec R1) and
+		// ticket 04 flipped discoveryReclassifyRefill to true (spec R3); the
 		// other roundtrip knobs keep their behavior-preserving defaults and the
 		// default setup warns about nothing.
 		const baseline = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
 		assert.equal(baseline.config.softFirstOffense, true);
-		assert.equal(baseline.config.discoveryReclassifyRefill, false);
+		assert.equal(baseline.config.discoveryReclassifyRefill, true);
 		assert.equal(baseline.config.maxEditedFilesPerTurn, 1);
 		assert.deepEqual(baseline.config.block, { waitForSubagents: false });
 		assert.deepEqual(baseline.warnings, []);
@@ -324,7 +325,7 @@ test("readDelegationConfig warns (never throws) on invalid roundtrip-reduction k
 		);
 		const res = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
 		assert.equal(res.config.softFirstOffense, true, "invalid value falls back to the (now soft) default");
-		assert.equal(res.config.discoveryReclassifyRefill, false);
+		assert.equal(res.config.discoveryReclassifyRefill, true, "invalid value falls back to the (now refilling) default");
 		assert.equal(res.config.maxEditedFilesPerTurn, 1);
 		assert.equal(res.config.block.waitForSubagents, false);
 		const joined = res.warnings.join(" ");
@@ -356,7 +357,7 @@ test("readDelegationConfig warns (never throws) on invalid roundtrip-reduction k
 	});
 });
 
-test("pi and Vibe delegation configs expose identical roundtrip-reduction key names and defaults", () => {
+test("pi and Vibe delegation configs expose identical roundtrip-reduction key names (defaults identical except pi-only discoveryReclassifyRefill)", () => {
 	const pi = DEFAULT_DELEGATION_CONFIG;
 	// Key names exist on both sides under the same names.
 	assert.ok("softFirstOffense" in VIBE_DEFAULT_CONFIG);
@@ -366,8 +367,12 @@ test("pi and Vibe delegation configs expose identical roundtrip-reduction key na
 	// Defaults match key for key; ticket 02 flipped softFirstOffense to true on both sides.
 	assert.equal(pi.softFirstOffense, VIBE_DEFAULT_CONFIG.softFirstOffense);
 	assert.equal(pi.maxEditedFilesPerTurn, VIBE_DEFAULT_CONFIG.maxEditedFilesPerTurn);
-	assert.equal(pi.discoveryReclassifyRefill, VIBE_DEFAULT_CONFIG.discoveryReclassifyRefill);
 	assert.equal(pi.block.waitForSubagents, VIBE_DEFAULT_CONFIG.block.waitForSubagents);
+	// discoveryReclassifyRefill is pi-only (Vibe has no discovery budgets, so it
+	// only accepts the key for schema parity): ticket 04 flipped pi's default to
+	// true (spec R3) while Vibe keeps its behavior-preserving default false.
+	assert.equal(pi.discoveryReclassifyRefill, true);
+	assert.equal(VIBE_DEFAULT_CONFIG.discoveryReclassifyRefill, false);
 	assert.deepEqual(
 		{
 			softFirstOffense: pi.softFirstOffense,
@@ -375,7 +380,7 @@ test("pi and Vibe delegation configs expose identical roundtrip-reduction key na
 			discoveryReclassifyRefill: pi.discoveryReclassifyRefill,
 			waitForSubagents: pi.block.waitForSubagents,
 		},
-		{ softFirstOffense: true, maxEditedFilesPerTurn: 1, discoveryReclassifyRefill: false, waitForSubagents: false },
+		{ softFirstOffense: true, maxEditedFilesPerTurn: 1, discoveryReclassifyRefill: true, waitForSubagents: false },
 	);
 });
 

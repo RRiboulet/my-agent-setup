@@ -79,7 +79,9 @@ export interface DelegationConfig {
 	 *  keeps the hard deny on the first offense. */
 	softFirstOffense: boolean;
 	/** Refill the discovery budget once per turn when the turn is reclassified
-	 *  (spec R3). `false` (default) keeps the fixed per-turn budget. */
+	 *  mid-turn (spec R3). `true` (default): the first task-shape change of a
+	 *  turn resets the discovery count to the new mode's budget, once per turn;
+	 *  `false` keeps the fixed per-turn budget. */
 	discoveryReclassifyRefill: boolean;
 	block: DelegationBlockConfig;
 	steerUnlockThreshold: number;
@@ -105,6 +107,11 @@ export interface TurnClassification {
 	discoveryBudget: number;
 	directBypass: boolean;
 	promptHasModelMention: boolean;
+	/** True when a task-shape regex matched the text (security/review/debug/
+	 *  quick-fix/qa), false when only the `implement` fallback applied. Lets
+	 *  mid-turn reclassification signals ignore shape-less prose (e.g. wake
+	 *  messages) that would otherwise always classify as `implement`. */
+	shapeMatched?: boolean;
 }
 
 export interface DelegationState {
@@ -112,6 +119,9 @@ export interface DelegationState {
 	turnMode: TurnMode;
 	discoveryBudget: number;
 	discoveryCount: number;
+	/** Set once the once-per-turn discovery refill (spec R3) has been consumed;
+	 *  cleared with the other per-turn counters. */
+	discoveryReclassifyRefillUsed: boolean;
 	directBypass: boolean;
 	promptHasModelMention: boolean;
 	editedFilesThisTurn: Set<string>;
@@ -195,7 +205,7 @@ export const DEFAULT_DELEGATION_CONFIG: DelegationConfig = {
 	maxEditLines: 20,
 	maxEditedFilesPerTurn: 1,
 	softFirstOffense: true,
-	discoveryReclassifyRefill: false,
+	discoveryReclassifyRefill: true,
 	block: { waitForSubagents: false },
 	steerUnlockThreshold: 2,
 	settleAttemptCap: 2,
@@ -620,18 +630,25 @@ export function classifyTurn(prompt: string, config: DelegationConfig): TurnClas
 	const body = directMatch ? trimmed.slice(directMatch[0].length).trim() : trimmed.trim();
 
 	let turnMode: TurnMode = "implement";
+	let shapeMatched = false;
 	if (SECURITY_REGEX.test(body)) {
 		turnMode = "security";
+		shapeMatched = true;
 	} else if (REVIEW_REGEX.test(body)) {
 		turnMode = "review";
+		shapeMatched = true;
 	} else if (DEBUG_REGEX.test(body)) {
 		turnMode = "debug";
+		shapeMatched = true;
 	} else if (QUICK_FIX_REGEX.test(body)) {
 		turnMode = "quick-fix";
+		shapeMatched = true;
 	} else if (QA_LEAD_REGEX.test(body) && !EDIT_INTENT_REGEX.test(body)) {
 		turnMode = "qa";
+		shapeMatched = true;
 	} else if (body.endsWith("?") && !EDIT_INTENT_REGEX.test(body)) {
 		turnMode = "qa";
+		shapeMatched = true;
 	}
 
 	let promptHasModelMention = false;
@@ -652,6 +669,7 @@ export function classifyTurn(prompt: string, config: DelegationConfig): TurnClas
 		discoveryBudget,
 		directBypass,
 		promptHasModelMention,
+		shapeMatched,
 	};
 }
 
@@ -662,6 +680,7 @@ export function createDelegationState(): DelegationState {
 		turnMode: "implement",
 		discoveryBudget: DEFAULT_DELEGATION_CONFIG.discoveryBudgets.implement,
 		discoveryCount: 0,
+		discoveryReclassifyRefillUsed: false,
 		directBypass: false,
 		promptHasModelMention: false,
 		editedFilesThisTurn: new Set<string>(),
@@ -687,6 +706,7 @@ export function createDelegationState(): DelegationState {
 
 export function resetTurnCounters(state: DelegationState): void {
 	state.discoveryCount = 0;
+	state.discoveryReclassifyRefillUsed = false;
 	state.editedFilesThisTurn.clear();
 	state.softWarnedRules.clear();
 	state.steerCounts.clear();
@@ -701,6 +721,37 @@ export function resetTurnState(state: DelegationState, classification: TurnClass
 	state.promptHasModelMention = classification.promptHasModelMention;
 	resetTurnCounters(state);
 	state.settleBlocksThisTurn = 0;
+}
+
+export interface TurnReclassification {
+	/** True when the turn actually adopted the new classification. */
+	changed: boolean;
+	/** True when the discovery budget was refilled (count reset to the new
+	 *  mode's budget). Implies `changed`. */
+	refilled: boolean;
+}
+
+/**
+ * Spec R3 mid-turn reclassification: when the task shape changes mid-turn, the
+ * turn adopts the new mode and — at most once per turn, and only when
+ * `discoveryReclassifyRefill` is on — the discovery count resets to the new
+ * mode's budget. A second reclassification in the same turn never refills, and
+ * with the toggle off the classification stays fixed for the whole turn.
+ * Exceeding the (final) budget is still handled by `evaluateDiscovery`.
+ */
+export function reclassifyTurn(
+	state: DelegationState,
+	config: DelegationConfig,
+	classification: TurnClassification,
+): TurnReclassification {
+	if (classification.turnMode === state.turnMode) return { changed: false, refilled: false };
+	if (config.discoveryReclassifyRefill !== true) return { changed: false, refilled: false };
+	if (state.discoveryReclassifyRefillUsed) return { changed: false, refilled: false };
+	state.turnMode = classification.turnMode;
+	state.discoveryBudget = classification.discoveryBudget;
+	state.discoveryCount = 0;
+	state.discoveryReclassifyRefillUsed = true;
+	return { changed: true, refilled: true };
 }
 
 // --- Edit sizing & discovery/write guardrails ------------------------------
