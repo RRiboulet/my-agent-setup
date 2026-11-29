@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["05"]
 ---
 
 # 06: Latest-pi flows through the btw mirror without breaking the drift gate
 
 **Blocked by:** 05
-**Status:** ready
+**Status:** done
 
 ## What to build
 
