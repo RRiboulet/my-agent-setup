@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["04", "05", "06"]
 ---
 
 # 07: The repo's own devcontainer runs Vibe beside pi
 
 **Blocked by:** 04 (installer), 05 (resolution), 06 (the pi side settles first — same files)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
