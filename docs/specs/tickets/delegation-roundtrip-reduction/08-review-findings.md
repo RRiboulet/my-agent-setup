@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: []
 ---
 
 # 08: fix final-review findings — R2 cumulative line budget, stale plugin SKILL.md, inert delegation `block` key
 
 **Blocked by:** None (works on the integration tip; all of 01–07 are merged)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
