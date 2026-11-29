@@ -6,7 +6,10 @@
 // is allowed only on files read this session, at most maxEditedFilesPerTurn
 // files per turn and maxEditLines changed lines; shell tools are limited to
 // the read-only allowlist (lib/shell.mjs, kept from the tested gate) plus
-// `git add … && git commit …` bookkeeping, and process_start is denied. Two
+// `git add … && git commit …` bookkeeping, and process_start is denied. With
+// `softFirstOffense` (default on, spec R1) the FIRST violation of a given rule
+// in a turn proceeds with a system_message steering warning naming the role;
+// only the SECOND same-rule violation in the turn is denied. Two
 // `agents.*` steers in a turn unlock editing for that turn; a `!direct` marker
 // (written by delegation-direct) bypasses the guardrails for that turn only.
 // Subagents (parent_session_id set) are never gated. `warn` emits a
@@ -69,6 +72,16 @@ function main(payload) {
 	if (isSubagent(payload)) return;
 	if (config.mode === "off") return;
 
+	// R1 soft first offense: in enforce mode with softFirstOffense on, the
+	// first violation of a given rule in a turn proceeds with a system_message
+	// steering warning (the verbatim deny reason); the second hard-denies.
+	const softFirst = config.mode === "enforce" && config.softFirstOffense === true;
+	const softWarnOnce = (turn, rule, reason) => {
+		if (!softFirst || turn.warnedRules.includes(rule)) return null;
+		turn.warnedRules.push(rule);
+		return { action: "warn", reason };
+	};
+
 	// Steers (message/interrupt/resume to an existing child) count toward the
 	// unlock threshold; spawning a child does not. The agents.* call itself is
 	// always allowed.
@@ -101,26 +114,35 @@ function main(payload) {
 			}
 			if (!info.path) return { action: "refuse", reason: "Parent edit requires a target file path." };
 			if (!state.readFiles.includes(info.path)) {
-				return {
-					action: "refuse",
-					reason: `Parent cannot edit unread file "${info.path}". Read it first with read_file, or delegate to my-agent-vibe:coder.`,
-				};
+				const reason = `Parent cannot edit unread file "${info.path}". Read it first with read_file, or delegate to my-agent-vibe:coder.`;
+				const soft = softWarnOnce(turn, "edit-unread", reason);
+				if (soft) {
+					if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+					return soft;
+				}
+				return { action: "refuse", reason };
 			}
 			if (info.changedLines > config.maxEditLines) {
-				return {
-					action: "refuse",
-					reason:
-						`Parent edit to "${info.path}" changes ${info.changedLines} lines (cap: ${config.maxEditLines}). ` +
-						"Delegate larger edits to my-agent-vibe:coder.",
-				};
+				const reason =
+					`Parent edit to "${info.path}" changes ${info.changedLines} lines (cap: ${config.maxEditLines}). ` +
+					"Delegate larger edits to my-agent-vibe:coder.";
+				const soft = softWarnOnce(turn, "edit-lines", reason);
+				if (soft) {
+					if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+					return soft;
+				}
+				return { action: "refuse", reason };
 			}
 			if (!turn.editedFiles.includes(info.path) && turn.editedFiles.length >= config.maxEditedFilesPerTurn) {
-				return {
-					action: "refuse",
-					reason:
-						`Parent can edit at most ${config.maxEditedFilesPerTurn} file(s) per turn (already touched: ${turn.editedFiles.join(", ")}). ` +
-						"Delegate multi-file edits to my-agent-vibe:coder.",
-				};
+				const reason =
+					`Parent can edit at most ${config.maxEditedFilesPerTurn} file(s) per turn (already touched: ${turn.editedFiles.join(", ")}). ` +
+					"Delegate multi-file edits to my-agent-vibe:coder.";
+				const soft = softWarnOnce(turn, "edit-files", reason);
+				if (soft) {
+					if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+					return soft;
+				}
+				return { action: "refuse", reason };
 			}
 			// Reserve the path immediately on allow so parallel tool calls in the
 			// same turn are caught.
@@ -129,13 +151,20 @@ function main(payload) {
 		}
 
 		if (short === WRITE_TOOL) {
-			return {
-				action: "refuse",
-				reason:
-					"Delegation is enforced, so the main session does not create or rewrite files directly. " +
-					"Dispatch a my-agent-vibe:coder child with a self-contained brief (task, constraints, acceptance criteria, verification commands); it owns the edits. " +
-					`A one-shot \`${config.directPrefix}\` prompt prefix bypasses this gate for a single turn.`,
-			};
+			const reason =
+				"Delegation is enforced, so the main session does not create or rewrite files directly. " +
+				"Dispatch a my-agent-vibe:coder child with a self-contained brief (task, constraints, acceptance criteria, verification commands); it owns the edits. " +
+				`A one-shot \`${config.directPrefix}\` prompt prefix bypasses this gate for a single turn.`;
+			const soft = softWarnOnce(turn, "write", reason);
+			if (soft) {
+				const abs = normalizeFilePath(
+					typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : "",
+					cwd,
+				);
+				if (abs && !turn.editedFiles.includes(abs)) turn.editedFiles.push(abs);
+				return soft;
+			}
+			return { action: "refuse", reason };
 		}
 
 		if (short === PROCESS_START) {
@@ -169,5 +198,9 @@ function main(payload) {
 	if (decision && decision.action === "refuse") {
 		if (config.mode === "warn") note(decision.reason);
 		else deny(decision.reason);
+	} else if (decision && decision.action === "warn") {
+		// R1 soft first offense: the action proceeds, with the deny reason
+		// surfaced verbatim as a system_message steering warning.
+		note(decision.reason);
 	}
 }

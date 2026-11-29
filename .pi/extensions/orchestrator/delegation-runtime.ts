@@ -430,7 +430,10 @@ export function registerDelegationRuntime(
 			if (!result.allowed) {
 				if (config.mode === "enforce") return { block: true, reason: result.reason };
 				if (config.mode === "warn") ctx.ui?.notify?.(result.reason ?? "Discovery budget exceeded.", "warning");
+				return;
 			}
+			// R1: first same-rule violation in the turn proceeds with a steering warning
+			if (result.warning) ctx.ui?.notify?.(result.warning, "warning");
 			return;
 		}
 
@@ -439,7 +442,10 @@ export function registerDelegationRuntime(
 			if (!result.allowed) {
 				if (config.mode === "enforce") return { block: true, reason: result.reason };
 				if (config.mode === "warn") ctx.ui?.notify?.(result.reason ?? "Parent edit cap exceeded.", "warning");
+				return;
 			}
+			// R1: first same-rule violation in the turn proceeds with a steering warning
+			if (result.warning) ctx.ui?.notify?.(result.warning, "warning");
 			return;
 		}
 
@@ -670,6 +676,7 @@ export function registerDelegationRuntime(
 						directBypass: state.directBypass,
 						promptHasModelMention: state.promptHasModelMention,
 						editedFilesThisTurn: [...state.editedFilesThisTurn],
+						softWarnedRules: [...state.softWarnedRules],
 						escalationUnlocked: state.escalationUnlocked,
 						settleBlocksThisTurn: state.settleBlocksThisTurn,
 						viewedFilesCount: state.viewedFiles.size,

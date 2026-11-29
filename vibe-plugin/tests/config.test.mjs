@@ -17,7 +17,7 @@ test("unconfigured means enforce with pi-parity defaults", () => {
 	assert.equal(config.maxEditedFilesPerTurn, 1);
 	assert.equal(config.maxEditLines, 20);
 	assert.equal(config.steerUnlockThreshold, 2);
-	assert.equal(config.softFirstOffense, false);
+	assert.equal(config.softFirstOffense, true, "ticket 02 flipped the R1 default to soft-first on both harnesses");
 	assert.equal(config.discoveryReclassifyRefill, false);
 	assert.deepEqual(config.block, { waitForSubagents: false });
 	assert.equal(config.verification, null);
@@ -85,7 +85,7 @@ test("invalid roundtrip-reduction knob values warn and fall back to defaults, ne
 		},
 	});
 	const { config, warnings } = loadConfig(fx.cwd, { home: fx.home });
-	assert.equal(config.softFirstOffense, false);
+	assert.equal(config.softFirstOffense, true, "invalid value falls back to the (now soft) default");
 	assert.equal(config.discoveryReclassifyRefill, false);
 	assert.equal(config.maxEditedFilesPerTurn, 1);
 	assert.deepEqual(config.block, { waitForSubagents: false });

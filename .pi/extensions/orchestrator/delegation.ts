@@ -41,6 +41,12 @@ export interface MainModelReviewResult {
 
 export type TurnMode = "qa" | "debug" | "review" | "implement" | "quick-fix" | "security";
 
+/** The parent rules that get a per-turn warn-once when `softFirstOffense` is on
+ *  (spec R1): direct `write`, edit of an unread file, edit-line cap, edit-file
+ *  cap, and discovery-budget overflow. */
+export const SOFT_FIRST_RULES = ["write", "edit-unread", "edit-lines", "edit-files", "discovery"] as const;
+export type SoftFirstRule = (typeof SOFT_FIRST_RULES)[number];
+
 export interface RoleSpec {
 	provider?: string;
 	model?: string;
@@ -68,7 +74,9 @@ export interface DelegationConfig {
 	maxEditLines: number;
 	maxEditedFilesPerTurn: number;
 	/** First violation of a given parent rule in a turn warns instead of denying
-	 *  (spec R1). `false` (default) keeps the hard deny on the first offense. */
+	 *  (spec R1). `true` (default): the first same-rule violation per turn is
+	 *  allowed once with the steering warning; the second hard-denies. `false`
+	 *  keeps the hard deny on the first offense. */
 	softFirstOffense: boolean;
 	/** Refill the discovery budget once per turn when the turn is reclassified
 	 *  (spec R3). `false` (default) keeps the fixed per-turn budget. */
@@ -107,6 +115,9 @@ export interface DelegationState {
 	directBypass: boolean;
 	promptHasModelMention: boolean;
 	editedFilesThisTurn: Set<string>;
+	/** Rules already soft-warned this turn (spec R1); cleared with the other
+	 *  per-turn counters. */
+	softWarnedRules: Set<SoftFirstRule>;
 	steerCounts: Map<string, number>;
 	countedSteerToolCallIds: Set<string>;
 	escalationUnlocked: boolean;
@@ -183,7 +194,7 @@ export const DEFAULT_DELEGATION_CONFIG: DelegationConfig = {
 	},
 	maxEditLines: 20,
 	maxEditedFilesPerTurn: 1,
-	softFirstOffense: false,
+	softFirstOffense: true,
 	discoveryReclassifyRefill: false,
 	block: { waitForSubagents: false },
 	steerUnlockThreshold: 2,
@@ -654,6 +665,7 @@ export function createDelegationState(): DelegationState {
 		directBypass: false,
 		promptHasModelMention: false,
 		editedFilesThisTurn: new Set<string>(),
+		softWarnedRules: new Set<SoftFirstRule>(),
 		steerCounts: new Map<string, number>(),
 		countedSteerToolCallIds: new Set<string>(),
 		escalationUnlocked: false,
@@ -676,6 +688,7 @@ export function createDelegationState(): DelegationState {
 export function resetTurnCounters(state: DelegationState): void {
 	state.discoveryCount = 0;
 	state.editedFilesThisTurn.clear();
+	state.softWarnedRules.clear();
 	state.steerCounts.clear();
 	state.countedSteerToolCallIds.clear();
 	state.escalationUnlocked = false;
@@ -760,20 +773,39 @@ export function extractEditInfo(
 	return { path: filePath, changedLines: countChangedLines(oldText, newText), isWrite: false };
 }
 
+/**
+ * Spec R1 soft-first accounting: in `enforce` mode with `softFirstOffense` on,
+ * the first violation of `rule` in the current turn is allowed once with a
+ * steering warning (the verbatim deny reason) instead of a hard deny. Returns
+ * true exactly once per rule per turn and records the warn; outside enforce
+ * mode (or with the toggle off) it never engages, so `warn`/`off`/`!direct`
+ * behavior is unchanged.
+ */
+function softFirstWarnOnce(state: DelegationState, config: DelegationConfig, rule: SoftFirstRule): boolean {
+	if (config.mode !== "enforce" || config.softFirstOffense !== true) return false;
+	if (state.softWarnedRules.has(rule)) return false;
+	state.softWarnedRules.add(rule);
+	return true;
+}
+
 export function evaluateDiscovery(
 	state: DelegationState,
 	config: DelegationConfig,
 	toolName: string,
-): { allowed: boolean; count: number; budget: number; reason?: string } {
+): { allowed: boolean; count: number; budget: number; reason?: string; warning?: string } {
 	if (!config.discoveryTools.includes(toolName)) {
 		return { allowed: true, count: state.discoveryCount, budget: state.discoveryBudget };
 	}
 	if (state.discoveryCount >= state.discoveryBudget) {
+		const reason = `Discovery budget exceeded (${state.discoveryCount}/${state.discoveryBudget} calls in "${state.turnMode}" mode). Delegate codebase exploration to subagent({ role: "explore", task: "..." }).`;
+		if (softFirstWarnOnce(state, config, "discovery")) {
+			return { allowed: true, count: state.discoveryCount, budget: state.discoveryBudget, warning: reason };
+		}
 		return {
 			allowed: false,
 			count: state.discoveryCount,
 			budget: state.discoveryBudget,
-			reason: `Discovery budget exceeded (${state.discoveryCount}/${state.discoveryBudget} calls in "${state.turnMode}" mode). Delegate codebase exploration to subagent({ role: "explore", task: "..." }).`,
+			reason,
 		};
 	}
 	state.discoveryCount += 1;
@@ -786,7 +818,7 @@ export function evaluateParentWrite(
 	toolName: string,
 	input: unknown,
 	cwd?: string,
-): { allowed: boolean; path: string; changedLines: number; reason?: string } {
+): { allowed: boolean; path: string; changedLines: number; reason?: string; warning?: string } {
 	const info = extractEditInfo(toolName, input, cwd);
 
 	if (state.escalationUnlocked) {
@@ -795,11 +827,16 @@ export function evaluateParentWrite(
 	}
 
 	if (toolName === "write") {
+		const reason = 'Parent cannot invoke `write` directly. Delegate file creation/rewrites to subagent({ role: "coder", task: "..." }).';
+		if (softFirstWarnOnce(state, config, "write")) {
+			if (info.path) state.editedFilesThisTurn.add(info.path);
+			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
+		}
 		return {
 			allowed: false,
 			path: info.path,
 			changedLines: info.changedLines,
-			reason: 'Parent cannot invoke `write` directly. Delegate file creation/rewrites to subagent({ role: "coder", task: "..." }).',
+			reason,
 		};
 	}
 
@@ -813,29 +850,44 @@ export function evaluateParentWrite(
 	}
 
 	if (!state.viewedFiles.has(info.path)) {
+		const reason = `Parent cannot edit unread file "${info.path}". Read it first or delegate to subagent({ role: "coder", task: "..." }).`;
+		if (softFirstWarnOnce(state, config, "edit-unread")) {
+			state.editedFilesThisTurn.add(info.path);
+			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
+		}
 		return {
 			allowed: false,
 			path: info.path,
 			changedLines: info.changedLines,
-			reason: `Parent cannot edit unread file "${info.path}". Read it first or delegate to subagent({ role: "coder", task: "..." }).`,
+			reason,
 		};
 	}
 
 	if (info.changedLines > config.maxEditLines) {
+		const reason = `Parent edit to "${info.path}" changes ${info.changedLines} lines (cap: ${config.maxEditLines}). Delegate larger edits to subagent({ role: "coder", task: "..." }).`;
+		if (softFirstWarnOnce(state, config, "edit-lines")) {
+			state.editedFilesThisTurn.add(info.path);
+			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
+		}
 		return {
 			allowed: false,
 			path: info.path,
 			changedLines: info.changedLines,
-			reason: `Parent edit to "${info.path}" changes ${info.changedLines} lines (cap: ${config.maxEditLines}). Delegate larger edits to subagent({ role: "coder", task: "..." }).`,
+			reason,
 		};
 	}
 
 	if (!state.editedFilesThisTurn.has(info.path) && state.editedFilesThisTurn.size >= config.maxEditedFilesPerTurn) {
+		const reason = `Parent can edit at most ${config.maxEditedFilesPerTurn} file(s) per turn (already touched: ${[...state.editedFilesThisTurn].join(", ")}). Delegate multi-file edits to subagent({ role: "coder", task: "..." }).`;
+		if (softFirstWarnOnce(state, config, "edit-files")) {
+			state.editedFilesThisTurn.add(info.path);
+			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
+		}
 		return {
 			allowed: false,
 			path: info.path,
 			changedLines: info.changedLines,
-			reason: `Parent can edit at most ${config.maxEditedFilesPerTurn} file(s) per turn (already touched: ${[...state.editedFilesThisTurn].join(", ")}). Delegate multi-file edits to subagent({ role: "coder", task: "..." }).`,
+			reason,
 		};
 	}
 

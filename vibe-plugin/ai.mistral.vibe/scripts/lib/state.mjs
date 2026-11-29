@@ -11,6 +11,8 @@
 //     "turnId": "turn-…",            // the turn the `turn` block belongs to
 //     "turn": {                       // reset whenever turnId changes
 //       "editedFiles": ["/abs/…"],    // files the parent gate let through this turn
+//       "warnedRules": ["write", …],  // rules already soft-warned this turn (spec
+//                                     // R1: warn-once per rule per turn)
 //       "steerCount": 0,              // agents.* steers this turn
 //       "editUnlocked": false,        // steer threshold reached → editing unlocked
 //       "directBypass": false,        // one-shot !direct marker for this turn
@@ -55,7 +57,14 @@ export function sessionStatePath(sessionId) {
 }
 
 function freshTurn() {
-	return { editedFiles: [], steerCount: 0, editUnlocked: false, directBypass: false, loopBlocks: 0 };
+	return {
+		editedFiles: [],
+		warnedRules: [],
+		steerCount: 0,
+		editUnlocked: false,
+		directBypass: false,
+		loopBlocks: 0,
+	};
 }
 
 export function defaultState(sessionId) {
@@ -80,6 +89,8 @@ export function ensureTurn(state, turnId) {
 		state.turn = freshTurn();
 	}
 	if (!state.turn || typeof state.turn !== "object") state.turn = freshTurn();
+	// Turn blocks written by an older plugin version may lack newer fields.
+	if (!Array.isArray(state.turn.warnedRules)) state.turn.warnedRules = [];
 	return state.turn;
 }
 

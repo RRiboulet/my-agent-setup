@@ -33,6 +33,17 @@ async function withIsolatedRuntimeEnv<T>(fn: (cwd: string) => Promise<T>): Promi
 	}
 }
 
+/** Pin the pre-R1 hard-deny-on-first-offense behavior for tests whose subject
+ *  is not the soft-first path (steer counting, write-tool hiding, parking): they
+ *  keep exercising the deny branch exactly as before. */
+async function pinHardFirstOffense(cwd: string): Promise<void> {
+	await mkdir(path.join(cwd, ".pi"), { recursive: true });
+	await writeFile(
+		path.join(cwd, ".pi", "orchestrator.json"),
+		JSON.stringify({ version: 1, delegation: { softFirstOffense: false } }),
+	);
+}
+
 async function startRuntimeHost(
 	cwd: string,
 	options: {
@@ -133,12 +144,18 @@ test("RB-7: nested codemode read records viewedFiles for subsequent nested and d
 			"tool_result",
 			nestedCall("cm-1", 1, "read", { path: "src/missing.ts" }, { isError: true, content: [] }),
 		);
-		const unreadNestedEdit = (await host.fire(
+		const unreadNestedEdit = await host.fire(
 			"tool_call",
 			nestedCall("cm-1", 2, "edit", { path: "src/missing.ts", oldText: "a", newText: "b" }),
+		);
+		assert.equal(unreadNestedEdit, undefined, "first unread edit is soft-allowed with a warning (R1)");
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /unread/i.test(n.message)));
+		const unreadNestedEdit2 = (await host.fire(
+			"tool_call",
+			nestedCall("cm-1", 3, "edit", { path: "src/missing2.ts", oldText: "a", newText: "b" }),
 		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(unreadNestedEdit?.block, true);
-		assert.match(unreadNestedEdit?.reason ?? "", /unread/i);
+		assert.equal(unreadNestedEdit2?.block, true, "second unread edit in the turn hard-denies");
+		assert.match(unreadNestedEdit2?.reason ?? "", /unread/i);
 
 		// Successful nested read records viewedFiles -> subsequent nested edit succeeds
 		assert.equal(
@@ -179,16 +196,22 @@ test("RB-7: nested codemode discovery tools decrement shared per-turn discovery 
 		assert.equal(await host.fire("tool_call", nestedCall("cm-d1", 1, "read", { path: "a.ts" })), undefined);
 		assert.equal(await host.fire("tool_call", nestedCall("cm-d1", 2, "grep", { pattern: "secret" })), undefined);
 
+		// First overflow in the turn is soft-allowed with a warning (R1); every
+		// further overflow hard-denies — nested calls share the top-level state.
+		const firstOverflow = await host.fire("tool_call", nestedCall("cm-d1", 3, "find", { pattern: "*.ts" }));
+		assert.equal(firstOverflow, undefined, "first over-budget nested call warns + proceeds (R1)");
+		assert.ok(
+			host.notifications.some((n) => n.type === "warning" && /Discovery budget exceeded/i.test(n.message)),
+		);
 		for (const [idx, [toolName, input]] of (
 			[
-				["find", { pattern: "*.ts" }],
 				["ls", { path: "." }],
 				["read", { path: "b.ts" }],
 			] as const
 		).entries()) {
 			const denied = (await host.fire(
 				"tool_call",
-				nestedCall("cm-d1", idx + 3, toolName, input),
+				nestedCall("cm-d1", idx + 4, toolName, input),
 			)) as { block?: boolean; reason?: string } | undefined;
 			assert.equal(denied?.block, true, `expected nested ${toolName} to be blocked after budget exhausted`);
 			assert.match(denied?.reason ?? "", /Discovery budget exceeded/i);
@@ -214,50 +237,73 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 		assert.equal(await host.fire("tool_call", nestedCall("cm-w", 2, "read", { path: "src/two.ts" })), undefined);
 		await host.fire("tool_result", nestedCall("cm-w", 2, "read", { path: "src/two.ts" }, { isError: false, content: [] }));
 
-		// Nested write blocked
-		const nestedWrite = (await host.fire(
+		// Nested write: first offense soft-warns + proceeds (R1), second hard-denies
+		const nestedWrite = await host.fire(
 			"tool_call",
 			nestedCall("cm-w", 3, "write", { path: "src/new.ts", content: "export const x = 1;\n" }),
+		);
+		assert.equal(nestedWrite, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cannot invoke `write`/.test(n.message) && /coder/.test(n.message)));
+		const nestedWrite2 = (await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 4, "write", { path: "src/new2.ts", content: "export const y = 2;\n" }),
 		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(nestedWrite?.block, true);
-		assert.match(nestedWrite?.reason ?? "", /coder/);
+		assert.equal(nestedWrite2?.block, true);
+		assert.match(nestedWrite2?.reason ?? "", /coder/);
 
-		// Nested over-cap edit (>20 lines) blocked
+		// Nested over-cap edit (>20 lines): first soft-warns + proceeds, second hard-denies
 		const bigOld = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
 		const bigNew = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
-		const bigNestedEdit = (await host.fire(
+		const bigNestedEdit = await host.fire(
 			"tool_call",
-			nestedCall("cm-w", 4, "edit", { path: "src/one.ts", oldText: bigOld, newText: bigNew }),
+			nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: bigOld, newText: bigNew }),
+		);
+		assert.equal(bigNestedEdit, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cap: 20/.test(n.message)));
+		const bigNestedEdit2 = (await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 6, "edit", { path: "src/two.ts", oldText: bigOld, newText: bigNew }),
 		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(bigNestedEdit?.block, true);
-		assert.match(bigNestedEdit?.reason ?? "", /cap: 20/);
+		assert.equal(bigNestedEdit2?.block, true);
+		assert.match(bigNestedEdit2?.reason ?? "", /cap: 20/);
 
 		// Surgical nested edit on src/one.ts allowed and marks tests required on tool_result
 		assert.equal(
-			await host.fire("tool_call", nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: "a", newText: "b" })),
+			await host.fire("tool_call", nestedCall("cm-w", 7, "edit", { path: "src/one.ts", oldText: "a", newText: "b" })),
 			undefined,
 		);
 		await host.fire(
 			"tool_result",
-			nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: "a", newText: "b" }, { isError: false, content: [] }),
+			nestedCall("cm-w", 7, "edit", { path: "src/one.ts", oldText: "a", newText: "b" }, { isError: false, content: [] }),
 		);
 
-		// Second-file nested edit blocked
-		const secondNestedEdit = (await host.fire(
+		// Second-file nested edit: file-cap first offense soft-warns + proceeds, a third file hard-denies
+		const secondNestedEdit = await host.fire(
 			"tool_call",
-			nestedCall("cm-w", 6, "edit", { path: "src/two.ts", oldText: "x", newText: "y" }),
+			nestedCall("cm-w", 8, "edit", { path: "src/two.ts", oldText: "x", newText: "y" }),
+		);
+		assert.equal(secondNestedEdit, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /at most 1 file/i.test(n.message)));
+		assert.equal(await host.fire("tool_call", nestedCall("cm-w", 9, "read", { path: "src/three.ts" })), undefined);
+		await host.fire(
+			"tool_result",
+			nestedCall("cm-w", 9, "read", { path: "src/three.ts" }, { isError: false, content: [] }),
+		);
+		const thirdNestedEdit = (await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 10, "edit", { path: "src/three.ts", oldText: "x", newText: "y" }),
 		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(secondNestedEdit?.block, true);
-		assert.match(secondNestedEdit?.reason ?? "", /at most 1 file/i);
+		assert.equal(thirdNestedEdit?.block, true);
+		assert.match(thirdNestedEdit?.reason ?? "", /at most 1 file/i);
 
 		// Nested read-only bash allowed; nested mutating/test bash blocked
 		assert.equal(
-			await host.fire("tool_call", nestedCall("cm-w", 7, "bash", { command: "git status --porcelain" })),
+			await host.fire("tool_call", nestedCall("cm-w", 11, "bash", { command: "git status --porcelain" })),
 			undefined,
 		);
 		const deniedBash = (await host.fire(
 			"tool_call",
-			nestedCall("cm-w", 8, "bash", { command: "npm test" }),
+			nestedCall("cm-w", 12, "bash", { command: "npm test" }),
 		)) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(deniedBash?.block, true);
 		assert.match(deniedBash?.reason ?? "", /coder/);
@@ -271,7 +317,7 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 		].entries()) {
 			const gated = (await host.fire(
 				"tool_call",
-				nestedCall("cm-w", 9 + idx, "bash", { command: cmd }),
+				nestedCall("cm-w", 13 + idx, "bash", { command: cmd }),
 			)) as { block?: boolean; reason?: string } | undefined;
 			assert.equal(gated?.block, true, `expected nested "${cmd}" to be gated`);
 			assert.match(gated?.reason ?? "", /tests/i);
@@ -365,6 +411,7 @@ test("RB-7: orchestrator_override stays registered with exposure='codemode' unde
 
 test("RB-8: bogus or unknown run IDs never increment steer-unlock across interrupt, resume, or answer", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd);
 		await startPrompt(host, "Implement feature");
 
@@ -411,6 +458,7 @@ test("RB-8: bogus or unknown run IDs never increment steer-unlock across interru
 
 test("RB-8: subagent_answer counts alongside interrupt/resume for known runs (via requestId->details or runId), respects lineage, and resets next prompt", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd, { activeTools: ["codemode"] });
 		await startPrompt(host, "Implement feature");
 
@@ -685,6 +733,7 @@ test("RB-8: waitForSubagents parks cleanly when only delegation gates are pendin
 
 test("Ticket #05: failed (isError) or declined ('Not sent:') subagent_answer calls carrying a known run ID do NOT unlock parent write", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd);
 		await startPrompt(host, "Implement feature");
 
@@ -997,6 +1046,7 @@ test("Ticket 06 (RB-4): before_agent_start injects full persona + active mode di
 
 test("Ticket 06 (RB-4): enforce mode hides parent write via setActiveTools, restores on !direct, /delegation off/warn, and 2-steer unlock, and never adds write if absent", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd, {
 			activeTools: ["read", "bash", "edit", "write"],
 		});
@@ -1104,6 +1154,7 @@ test("Ticket 06 (RB-4): enforce mode hides parent write via setActiveTools, rest
 
 test("Ticket 06 (RB-4 & RB-7): parent write hiding/restoration coordinates cleanly with codemode (+tool_search/+codemode and codemode.mode='only')", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd, {
 			activeTools: ["read", "bash", "edit", "write", "codemode", "tool_search"],
 		});
@@ -1149,6 +1200,7 @@ test("Ticket 06 (RB-4 & RB-7): parent write hiding/restoration coordinates clean
 
 test("Ticket 06 (RB-4): custom wake turns preserve sections.delegation without resetting turn state and setActiveTools is never called redundantly", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const setActiveCalls: string[][] = [];
 		let currentActive = ["read", "bash", "edit", "write"];
 		const host = createFakeHost({

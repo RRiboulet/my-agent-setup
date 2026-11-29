@@ -14,7 +14,7 @@
 //       "maxEditedFilesPerTurn": 1,
 //       "maxEditLines": 20,
 //       "steerUnlockThreshold": 2,
-//       "softFirstOffense": false,          // pi parity key; behavior flips in a later change
+//       "softFirstOffense": true,           // first same-rule violation per turn warns (system_message) instead of denying; second hard-denies
 //       "discoveryReclassifyRefill": false  // pi-only behavior (no discovery budgets on Vibe)
 //     },
 //     "block": { "waitForSubagents": false },  // pi parity key; Vibe has no subagent-run tracking
@@ -43,7 +43,7 @@ export const DEFAULT_CONFIG = Object.freeze({
 	maxEditedFilesPerTurn: 1,
 	maxEditLines: 20,
 	steerUnlockThreshold: 2,
-	softFirstOffense: false,
+	softFirstOffense: true,
 	discoveryReclassifyRefill: false,
 	block: Object.freeze({ waitForSubagents: false }),
 	verification: null,

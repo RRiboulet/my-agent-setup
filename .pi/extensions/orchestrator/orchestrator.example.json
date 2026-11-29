@@ -34,7 +34,7 @@
     "mode": "enforce",
     "maxEditedFilesPerTurn": 1,
     "maxEditLines": 20,
-    "softFirstOffense": false,
+    "softFirstOffense": true,
     "discoveryReclassifyRefill": false,
     "reviewThresholdFiles": 2,
     "reviewThresholdLines": 50,

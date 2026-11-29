@@ -39,12 +39,15 @@ const readPayload = (filePath) => ({
 
 // --- write_file ---------------------------------------------------------------
 
-test("enforce denies the main session write_file, routing to the coder child", () => {
+test("enforce: the first main-session write_file proceeds with the coder-routing warning (R1), the second is denied with the same reason", () => {
 	const fx = fixture("deny-write", { config: ENFORCE });
-	for (const tool of ["file_system.write_file", "write_file"]) {
-		const reason = denied(hook(fx, GATE, { tool_name: tool, tool_input: { file_path: "a.ts", content: "x" } }), /my-agent-vibe:coder/);
-		assert.match(reason, /!direct/, "the reason names the one-shot escape");
-	}
+	const first = hook(fx, GATE, { tool_name: "file_system.write_file", tool_input: { file_path: "a.ts", content: "x" } });
+	assert.equal(first.json.decision, undefined, "first offense is not denied");
+	assert.match(first.json.system_message, /my-agent-vibe:coder/);
+	assert.match(first.json.system_message, /!direct/, "the warning names the one-shot escape");
+	const second = hook(fx, GATE, { tool_name: "write_file", tool_input: { file_path: "b.ts", content: "x" } });
+	const reason = denied(second, /my-agent-vibe:coder/);
+	assert.match(reason, /!direct/, "the deny reuses the same reason verbatim");
 });
 
 test("a subagent payload is never gated, even for write_file in enforce mode", () => {
@@ -59,7 +62,10 @@ test("off mode passes everything; unconfigured defaults to enforce", () => {
 	allowed(hook(fxOff, GATE, bashPayload("rm -rf .")));
 
 	const fxDefault = fixture("default", { config: {} });
-	denied(hook(fxDefault, GATE, writePayload()), /Delegation is enforced/);
+	const first = hook(fxDefault, GATE, writePayload());
+	assert.equal(first.json.decision, undefined, "unconfigured = enforce with the soft first offense");
+	assert.match(first.json.system_message, /Delegation is enforced/);
+	denied(hook(fxDefault, GATE, writePayload("src/b.ts")), /Delegation is enforced/);
 });
 
 test("warn mode lets the tool run but emits a system_message", () => {
@@ -80,25 +86,34 @@ test("a payload without stdin JSON fails open", () => {
 
 // --- edit caps -----------------------------------------------------------------
 
-test("edit is denied on files not read this session, allowed after a read_file post_tool", () => {
+test("edit on files not read this session: first unread edit warns (R1), the second denies; allowed after a read_file post_tool", () => {
 	const fx = fixture("edit-read", { config: ENFORCE });
-	denied(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), /unread file/);
+	const first = hook(fx, GATE, editPayload("src/a.ts", "a", "b"));
+	assert.equal(first.json.decision, undefined, "first unread edit proceeds with a warning");
+	assert.match(first.json.system_message, /unread file/);
+	denied(hook(fx, GATE, editPayload("src/other.ts", "a", "b")), /unread file/, "second unread edit in the turn denies");
 
 	hook(fx, GATE, readPayload("src/a.ts"));
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")));
 });
 
-test("edit is denied beyond maxEditLines changed lines and beyond one file per turn", () => {
+test("edit line cap and file cap: R1 soft first offense per rule, then deny", () => {
 	const fx = fixture("edit-caps", { config: ENFORCE });
 	hook(fx, GATE, readPayload("src/a.ts"));
 	hook(fx, GATE, readPayload("src/b.ts"));
+	hook(fx, GATE, readPayload("src/c.ts"));
 
 	const big = Array.from({ length: 21 }, (_, i) => `line ${i}`).join("\n");
-	denied(hook(fx, GATE, editPayload("src/a.ts", "old", big)), /21 lines \(cap: 20\)/);
+	const overLine = hook(fx, GATE, editPayload("src/a.ts", "old", big));
+	assert.equal(overLine.json.decision, undefined, "first over-line edit warns");
+	assert.match(overLine.json.system_message, /21 lines \(cap: 20\)/);
+	denied(hook(fx, GATE, editPayload("src/b.ts", "old", big)), /21 lines \(cap: 20\)/, "second over-line edit denies");
 
-	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b"))); // 1 changed line, 1st file
-	denied(hook(fx, GATE, editPayload("src/b.ts", "x", "y")), /at most 1 file\(s\) per turn/);
-	allowed(hook(fx, GATE, editPayload("src/a.ts", "b", "c")), "same file again is still within the cap");
+	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), "same file again is within the caps");
+	const overFile = hook(fx, GATE, editPayload("src/b.ts", "x", "y"));
+	assert.equal(overFile.json.decision, undefined, "file-cap first offense warns");
+	assert.match(overFile.json.system_message, /at most 1 file\(s\) per turn/);
+	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /at most 1 file/, "a further file in the turn denies");
 });
 
 test("the caps are configurable (maxEditedFilesPerTurn, maxEditLines)", () => {
@@ -107,20 +122,32 @@ test("the caps are configurable (maxEditedFilesPerTurn, maxEditLines)", () => {
 	hook(fx, GATE, readPayload("src/b.ts"));
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")));
 	allowed(hook(fx, GATE, editPayload("src/b.ts", "a", "b")));
-	denied(hook(fx, GATE, editPayload("src/a.ts", "a", "1\n2\n3\n4")), /4 lines \(cap: 3\)/);
+	const over = hook(fx, GATE, editPayload("src/a.ts", "a", "1\n2\n3\n4"));
+	assert.equal(over.json.decision, undefined, "first over-cap edit warns (R1)");
+	assert.match(over.json.system_message, /4 lines \(cap: 3\)/);
+	denied(hook(fx, GATE, editPayload("src/b.ts", "a", "1\n2\n3\n4")), /4 lines \(cap: 3\)/, "second over-cap edit denies");
 });
 
-test("the file cap resets on a new turn", () => {
+test("the file cap and its warn-once reset on a new turn", () => {
 	const fx = fixture("edit-turn", { config: ENFORCE });
 	hook(fx, GATE, readPayload("src/a.ts"));
 	hook(fx, GATE, readPayload("src/b.ts"));
+	hook(fx, GATE, readPayload("src/c.ts"));
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b"), { turn_id: "turn-1" }));
-	denied(hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-1" }), /at most 1 file/);
-	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-2" }));
+	const capped = hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-1" });
+	assert.equal(capped.json.decision, undefined, "file-cap first offense warns in turn-1");
+	assert.match(capped.json.system_message, /at most 1 file/);
+	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y"), { turn_id: "turn-1" }), /at most 1 file/, "second file-cap offense in turn-1 denies");
+	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-2" }), "the cap resets on the new turn");
+	const capped2 = hook(fx, GATE, editPayload("src/c.ts", "x", "y"), { turn_id: "turn-2" });
+	assert.equal(capped2.json.decision, undefined, "the warn-once is fresh again in turn-2");
+	assert.match(capped2.json.system_message, /at most 1 file/);
 });
 
 test("two steer tools (message/interrupt/resume) unlock editing; agents_spawn does not count", () => {
-	const fx = fixture("steer-unlock", { config: ENFORCE });
+	// softFirstOffense pinned off: this test isolates the steer-unlock mechanics
+	// (the R1 interplay has its own test below).
+	const fx = fixture("steer-unlock", { config: { delegation: { mode: "enforce", softFirstOffense: false } } });
 	hook(fx, GATE, { tool_name: "agents_spawn", tool_input: { config_name: "my-agent-vibe:coder" } });
 	denied(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), /unread file/, "spawning a child is not a steer: still below the threshold");
 	hook(fx, GATE, { tool_name: "agents.send_message", tool_input: { session_id: "child-1", message: "go" } });
@@ -141,7 +168,10 @@ test("a !direct marker bypasses the guardrails for that turn only", () => {
 		turn_id: "turn-1",
 	});
 	allowed(hook(fx, GATE, writePayload(), { turn_id: "turn-1" }), "bypassed turn allows write_file");
-	denied(hook(fx, GATE, writePayload(), { turn_id: "turn-2" }), /Delegation is enforced/, "the next turn is gated again");
+	const gatedAgain = hook(fx, GATE, writePayload(), { turn_id: "turn-2" });
+	assert.equal(gatedAgain.json.decision, undefined, "the next turn is gated again: first offense warns (R1)");
+	assert.match(gatedAgain.json.system_message, /Delegation is enforced/);
+	denied(hook(fx, GATE, writePayload("src/other.ts"), { turn_id: "turn-2" }), /Delegation is enforced/, "the second write in the next turn denies");
 });
 
 // --- shell allowlist ------------------------------------------------------------
@@ -225,9 +255,104 @@ test("a hook internal error fails open AND emits exactly one session-level degra
 
 test("a healthy hook run produces no degradation notice", () => {
 	const fx = fixture("healthy", { config: ENFORCE });
-	const out = hook(fx, GATE, writePayload());
+	const first = hook(fx, GATE, writePayload());
+	assert.equal(first.json.decision, undefined, "first offense: steering warning only");
+	assert.doesNotMatch(first.json.system_message, /fail-open/, "the R1 warning is not a degradation notice");
+	const out = hook(fx, GATE, writePayload("src/b.ts"));
 	denied(out, /Delegation is enforced/);
 	assert.equal(out.json.system_message, undefined, "no notice on a healthy deny");
 	hook(fx, GATE, readPayload("src/a.ts"));
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), "healthy allow is silent");
+});
+
+// --- R1: soft first offense per rule per turn (ticket drr/02) ----------------
+// In enforce mode with the default softFirstOffense=true, the FIRST violation
+// of a given rule in a turn proceeds with a system_message steering warning
+// (the verbatim deny reason); the SECOND violation of the same rule in the same
+// turn is denied. warn mode and softFirstOffense:false are unchanged.
+
+test("R1: first write_file in a turn proceeds with a system_message steering warning; the second is denied with the same reason", () => {
+	const fx = fixture("r1-write", { config: ENFORCE });
+	const first = hook(fx, GATE, writePayload("src/a.ts"));
+	assert.equal(first.json.decision, undefined, "first offense is not denied");
+	assert.match(first.json.system_message, /Delegation is enforced/);
+	assert.match(first.json.system_message, /my-agent-vibe:coder/, "the warning names the role to delegate to");
+	const second = hook(fx, GATE, writePayload("src/b.ts"));
+	const reason = denied(second, /Delegation is enforced/);
+	assert.match(reason, /my-agent-vibe:coder/, "the deny reuses the same role-routing reason verbatim");
+	assert.equal(second.json.system_message, undefined, "the hard deny carries no extra note");
+});
+
+test("R1: per-rule independence — one warned write AND one warned unread edit AND one warned over-line edit AND one warned over-file-cap edit in the same turn", () => {
+	const fx = fixture("r1-rules", { config: ENFORCE });
+	hook(fx, GATE, readPayload("src/a.ts"));
+	hook(fx, GATE, readPayload("src/b.ts"));
+	hook(fx, GATE, readPayload("src/c.ts"));
+
+	const big = Array.from({ length: 21 }, (_, i) => `l${i}`).join("\n");
+
+	const w = hook(fx, GATE, writePayload("src/w.ts"));
+	assert.equal(w.json.decision, undefined);
+	assert.match(w.json.system_message, /my-agent-vibe:coder/);
+
+	const u = hook(fx, GATE, editPayload("src/unread.ts", "a", "b"));
+	assert.equal(u.json.decision, undefined);
+	assert.match(u.json.system_message, /unread file/);
+
+	const l = hook(fx, GATE, editPayload("src/a.ts", "old", big));
+	assert.equal(l.json.decision, undefined);
+	assert.match(l.json.system_message, /21 lines \(cap: 20\)/);
+
+	const f = hook(fx, GATE, editPayload("src/b.ts", "x", "y"));
+	assert.equal(f.json.decision, undefined, "file-cap first offense warns too");
+	assert.match(f.json.system_message, /at most 1 file/);
+
+	// every rule has now warned once this turn: the same rules deny
+	denied(hook(fx, GATE, writePayload("src/w2.ts")), /Delegation is enforced/);
+	denied(hook(fx, GATE, editPayload("src/unread2.ts", "a", "b")), /unread file/);
+	denied(hook(fx, GATE, editPayload("src/c.ts", "old", big)), /21 lines \(cap: 20\)/);
+	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /at most 1 file/);
+});
+
+test("R1: the warn-once state resets on a new turn", () => {
+	const fx = fixture("r1-turn", { config: ENFORCE });
+	const w1 = hook(fx, GATE, writePayload("src/a.ts"), { turn_id: "turn-1" });
+	assert.equal(w1.json.decision, undefined);
+	assert.ok(w1.json.system_message);
+	denied(hook(fx, GATE, writePayload("src/b.ts"), { turn_id: "turn-1" }), /Delegation is enforced/);
+	const w2 = hook(fx, GATE, writePayload("src/c.ts"), { turn_id: "turn-2" });
+	assert.equal(w2.json.decision, undefined, "the new turn warns again");
+	assert.ok(w2.json.system_message);
+	denied(hook(fx, GATE, writePayload("src/d.ts"), { turn_id: "turn-2" }), /Delegation is enforced/);
+});
+
+test("R1: softFirstOffense: false restores the hard deny on the first offense", () => {
+	const fx = fixture("r1-hard", { config: { delegation: { mode: "enforce", softFirstOffense: false } } });
+	denied(hook(fx, GATE, writePayload()), /Delegation is enforced/);
+	denied(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), /unread file/);
+});
+
+test("R1: warn mode still warns on every offense and never denies, whatever softFirstOffense says", () => {
+	const fx = fixture("r1-warn", { config: { delegation: { mode: "warn", softFirstOffense: true } } });
+	for (let i = 0; i < 3; i += 1) {
+		const out = hook(fx, GATE, writePayload(`src/w${i}.ts`));
+		assert.equal(out.json.decision, undefined, "warn mode never denies");
+		assert.match(out.json.system_message, /my-agent-vibe:coder/, "every offense notifies (no warn-once in warn mode)");
+	}
+});
+
+test("R1: steer-unlock interplay — 2 steers unlock editing on top of warn-once, and the unlock needs no warn-once", () => {
+	const fx = fixture("r1-steer", { config: ENFORCE });
+	hook(fx, GATE, { tool_name: "agents_spawn", tool_input: { config_name: "my-agent-vibe:coder" } });
+	hook(fx, GATE, { tool_name: "agents.send_message", tool_input: { session_id: "child-1", message: "go" } });
+	// one steer: still gated; the first write warns (does not unlock)
+	const w = hook(fx, GATE, writePayload("src/a.ts"));
+	assert.equal(w.json.decision, undefined);
+	assert.ok(w.json.system_message, "one steer is below the threshold: still soft-gated");
+	denied(hook(fx, GATE, writePayload("src/b.ts")), /Delegation is enforced/, "second write denies");
+	// second steer unlocks editing (the unlock lifts the edit caps only, exactly
+	// as before — write_file itself stays denied)
+	hook(fx, GATE, { tool_name: "agents.interrupt", tool_input: { session_id: "child-1" } });
+	allowed(hook(fx, GATE, editPayload("src/unread.ts", "a", "b")), "unlocked: caps lifted, unread edit allowed silently");
+	denied(hook(fx, GATE, writePayload("src/c.ts")), /Delegation is enforced/, "write_file stays denied after unlock, as before");
 });
