@@ -14,7 +14,7 @@ test("unconfigured means enforce with pi-parity defaults", () => {
 	const { config, sources } = loadConfig(fx.cwd, { home: fx.home });
 	assert.equal(config.mode, "enforce");
 	assert.equal(config.directPrefix, "!direct");
-	assert.equal(config.maxEditedFilesPerTurn, 1);
+	assert.equal(config.maxEditedFilesPerTurn, 2, "ticket 03 raised the R2 default file cap 1 -> 2 on both harnesses");
 	assert.equal(config.maxEditLines, 20);
 	assert.equal(config.steerUnlockThreshold, 2);
 	assert.equal(config.softFirstOffense, true, "ticket 02 flipped the R1 default to soft-first on both harnesses");
@@ -87,7 +87,7 @@ test("invalid roundtrip-reduction knob values warn and fall back to defaults, ne
 	const { config, warnings } = loadConfig(fx.cwd, { home: fx.home });
 	assert.equal(config.softFirstOffense, true, "invalid value falls back to the (now soft) default");
 	assert.equal(config.discoveryReclassifyRefill, false);
-	assert.equal(config.maxEditedFilesPerTurn, 1);
+	assert.equal(config.maxEditedFilesPerTurn, 2, "invalid value falls back to the (ticket 03) default");
 	assert.deepEqual(config.block, { waitForSubagents: false });
 	assert.ok(warnings.some((w) => w.includes("delegation.softFirstOffense must be a boolean")), warnings.join(" | "));
 	assert.ok(warnings.some((w) => w.includes("delegation.discoveryReclassifyRefill must be a boolean")), warnings.join(" | "));
@@ -114,7 +114,7 @@ test("invalid values fall back to defaults with warnings, never throw", () => {
 	assert.equal(config.mode, "enforce");
 	assert.equal(config.directPrefix, "!direct");
 	assert.equal(config.maxEditLines, 20);
-	assert.equal(config.maxEditedFilesPerTurn, 1);
+	assert.equal(config.maxEditedFilesPerTurn, 2, "invalid 1.5 falls back to the (ticket 03) default");
 	assert.equal(config.steerUnlockThreshold, 2);
 	assert.equal(config.verification, null);
 	assert.equal(config.lockScope, "worktree");

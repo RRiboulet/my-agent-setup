@@ -32,7 +32,7 @@
   },
   "delegation": {
     "mode": "enforce",
-    "maxEditedFilesPerTurn": 1,
+    "maxEditedFilesPerTurn": 2,
     "maxEditLines": 20,
     "softFirstOffense": true,
     "discoveryReclassifyRefill": false,

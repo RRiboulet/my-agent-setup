@@ -244,14 +244,14 @@ test("readDelegationConfig layers the roundtrip-reduction knobs (softFirstOffens
 		await mkdir(agentDir, { recursive: true });
 		await mkdir(path.join(projectDir, ".pi"), { recursive: true });
 
-		// Defaults: ticket 02 flipped softFirstOffense to true (spec R1) and
-		// ticket 04 flipped discoveryReclassifyRefill to true (spec R3); the
-		// other roundtrip knobs keep their behavior-preserving defaults and the
-		// default setup warns about nothing.
+		// Defaults: ticket 02 flipped softFirstOffense to true (spec R1), ticket 03
+		// raised maxEditedFilesPerTurn to 2 (spec R2) and ticket 04 flipped
+		// discoveryReclassifyRefill to true (spec R3); the other roundtrip knobs keep
+		// their behavior-preserving defaults and the default setup warns about nothing.
 		const baseline = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
 		assert.equal(baseline.config.softFirstOffense, true);
 		assert.equal(baseline.config.discoveryReclassifyRefill, true);
-		assert.equal(baseline.config.maxEditedFilesPerTurn, 1);
+		assert.equal(baseline.config.maxEditedFilesPerTurn, 2);
 		assert.deepEqual(baseline.config.block, { waitForSubagents: false });
 		assert.deepEqual(baseline.warnings, []);
 
@@ -326,7 +326,7 @@ test("readDelegationConfig warns (never throws) on invalid roundtrip-reduction k
 		const res = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
 		assert.equal(res.config.softFirstOffense, true, "invalid value falls back to the (now soft) default");
 		assert.equal(res.config.discoveryReclassifyRefill, true, "invalid value falls back to the (now refilling) default");
-		assert.equal(res.config.maxEditedFilesPerTurn, 1);
+		assert.equal(res.config.maxEditedFilesPerTurn, 2, "invalid value falls back to the (ticket 03) default");
 		assert.equal(res.config.block.waitForSubagents, false);
 		const joined = res.warnings.join(" ");
 		assert.match(joined, /softFirstOffense must be a boolean/);
@@ -364,7 +364,8 @@ test("pi and Vibe delegation configs expose identical roundtrip-reduction key na
 	assert.ok("maxEditedFilesPerTurn" in VIBE_DEFAULT_CONFIG);
 	assert.ok("discoveryReclassifyRefill" in VIBE_DEFAULT_CONFIG);
 	assert.ok("block" in VIBE_DEFAULT_CONFIG && "waitForSubagents" in VIBE_DEFAULT_CONFIG.block);
-	// Defaults match key for key; ticket 02 flipped softFirstOffense to true on both sides.
+	// Defaults match key for key; ticket 02 flipped softFirstOffense to true and
+	// ticket 03 raised maxEditedFilesPerTurn to 2 on both sides.
 	assert.equal(pi.softFirstOffense, VIBE_DEFAULT_CONFIG.softFirstOffense);
 	assert.equal(pi.maxEditedFilesPerTurn, VIBE_DEFAULT_CONFIG.maxEditedFilesPerTurn);
 	assert.equal(pi.block.waitForSubagents, VIBE_DEFAULT_CONFIG.block.waitForSubagents);
@@ -380,7 +381,7 @@ test("pi and Vibe delegation configs expose identical roundtrip-reduction key na
 			discoveryReclassifyRefill: pi.discoveryReclassifyRefill,
 			waitForSubagents: pi.block.waitForSubagents,
 		},
-		{ softFirstOffense: true, maxEditedFilesPerTurn: 1, discoveryReclassifyRefill: true, waitForSubagents: false },
+		{ softFirstOffense: true, maxEditedFilesPerTurn: 2, discoveryReclassifyRefill: true, waitForSubagents: false },
 	);
 });
 
@@ -581,22 +582,25 @@ test("parent write caps: R1 soft first offense per rule per turn, then hard deny
 		assert.equal(smallEdit, undefined);
 		assert.equal(host.notifications.length, 0, "within caps: no warning");
 
-		// 2nd file in same turn: file-cap first offense warns + proceeds (path still reserved
-		// immediately, so parallel calls in the same turn are caught), a 3rd file hard-denies
+		// R2 (ticket 03): this turn has already touched 2 files (the warned write and
+		// the warned unread edit reserved their paths immediately), so b.ts is the 3rd
+		// distinct file: file-cap first offense warns + proceeds (R1), a 4th hard-denies.
+		// (The silent "2 files within 20 lines" case is covered by the R2 pure matrix.)
 		const secondFile = await host.fire("tool_call", {
 			toolName: "edit",
 			input: { path: "src/b.ts", oldText: "x", newText: "y" },
 		});
-		assert.equal(secondFile, undefined);
-		assert.ok(host.notifications.some((n) => /at most 1 file/.test(n.message)));
+		assert.equal(secondFile, undefined, "file-cap first offense warns + proceeds");
+		assert.ok(host.notifications.some((n) => /at most 2 file/.test(n.message)));
 		host.notifications.length = 0;
 		await host.fire("tool_call", { toolName: "read", input: { path: "src/c.ts" } });
 		await host.fire("tool_result", { toolName: "read", input: { path: "src/c.ts" }, isError: false, content: [] });
 		const thirdFile = (await host.fire("tool_call", {
 			toolName: "edit",
 			input: { path: "src/c.ts", oldText: "x", newText: "y" },
-		})) as { block?: boolean } | undefined;
+		})) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(thirdFile?.block, true);
+		assert.match(thirdFile?.reason ?? "", /at most 2 file/);
 
 		// 2 steers for same known run id unlock parent editing for rest of turn
 		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
@@ -663,20 +667,25 @@ test("R1 pure: evaluateParentWrite allows the first same-rule violation once wit
 	assert.equal(r.allowed, false);
 	assert.match(r.reason ?? "", /21 lines \(cap: 20\)/);
 
-	// edit-file cap: warn once, then deny
+	// edit-file cap (ticket 03 default maxEditedFilesPerTurn = 2): 2 files allowed
+	// silently, the 3rd warns once (R1), the 4th denies
 	state = createDelegationState();
 	state.viewedFiles.add("/repo/a.ts");
 	state.viewedFiles.add("/repo/b.ts");
 	state.viewedFiles.add("/repo/c.ts");
+	state.viewedFiles.add("/repo/d.ts");
 	r = evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: "a", newText: "b" }, "/repo");
 	assert.equal(r.allowed, true);
 	assert.equal(r.warning, undefined, "within caps: no warning");
 	r = evaluateParentWrite(state, config, "edit", { path: "/repo/b.ts", oldText: "x", newText: "y" }, "/repo");
 	assert.equal(r.allowed, true);
-	assert.match(r.warning ?? "", /at most 1 file/);
+	assert.equal(r.warning, undefined, "2nd file within the default cap of 2: still no warning");
 	r = evaluateParentWrite(state, config, "edit", { path: "/repo/c.ts", oldText: "x", newText: "y" }, "/repo");
+	assert.equal(r.allowed, true);
+	assert.match(r.warning ?? "", /at most 2 file/);
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/d.ts", oldText: "x", newText: "y" }, "/repo");
 	assert.equal(r.allowed, false);
-	assert.match(r.reason ?? "", /at most 1 file/);
+	assert.match(r.reason ?? "", /at most 2 file/);
 
 	// per-rule independence in ONE turn: one warned write AND one warned unread
 	// edit AND one warned over-line edit AND one warned over-file-cap edit
@@ -737,6 +746,72 @@ test("R1 pure: evaluateParentWrite allows the first same-rule violation once wit
 	assert.equal(r.allowed, false);
 	assert.match(r.reason ?? "", /cannot invoke `write` directly/);
 	assert.equal(r.warning, undefined);
+});
+
+test("R2 pure (ticket drr/03): the edit cap is a combined budget — default 2 files within maxEditLines; the 3rd file or the line overflow routes to coder; configured caps other than 2 are honored; unread-file rule unchanged", () => {
+	const edit = (state: ReturnType<typeof createDelegationState>, cfg: typeof DEFAULT_DELEGATION_CONFIG, p: string) =>
+		evaluateParentWrite(state, cfg, "edit", { path: p, oldText: "x", newText: "y" }, "/repo");
+	const viewed = (...paths: string[]) => {
+		const s = createDelegationState();
+		for (const p of paths) s.viewedFiles.add(p);
+		return s;
+	};
+
+	// The new default: up to 2 files per turn AND up to 20 changed lines per edit.
+	assert.equal(DEFAULT_DELEGATION_CONFIG.maxEditedFilesPerTurn, 2, "ticket 03 raises the default file cap 1 -> 2");
+	assert.equal(DEFAULT_DELEGATION_CONFIG.maxEditLines, 20);
+
+	// 2 files in one turn (well within 20 changed lines) stay in the parent, silently.
+	let state = viewed("/repo/a.ts", "/repo/b.ts", "/repo/c.ts", "/repo/d.ts");
+	assert.equal(edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/a.ts").allowed, true);
+	const second = edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/b.ts");
+	assert.equal(second.allowed, true, "a two-file small fix stays in the parent");
+	assert.equal(second.warning, undefined, "within both budgets: no warning");
+	// 3rd file: R1 warn-once + steer to coder, then a 4th hard-denies
+	const third = edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/c.ts");
+	assert.equal(third.allowed, true, "R1: the over-cap 3rd file warns once and proceeds");
+	assert.match(third.warning ?? "", /at most 2 file\(s\) per turn/);
+	assert.match(third.warning ?? "", /coder/);
+	const fourth = edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/d.ts");
+	assert.equal(fourth.allowed, false);
+	assert.match(fourth.reason ?? "", /at most 2 file\(s\) per turn/);
+	assert.match(fourth.reason ?? "", /coder/);
+
+	// Line overflow of a single edit still routes to coder, independent of the file count.
+	state = viewed("/repo/a.ts", "/repo/b.ts");
+	const big1 = evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/a.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(big1.allowed, true);
+	assert.match(big1.warning ?? "", /21 lines \(cap: 20\)/);
+	const big2 = evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/b.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(big2.allowed, false);
+	assert.match(big2.reason ?? "", /21 lines \(cap: 20\)/);
+	assert.match(big2.reason ?? "", /coder/);
+
+	// Configured maxEditedFilesPerTurn: 3 is honored (3 files ok, the 4th warns).
+	const cfg3 = { ...DEFAULT_DELEGATION_CONFIG, maxEditedFilesPerTurn: 3 };
+	state = viewed("/repo/a.ts", "/repo/b.ts", "/repo/c.ts", "/repo/d.ts");
+	for (const p of ["/repo/a.ts", "/repo/b.ts", "/repo/c.ts"]) assert.equal(edit(state, cfg3, p).allowed, true);
+	const over3 = edit(state, cfg3, "/repo/d.ts");
+	assert.equal(over3.allowed, true, "R1 warn-once on the 4th file");
+	assert.match(over3.warning ?? "", /at most 3 file\(s\) per turn/);
+
+	// Configured maxEditedFilesPerTurn: 1 is honored (the 2nd file warns).
+	const cfg1 = { ...DEFAULT_DELEGATION_CONFIG, maxEditedFilesPerTurn: 1 };
+	state = viewed("/repo/a.ts", "/repo/b.ts");
+	assert.equal(edit(state, cfg1, "/repo/a.ts").allowed, true);
+	const over1 = edit(state, cfg1, "/repo/b.ts");
+	assert.equal(over1.allowed, true, "R1 warn-once on the 2nd file");
+	assert.match(over1.warning ?? "", /at most 1 file\(s\) per turn/);
+
+	// Unread-file rule unchanged: an edit still requires a session read (warn-once, then deny).
+	state = createDelegationState();
+	const unread1 = evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/nope.ts", oldText: "a", newText: "b" }, "/repo");
+	assert.equal(unread1.allowed, true);
+	assert.match(unread1.warning ?? "", /unread file/);
+	assert.equal(
+		evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/nope2.ts", oldText: "a", newText: "b" }, "/repo").allowed,
+		false,
+	);
 });
 
 test("R1 pure: evaluateDiscovery allows the first budget overflow once with a warning, then denies; resets per turn; soft off denies immediately", () => {
@@ -1604,7 +1679,13 @@ test("pure delegation helpers verify commands and gate state accurately", () => 
 
 test("Fix 1: discovery budget, maxEditedFilesPerTurn, and escalationUnlocked persist across assistant turn_start roundtrips and reset only on next user prompt", async () => {
 	await withTempDir(async (cwd) => {
-		await pinHardFirstOffense(cwd);
+		// Pin the pre-R2 1-file cap: this test's subject is state persistence across
+		// turn_start, not the cap default (the R2 default of 2 has its own matrix).
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, delegation: { softFirstOffense: false, maxEditedFilesPerTurn: 1 } }),
+		);
 		const host = await startOrchestrator(cwd);
 		// Security mode: discoveryBudget = 2
 		await runPrompt(host, "Audit auth for security issues");
@@ -1945,7 +2026,13 @@ test("Fix 5c: untrusted project with .pi/orchestrator.json and no pending gate d
 
 test("Fix 6: relative read and absolute edit for the same file resolve against cwd and count as 1 file", async () => {
 	await withTempDir(async (cwd) => {
-		await pinHardFirstOffense(cwd);
+		// Pin the pre-R2 1-file cap: this test's subject is path normalization, not
+		// the cap default (the R2 default of 2 has its own matrix).
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, delegation: { softFirstOffense: false, maxEditedFilesPerTurn: 1 } }),
+		);
 		const host = await startOrchestrator(cwd);
 		await runPrompt(host, "Fix one file");
 

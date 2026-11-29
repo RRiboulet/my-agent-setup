@@ -11,7 +11,7 @@
 //     "delegation": {
 //       "mode": "enforce" | "warn" | "off",   // default "enforce" when unconfigured
 //       "directPrefix": "!direct",
-//       "maxEditedFilesPerTurn": 1,
+//       "maxEditedFilesPerTurn": 2,
 //       "maxEditLines": 20,
 //       "steerUnlockThreshold": 2,
 //       "softFirstOffense": true,           // first same-rule violation per turn warns (system_message) instead of denying; second hard-denies
@@ -40,7 +40,7 @@ export const DELEGATION_MODES = ["enforce", "warn", "off"];
 export const DEFAULT_CONFIG = Object.freeze({
 	mode: "enforce",
 	directPrefix: "!direct",
-	maxEditedFilesPerTurn: 1,
+	maxEditedFilesPerTurn: 2,
 	maxEditLines: 20,
 	steerUnlockThreshold: 2,
 	softFirstOffense: true,

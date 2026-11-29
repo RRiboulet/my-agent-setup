@@ -3,8 +3,9 @@
 //
 // The gate is the delegation's hard discipline on the MAIN session (spec R5):
 // in enforce mode (the default) write_file is denied; edit is allowed only on
-// files read this session (recorded by the post_tool tracker), at most 1 file
-// per turn and 20 changed lines; shell tools pass only the read-only allowlist
+// files read this session (recorded by the post_tool tracker), at most
+// maxEditedFilesPerTurn (default 2) files per turn and maxEditLines (20)
+// changed lines; shell tools pass only the read-only allowlist
 // plus `git add … && git commit …` bookkeeping; process_start is denied. Two
 // agents.* steers unlock editing for the turn; a !direct marker (written by
 // delegation-direct) bypasses the guardrails for the turn. Subagent payloads
@@ -97,11 +98,12 @@ test("edit on files not read this session: first unread edit warns (R1), the sec
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")));
 });
 
-test("edit line cap and file cap: R1 soft first offense per rule, then deny", () => {
+test("R2 edit line cap and file cap (default 2 files / 20 lines): R1 soft first offense per rule, then deny", () => {
 	const fx = fixture("edit-caps", { config: ENFORCE });
 	hook(fx, GATE, readPayload("src/a.ts"));
 	hook(fx, GATE, readPayload("src/b.ts"));
 	hook(fx, GATE, readPayload("src/c.ts"));
+	hook(fx, GATE, readPayload("src/d.ts"));
 
 	const big = Array.from({ length: 21 }, (_, i) => `line ${i}`).join("\n");
 	const overLine = hook(fx, GATE, editPayload("src/a.ts", "old", big));
@@ -110,10 +112,11 @@ test("edit line cap and file cap: R1 soft first offense per rule, then deny", ()
 	denied(hook(fx, GATE, editPayload("src/b.ts", "old", big)), /21 lines \(cap: 20\)/, "second over-line edit denies");
 
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), "same file again is within the caps");
-	const overFile = hook(fx, GATE, editPayload("src/b.ts", "x", "y"));
-	assert.equal(overFile.json.decision, undefined, "file-cap first offense warns");
-	assert.match(overFile.json.system_message, /at most 1 file\(s\) per turn/);
-	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /at most 1 file/, "a further file in the turn denies");
+	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y")), "R2: a 2nd file within the 20-line budget is allowed silently");
+	const overFile = hook(fx, GATE, editPayload("src/c.ts", "x", "y"));
+	assert.equal(overFile.json.decision, undefined, "the 3rd file is the file-cap first offense: warns");
+	assert.match(overFile.json.system_message, /at most 2 file\(s\) per turn/);
+	denied(hook(fx, GATE, editPayload("src/d.ts", "x", "y")), /at most 2 file/, "a further file in the turn denies");
 });
 
 test("the caps are configurable (maxEditedFilesPerTurn, maxEditLines)", () => {
@@ -128,20 +131,41 @@ test("the caps are configurable (maxEditedFilesPerTurn, maxEditLines)", () => {
 	denied(hook(fx, GATE, editPayload("src/b.ts", "a", "1\n2\n3\n4")), /4 lines \(cap: 3\)/, "second over-cap edit denies");
 });
 
+test("R2: configured maxEditedFilesPerTurn values other than 2 are honored (3 and 1)", () => {
+	// cap 3: three files in one turn are allowed silently, the 4th warns (R1)
+	const fx3 = fixture("cap-3", { config: { delegation: { mode: "enforce", maxEditedFilesPerTurn: 3 } } });
+	for (const f of ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]) hook(fx3, GATE, readPayload(f));
+	for (const f of ["src/a.ts", "src/b.ts", "src/c.ts"]) allowed(hook(fx3, GATE, editPayload(f, "x", "y")), f);
+	const over3 = hook(fx3, GATE, editPayload("src/d.ts", "x", "y"));
+	assert.equal(over3.json.decision, undefined, "4th file with cap 3: first offense warns");
+	assert.match(over3.json.system_message, /at most 3 file\(s\) per turn/);
+
+	// cap 1: the 2nd file warns (R1), the 3rd denies
+	const fx1 = fixture("cap-1", { config: { delegation: { mode: "enforce", maxEditedFilesPerTurn: 1 } } });
+	hook(fx1, GATE, readPayload("src/a.ts"));
+	hook(fx1, GATE, readPayload("src/b.ts"));
+	hook(fx1, GATE, readPayload("src/c.ts"));
+	allowed(hook(fx1, GATE, editPayload("src/a.ts", "x", "y")));
+	const over1 = hook(fx1, GATE, editPayload("src/b.ts", "x", "y"));
+	assert.equal(over1.json.decision, undefined, "2nd file with cap 1: first offense warns");
+	assert.match(over1.json.system_message, /at most 1 file\(s\) per turn/);
+	denied(hook(fx1, GATE, editPayload("src/c.ts", "x", "y")), /at most 1 file/, "3rd file with cap 1 denies");
+});
+
 test("the file cap and its warn-once reset on a new turn", () => {
 	const fx = fixture("edit-turn", { config: ENFORCE });
-	hook(fx, GATE, readPayload("src/a.ts"));
-	hook(fx, GATE, readPayload("src/b.ts"));
-	hook(fx, GATE, readPayload("src/c.ts"));
+	for (const f of ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"]) hook(fx, GATE, readPayload(f));
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b"), { turn_id: "turn-1" }));
-	const capped = hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-1" });
+	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-1" }), "2nd file within the default cap of 2");
+	const capped = hook(fx, GATE, editPayload("src/c.ts", "x", "y"), { turn_id: "turn-1" });
 	assert.equal(capped.json.decision, undefined, "file-cap first offense warns in turn-1");
-	assert.match(capped.json.system_message, /at most 1 file/);
-	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y"), { turn_id: "turn-1" }), /at most 1 file/, "second file-cap offense in turn-1 denies");
+	assert.match(capped.json.system_message, /at most 2 file/);
+	denied(hook(fx, GATE, editPayload("src/d.ts", "x", "y"), { turn_id: "turn-1" }), /at most 2 file/, "second file-cap offense in turn-1 denies");
 	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-2" }), "the cap resets on the new turn");
-	const capped2 = hook(fx, GATE, editPayload("src/c.ts", "x", "y"), { turn_id: "turn-2" });
+	allowed(hook(fx, GATE, editPayload("src/c.ts", "x", "y"), { turn_id: "turn-2" }), "2nd file in turn-2 is within the cap again");
+	const capped2 = hook(fx, GATE, editPayload("src/d.ts", "x", "y"), { turn_id: "turn-2" });
 	assert.equal(capped2.json.decision, undefined, "the warn-once is fresh again in turn-2");
-	assert.match(capped2.json.system_message, /at most 1 file/);
+	assert.match(capped2.json.system_message, /at most 2 file/);
 });
 
 test("two steer tools (message/interrupt/resume) unlock editing; agents_spawn does not count", () => {
@@ -305,13 +329,13 @@ test("R1: per-rule independence — one warned write AND one warned unread edit 
 
 	const f = hook(fx, GATE, editPayload("src/b.ts", "x", "y"));
 	assert.equal(f.json.decision, undefined, "file-cap first offense warns too");
-	assert.match(f.json.system_message, /at most 1 file/);
+	assert.match(f.json.system_message, /at most 2 file/);
 
 	// every rule has now warned once this turn: the same rules deny
 	denied(hook(fx, GATE, writePayload("src/w2.ts")), /Delegation is enforced/);
 	denied(hook(fx, GATE, editPayload("src/unread2.ts", "a", "b")), /unread file/);
 	denied(hook(fx, GATE, editPayload("src/c.ts", "old", big)), /21 lines \(cap: 20\)/);
-	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /at most 1 file/);
+	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /at most 2 file/);
 });
 
 test("R1: the warn-once state resets on a new turn", () => {

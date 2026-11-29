@@ -48,9 +48,9 @@ test("live smoke: delegation core behaves per scenario in a fixture project", ()
 	assert.match(big1.json.system_message, /21 lines/);
 	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/c.ts", old_string: "x", new_string: big }, ...T("t2") }), /21 lines/);
 	const cap1 = hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/c.ts", old_string: "x", new_string: "y" }, ...T("t2") });
-	assert.equal(cap1.json.decision, undefined, "file-cap first offense warns");
-	assert.match(cap1.json.system_message, /at most 1 file/);
-	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/d.ts", old_string: "x", new_string: "y" }, ...T("t2") }), /at most 1 file/);
+	assert.equal(cap1.json.decision, undefined, "file-cap first offense warns on the 3rd file (default cap 2)");
+	assert.match(cap1.json.system_message, /at most 2 file/);
+	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/d.ts", old_string: "x", new_string: "y" }, ...T("t2") }), /at most 2 file/);
 
 	// 3. two steer tools unlock editing for the turn (agents_spawn does not count).
 	hook(fx, GATE, { tool_name: "agents_spawn", tool_input: { config_name: "my-agent-vibe:coder" }, ...T("t3") });

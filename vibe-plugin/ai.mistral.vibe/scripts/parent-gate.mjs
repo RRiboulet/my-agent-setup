@@ -145,8 +145,9 @@ function main(payload) {
 				return { action: "refuse", reason };
 			}
 			// Reserve the path immediately on allow so parallel tool calls in the
-			// same turn are caught.
-			turn.editedFiles.push(info.path);
+			// same turn are caught. Guarded: re-editing the same file must not
+			// double-count against the maxEditedFilesPerTurn budget (pi uses a Set).
+			if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
 			return { action: "allow" };
 		}
 
