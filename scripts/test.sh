@@ -6,8 +6,47 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 INSTALL="$REPO/scripts/install.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/agent-skills-test.XXXXXX")"
-STALE_TEST_ROOT="/opt/pi-packages/my-agent-setup-stale-test"
-trap 'rm -rf "$WORK"; if [ -e "$STALE_TEST_ROOT" ]; then rm -rf "$STALE_TEST_ROOT" 2>/dev/null || sudo -n rm -rf "$STALE_TEST_ROOT" 2>/dev/null || true; fi' EXIT
+
+# The live stale-link case needs a root under one of the installer's stale
+# prefixes (/opt/pi-packages/my-agent-setup-*), so it cannot live under $WORK:
+# the installer recognises a stale link by its absolute target string. The name
+# is unique to this invocation, and a root is removed only when this run
+# created it - a directory that already exists at the name is never touched.
+STALE_PACKAGES="/opt/pi-packages"
+stale_root=""
+stale_root_owned=""
+
+# provision_stale_root <root> - create <root> for the live stale-link case and
+# mark it owned only when this invocation created it. A root that already
+# exists belongs to someone else (a real package, a leftover, a concurrent
+# run): provisioning declines it, so nothing is written to or removed from it.
+provision_stale_root() {
+	stale_root_owned=""
+	stale_root="$1"
+	if [ -e "$stale_root" ]; then
+		return 1
+	fi
+	if mkdir -p "$stale_root" 2>/dev/null; then
+		:
+	elif sudo -n mkdir -p "$stale_root" 2>/dev/null &&
+		sudo -n chown "$(id -u):$(id -g)" "$stale_root" 2>/dev/null; then
+		:
+	else
+		return 1
+	fi
+	stale_root_owned=1
+}
+
+# release_stale_root - remove the stale root, but only what this run created.
+release_stale_root() {
+	if [ -n "$stale_root_owned" ] && [ -d "$stale_root" ]; then
+		rm -rf "$stale_root" 2>/dev/null ||
+			sudo -n rm -rf "$stale_root" 2>/dev/null || true
+	fi
+	stale_root_owned=""
+}
+
+trap 'rm -rf "$WORK"; release_stale_root' EXIT
 
 export HOME="$WORK/home"
 export XDG_STATE_HOME="$WORK/state"
@@ -364,17 +403,23 @@ ok "--vibe refuses a foreign plugin and --force backs it up first"
 case "$(uname -s)" in
 MINGW* | MSYS* | CYGWIN*) ;;
 *)
-	stale_root="$STALE_TEST_ROOT"
-	stale_live=""
-	if [ ! -d "$stale_root" ]; then
-		if mkdir -p "$stale_root" 2>/dev/null; then
-			stale_live=1
-		elif sudo -n mkdir -p "$stale_root" 2>/dev/null &&
-			sudo -n chown "$(id -u):$(id -g)" "$stale_root" 2>/dev/null; then
-			stale_live=1
+	# Regression guard for the harness itself: a root that already exists at a
+	# stale-root name is not this run's work, so provisioning must decline it
+	# and cleanup must leave it - and its canary - untouched.
+	guard_root="$STALE_PACKAGES/my-agent-setup-guard-$$-$RANDOM"
+	if mkdir -p "$guard_root" 2>/dev/null ||
+		{ sudo -n mkdir -p "$guard_root" 2>/dev/null &&
+			sudo -n chown "$(id -u):$(id -g)" "$guard_root" 2>/dev/null; }; then
+		printf 'canary\n' >"$guard_root/canary"
+		if provision_stale_root "$guard_root"; then
+			release_stale_root
+			fail "provisioning claimed a pre-existing stale root"
 		fi
-	elif [ -w "$stale_root" ]; then
-		stale_live=1
+		[ -f "$guard_root/canary" ] || fail "cleanup removed a pre-existing canary"
+		rm -rf "$guard_root" 2>/dev/null || sudo -n rm -rf "$guard_root" 2>/dev/null || true
+		ok "a pre-existing stale root is never claimed or removed"
+	else
+		printf 'note: could not create %s (no write access and no passwordless sudo); pre-existing-root guard skipped\n' "$guard_root" >&2
 	fi
 
 	# Dangling stale links: the old layout is gone and only the recorded
@@ -401,8 +446,9 @@ MINGW* | MSYS* | CYGWIN*) ;;
 
 	# Live stale links: the old layout still exists on disk. The link is
 	# replaced and the old layout's files are left untouched. Needs the
-	# privileges to create the absolute stale root; skipped without them.
-	if [ -n "$stale_live" ]; then
+	# privileges to create the absolute stale root; skipped without them. The
+	# root is unique to this run and removed only if this run created it.
+	if provision_stale_root "$STALE_PACKAGES/my-agent-setup-test-$$-$RANDOM"; then
 		live_home="$WORK/stale-live-home"
 		mkdir -p "$live_home/.agents/skills" "$live_home/.vibe/plugins" \
 			"$stale_root/skills/tdd" "$stale_root/vibe-plugin"
@@ -423,6 +469,7 @@ MINGW* | MSYS* | CYGWIN*) ;;
 		[ "$(cat "$stale_root/skills/tdd/SKILL.md")" = "stale-layout" ] ||
 			fail "migration removed the old layout's files"
 		ok "install migrates live stale managed links and leaves the old layout alone"
+		release_stale_root
 	else
 		printf 'note: could not create %s (no write access and no passwordless sudo); live stale-link case skipped\n' "$stale_root" >&2
 	fi

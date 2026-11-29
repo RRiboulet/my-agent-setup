@@ -57,6 +57,20 @@ Fixed:
   dangling, and foreign-link cases in `scripts/test.sh` and an end-to-end
   stale-plugin case in `seed-vibe.test.sh`.
 
+- **The self-tests clean up only the stale roots they created
+  (`scripts/test.sh`, `.devcontainer/seed-vibe.test.sh`).** The live
+  stale-link case reused — and on exit removed — a fixed
+  `/opt/pi-packages/my-agent-setup-stale-test` path, so a directory that
+  already existed there (a real package, another run's leftover) was
+  destroyed with the test's own work. The stale root is now unique to the
+  invocation — the case cannot live under `$WORK`, because the installer
+  recognises a stale link by its absolute target — and is tracked as owned
+  only when the run created it, so a pre-existing root is declined, never
+  written to, and never removed; a regression guard proves a canary in a
+  pre-existing root survives provisioning and cleanup. The seeder suite's
+  stale-plugin fixture, which hangs on a real dangling symlink, is skipped
+  on Windows/Git Bash like the other symlink-dependent cases.
+
 ## v2.2.0 — 2026-11-29
 
 Added:

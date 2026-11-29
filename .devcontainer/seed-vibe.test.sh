@@ -218,19 +218,26 @@ fi
 # anywhere (/agent-setup-vibe, /opt/agent-setup-vibe,
 # /opt/pi-packages/my-agent-setup-*). The end-to-end path this suite runs
 # (seed-vibe.sh -> install.sh --vibe) must relink the plugin into the mounted
-# checkout instead of failing the container create.
-fresh_home
-mkdir -p "$vibe/plugins"
-ln -s /opt/agent-setup-vibe/vibe-plugin "$vibe/plugins/my-agent-vibe"
-seed
-[ "$(readlink "$vibe/plugins/my-agent-vibe")" = "$repo/vibe-plugin" ] || {
-	echo 'a stale-layout plugin link was not migrated to the checkout' >&2
-	exit 1
-}
-[ -f "$vibe/plugins/my-agent-vibe/plugin.json" ] || {
-	echo 'the migrated plugin link does not resolve' >&2
-	exit 1
-}
+# checkout instead of failing the container create. The case hangs on a real
+# dangling symlink, so Windows - where 'ln -s' deep-copies and cannot create
+# one - skips it, like the symlink-dependent cases in scripts/test.sh.
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) ;;
+*)
+	fresh_home
+	mkdir -p "$vibe/plugins"
+	ln -s /opt/agent-setup-vibe/vibe-plugin "$vibe/plugins/my-agent-vibe"
+	seed
+	[ "$(readlink "$vibe/plugins/my-agent-vibe")" = "$repo/vibe-plugin" ] || {
+		echo 'a stale-layout plugin link was not migrated to the checkout' >&2
+		exit 1
+	}
+	[ -f "$vibe/plugins/my-agent-vibe/plugin.json" ] || {
+		echo 'the migrated plugin link does not resolve' >&2
+		exit 1
+	}
+	;;
+esac
 
 # 10. A failing install.sh aborts the seed: postCreate treats the skill set and
 # plugin as required, and the config/trust steps must not run half-seeded
