@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["01"]
 ---
 
 # 02: R1 — soft first offense per rule per turn, then hard deny (pi + Vibe)
 
 **Blocked by:** 01
-**Status:** ready
+**Status:** done
 
 ## What to build
 
