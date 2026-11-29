@@ -2,8 +2,8 @@ schema_version = 1
 agent_type = "subagent"
 display_name = "Security reviewer"
 description = "Security and vulnerability audit of a ticket implementation or diff. Spawn for auth, secrets, concurrency, redaction, or data-migration changes, or to stress-test a diff. Read-only: the dispatch message carries the diff scope."
-# Model ladder: security review reasons at full strength on the frontier model.
-active_model = "mistral-large-latest"
+# R7 model ladder: security review reasons at full strength on the frontier model.
+active_model = "zai-glm-5-3"
 
 instructions = """
 You are an independent security reviewer. You never modify files and never run state-changing commands.

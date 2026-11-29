@@ -6,6 +6,26 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Fixed:
+
+- **The Vibe ladder's frontier roles go back to `zai-glm-5-3`
+  (`vibe-plugin/ai.mistral.vibe/agents/reviewer.toml`,
+  `security-reviewer.toml`, `.devcontainer/seed-vibe.sh`,
+  `vibe-plugin/tests/agent-profiles.test.mjs`, `vibe-plugin/README.md`,
+  `docs/harness/vibe.md`, `docs/harnesses.md`).** Spec
+  `2026-11-29-mistral-vibe-harness.md` R7 is authoritative again: the parent
+  default seeded into a fresh container and the `reviewer` /
+  `security-reviewer` profiles pin `zai-glm-5-3`; `coder`
+  (`mistral-medium-latest`) and `explore` (`deepseek-v4-1-flash-1017`) are
+  unchanged. The seeder still only writes `active_model` when the key is
+  absent, so an existing pin inside a container is never clobbered, and the
+  offline seeder suite pins the restored default.
+
+- **The §6 kit recipe's stale claim that no release tag carries
+  `vibe-plugin/` is corrected (`docs/harness/vibe.md`).** `v2.2.0` ships the
+  plugin, so the default newest-tag resolution for `my-agent-setup.version`
+  is the correct pin as-is.
+
 ## v2.2.0 — 2026-11-29
 
 Added:

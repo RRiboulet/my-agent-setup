@@ -50,8 +50,8 @@ const MAX_INSTRUCTIONS = 65_536;
 const LADDER = {
 	"coder.toml": "mistral-medium-latest",
 	"explore.toml": "deepseek-v4-1-flash-1017",
-	"reviewer.toml": "mistral-large-latest",
-	"security-reviewer.toml": "mistral-large-latest",
+	"reviewer.toml": "zai-glm-5-3",
+	"security-reviewer.toml": "zai-glm-5-3",
 };
 
 /**

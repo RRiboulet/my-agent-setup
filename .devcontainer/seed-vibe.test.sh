@@ -90,7 +90,7 @@ agents="$vibe/AGENTS.md"
 	echo 'the plugin was not seeded' >&2
 	exit 1
 }
-[ "$(cat "$vibe/config.toml")" = 'active_model = "mistral-large-latest"' ] || {
+[ "$(cat "$vibe/config.toml")" = 'active_model = "zai-glm-5-3"' ] || {
 	echo 'config.toml was not seeded with the parent default' >&2
 	exit 1
 }
@@ -125,7 +125,7 @@ fresh_home
 mkdir -p "$vibe"
 printf 'theme = "auto"\n\n[session_logging]\nenabled = true\n' > "$vibe/config.toml"
 seed
-[ "$(head -n 1 "$vibe/config.toml")" = 'active_model = "mistral-large-latest"' ] || {
+[ "$(head -n 1 "$vibe/config.toml")" = 'active_model = "zai-glm-5-3"' ] || {
 	echo 'the parent default did not land as a root-level key' >&2
 	exit 1
 }

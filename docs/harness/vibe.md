@@ -72,12 +72,12 @@ The whole ladder runs on Mistral-hosted models for now; each profile pins `activ
 
 | Role | Model |
 |---|---|
-| session/parent default | `mistral-large-latest` |
-| `reviewer`, `security-reviewer` | `mistral-large-latest` |
+| session/parent default | `zai-glm-5-3` |
+| `reviewer`, `security-reviewer` | `zai-glm-5-3` |
 | `coder` | `mistral-medium-latest` |
 | `explore` | `deepseek-v4-1-flash-1017` |
 
-The parent default is seeded, never forced: the installer does not touch `~/.vibe/config.toml`, and the devcontainer's seeder writes `active_model = "mistral-large-latest"` only when the key is absent (§5). Per-role *thinking levels* use duplicate `[[models]]` aliases of the same underlying model in `~/.vibe/config.toml` (the alias mechanism is the upgrade path; see [`vibe-plugin/README.md`](../../vibe-plugin/README.md) for the exact snippet). The opencode-go provider hookup is deferred: when it lands, `explore`/`coder` switch `active_model` to their `[[providers]]` entry with no other wiring.
+The parent default is seeded, never forced: the installer does not touch `~/.vibe/config.toml`, and the devcontainer's seeder writes `active_model = "zai-glm-5-3"` only when the key is absent (§5). Per-role *thinking levels* use duplicate `[[models]]` aliases of the same underlying model in `~/.vibe/config.toml` (the alias mechanism is the upgrade path; see [`vibe-plugin/README.md`](../../vibe-plugin/README.md) for the exact snippet). The opencode-go provider hookup is deferred: when it lands, `explore`/`coder` switch `active_model` to their `[[providers]]` entry with no other wiring.
 
 ## 4. ssh + tmux (host-side)
 
@@ -95,7 +95,7 @@ This repository's devcontainer runs Vibe beside `pi`, with the same private-volu
 - **Recorded-resolution install** — [`.devcontainer/devcontainer.json`](../../.devcontainer/devcontainer.json)'s `initializeCommand` runs [`.devcontainer/resolve-agent-versions.sh`](../../.devcontainer/resolve-agent-versions.sh) on the host before the build; it reads `.devcontainer/mistral-vibe.version` (`latest` queries PyPI's package document, an exact pin stays offline) and writes `.devcontainer/mistral-vibe.resolved`. The [Dockerfile](../../.devcontainer/Dockerfile) copies the version + record pair (so a change on either side invalidates the cached layer), installs uv with its directories relocated into `/usr/local` and `/opt` (the build runs as root; the defaults would bury `vibe` under `/root`), runs `uv tool install --python 3.14 "mistral-vibe==$version"`, and asserts `vibe --version` matches the record.
 - **Private state volume** — `VIBE_HOME=/home/vscode/.vibe` on the named volume `my-agent-setup-vibe-config` (explicit name; a compose-derived name would silently move on a repo rename). It carries config, sessions, and trust — nothing else.
 - **Env-only auth** — Vibe reads provider keys from the process environment, so `MISTRAL_API_KEY` arrives through `containerEnv` from the host's devc env file and no auth file exists anywhere in the image, the volume, or the repo.
-- **Seeding** — `postCreate.sh` repairs the volume's ownership (a first-run volume can arrive root-owned), then runs [`.devcontainer/seed-vibe.sh`](../../.devcontainer/seed-vibe.sh): `install.sh --vibe` from the mounted checkout, the parent default `active_model = "mistral-large-latest"` in `config.toml` (only when absent), and trust for `/workspace` in `trusted_folders.toml`. Every step is idempotent — a rebuild never clobbers a choice made inside the container — and a failure is fatal: a container without the skill set and plugin is not partially ready. The seeder refuses to run against a `VIBE_HOME` that is not `$HOME/.vibe` rather than silently splitting state across two homes. Offline coverage: `sh .devcontainer/seed-vibe.test.sh`.
+- **Seeding** — `postCreate.sh` repairs the volume's ownership (a first-run volume can arrive root-owned), then runs [`.devcontainer/seed-vibe.sh`](../../.devcontainer/seed-vibe.sh): `install.sh --vibe` from the mounted checkout, the parent default `active_model = "zai-glm-5-3"` in `config.toml` (only when absent), and trust for `/workspace` in `trusted_folders.toml`. Every step is idempotent — a rebuild never clobbers a choice made inside the container — and a failure is fatal: a container without the skill set and plugin is not partially ready. The seeder refuses to run against a `VIBE_HOME` that is not `$HOME/.vibe` rather than silently splitting state across two homes. Offline coverage: `sh .devcontainer/seed-vibe.test.sh`.
 
 ## 6. The kit: adopting it in another project
 
@@ -108,7 +108,7 @@ The kit is the small, tested `.devcontainer/` pattern above, vendored per projec
 5. **postCreate**: chown the volume before anything writes into it, then seed idempotently from the project's agent-setup source.
 6. **Tests**: the two offline sh suites run per project exactly as they do here (fake registries, fake HOME); add them to the project's checks.
 
-One pin differs from the `pi` side while the Vibe work is unreleased: the **agent-setup source the seeder runs** must be a checkout that contains `vibe-plugin/` — and no release tag does yet. Until the Vibe work ships in a release, point that source at a vibe-carrying ref (for example the `vibe` branch or a snapshot of it); the `my-agent-setup.version` resolution is already the newest stable `vX.Y.Z` tag, so the upgrade when the release lands is the one-line pin change, with no other wiring.
+One pin no longer differs from the `pi` side: the **agent-setup source the seeder runs** must be a checkout that contains `vibe-plugin/`, and since `v2.2.0` every stable tag does — the default newest-stable-`vX.Y.Z` resolution for `my-agent-setup.version` is therefore the right pin as-is. Only a pin held below `v2.2.0` still needs a vibe-carrying ref (for example the `vibe` branch or a snapshot of it) instead of a tag.
 
 ## 7. What is deliberately not ported
 
