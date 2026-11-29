@@ -51,6 +51,15 @@ export interface RoleSpec {
 	configuredByUser: boolean;
 }
 
+/** Settlement-behavior knobs mirrored from the top-level `block` section of the
+ *  config files (`block.waitForSubagents`); the gate owns the other `block`
+ *  keys, the delegation config only carries the ones delegation consumes. */
+export interface DelegationBlockConfig {
+	/** Park a would-be settlement block while a delegated run is live instead of
+	 *  spending a settle attempt. `false` (default) keeps the blocking behavior. */
+	waitForSubagents: boolean;
+}
+
 export interface DelegationConfig {
 	mode: DelegationMode;
 	directPrefix: string;
@@ -58,6 +67,13 @@ export interface DelegationConfig {
 	discoveryBudgets: Record<TurnMode, number>;
 	maxEditLines: number;
 	maxEditedFilesPerTurn: number;
+	/** First violation of a given parent rule in a turn warns instead of denying
+	 *  (spec R1). `false` (default) keeps the hard deny on the first offense. */
+	softFirstOffense: boolean;
+	/** Refill the discovery budget once per turn when the turn is reclassified
+	 *  (spec R3). `false` (default) keeps the fixed per-turn budget. */
+	discoveryReclassifyRefill: boolean;
+	block: DelegationBlockConfig;
 	steerUnlockThreshold: number;
 	settleAttemptCap: number;
 	reviewThresholdFiles: number;
@@ -167,6 +183,9 @@ export const DEFAULT_DELEGATION_CONFIG: DelegationConfig = {
 	},
 	maxEditLines: 20,
 	maxEditedFilesPerTurn: 1,
+	softFirstOffense: false,
+	discoveryReclassifyRefill: false,
+	block: { waitForSubagents: false },
 	steerUnlockThreshold: 2,
 	settleAttemptCap: 2,
 	reviewThresholdFiles: 2,
@@ -234,6 +253,7 @@ function cloneDefaultConfig(): DelegationConfig {
 		...DEFAULT_DELEGATION_CONFIG,
 		discoveryTools: [...DEFAULT_DELEGATION_CONFIG.discoveryTools],
 		discoveryBudgets: { ...DEFAULT_DELEGATION_CONFIG.discoveryBudgets },
+		block: { ...DEFAULT_DELEGATION_CONFIG.block },
 		exemptExtensions: [...DEFAULT_DELEGATION_CONFIG.exemptExtensions],
 		testExtensions: [...DEFAULT_DELEGATION_CONFIG.testExtensions],
 		reviewExtensions: [...DEFAULT_DELEGATION_CONFIG.reviewExtensions],
@@ -302,6 +322,29 @@ function mergePositiveInt(
 		return undefined;
 	}
 	return raw;
+}
+
+function mergeBoolean(raw: unknown, fieldName: string, warnings: string[]): boolean | undefined {
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "boolean") {
+		warnings.push(`${fieldName} must be a boolean`);
+		return undefined;
+	}
+	return raw;
+}
+
+function mergeDelegationBlock(
+	target: DelegationBlockConfig,
+	raw: unknown,
+	sourceLabel: string,
+	warnings: string[],
+): void {
+	if (!isRecord(raw)) {
+		warnings.push(`${sourceLabel}: block must be a JSON object`);
+		return;
+	}
+	const waitForSubagents = mergeBoolean(raw.waitForSubagents, `${sourceLabel}: block.waitForSubagents`, warnings);
+	if (waitForSubagents !== undefined) target.waitForSubagents = waitForSubagents;
 }
 
 function mergeRoleOverride(
@@ -412,6 +455,20 @@ function mergeDelegationLayer(
 	);
 	if (maxEditedFiles !== undefined) target.maxEditedFilesPerTurn = maxEditedFiles;
 
+	const softFirstOffense = mergeBoolean(rawLayer.softFirstOffense, `${sourceLabel}: softFirstOffense`, warnings);
+	if (softFirstOffense !== undefined) target.softFirstOffense = softFirstOffense;
+
+	const reclassifyRefill = mergeBoolean(
+		rawLayer.discoveryReclassifyRefill,
+		`${sourceLabel}: discoveryReclassifyRefill`,
+		warnings,
+	);
+	if (reclassifyRefill !== undefined) target.discoveryReclassifyRefill = reclassifyRefill;
+
+	if (rawLayer.block !== undefined) {
+		mergeDelegationBlock(target.block, rawLayer.block, sourceLabel, warnings);
+	}
+
 	const steerThreshold = mergePositiveInt(
 		rawLayer.steerUnlockThreshold,
 		`${sourceLabel}: steerUnlockThreshold`,
@@ -500,8 +557,13 @@ export function readDelegationConfig(
 			if (parsed !== undefined) {
 				if (!isRecord(parsed)) {
 					warnings.push(`${projectPath}: expected top-level JSON object`);
-				} else if (parsed[DELEGATION_SECTION] !== undefined) {
-					mergeDelegationLayer(config, parsed[DELEGATION_SECTION], `${projectPath}#${DELEGATION_SECTION}`, warnings);
+				} else {
+					if (parsed[DELEGATION_SECTION] !== undefined) {
+						mergeDelegationLayer(config, parsed[DELEGATION_SECTION], `${projectPath}#${DELEGATION_SECTION}`, warnings);
+					}
+					if (parsed.block !== undefined) {
+						mergeDelegationBlock(config.block, parsed.block, projectPath, warnings);
+					}
 				}
 			}
 		}

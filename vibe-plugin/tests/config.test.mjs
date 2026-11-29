@@ -17,6 +17,9 @@ test("unconfigured means enforce with pi-parity defaults", () => {
 	assert.equal(config.maxEditedFilesPerTurn, 1);
 	assert.equal(config.maxEditLines, 20);
 	assert.equal(config.steerUnlockThreshold, 2);
+	assert.equal(config.softFirstOffense, false);
+	assert.equal(config.discoveryReclassifyRefill, false);
+	assert.deepEqual(config.block, { waitForSubagents: false });
 	assert.equal(config.verification, null);
 	assert.equal(config.lockScope, "worktree");
 	assert.equal(config.reserveOverride, false);
@@ -53,6 +56,48 @@ test("Vibe-only reservations and loopBreaker blocks parse and merge per key", ()
 	const { config } = loadConfig(fx.cwd, { home: fx.home });
 	assert.deepEqual(config.reservations, { "src/**": "main-session", "docs/**": "user-label" });
 	assert.deepEqual(config.loopBreaker, { repeatLimit: 2, window: 10, maxBlocksPerTurn: 1 });
+});
+
+test("the roundtrip-reduction knobs layer per key: project delegation/block win, user fills the gaps", () => {
+	const fx = fixture("knobs-layers", {
+		config: {
+			delegation: { softFirstOffense: false, maxEditedFilesPerTurn: 2 },
+			block: { waitForSubagents: false },
+		},
+		userConfig: {
+			delegation: { softFirstOffense: true, discoveryReclassifyRefill: true, maxEditedFilesPerTurn: 5 },
+			block: { waitForSubagents: true },
+		},
+	});
+	const { config, warnings } = loadConfig(fx.cwd, { home: fx.home });
+	assert.equal(config.softFirstOffense, false, "project wins");
+	assert.equal(config.maxEditedFilesPerTurn, 2, "project wins");
+	assert.equal(config.discoveryReclassifyRefill, true, "user fills the gaps");
+	assert.equal(config.block.waitForSubagents, false, "project block wins");
+	assert.deepEqual(warnings, []);
+});
+
+test("invalid roundtrip-reduction knob values warn and fall back to defaults, never throw", () => {
+	const fx = fixture("knobs-invalid", {
+		config: {
+			delegation: { softFirstOffense: "yes", discoveryReclassifyRefill: 1, maxEditedFilesPerTurn: 0 },
+			block: { waitForSubagents: "yes" },
+		},
+	});
+	const { config, warnings } = loadConfig(fx.cwd, { home: fx.home });
+	assert.equal(config.softFirstOffense, false);
+	assert.equal(config.discoveryReclassifyRefill, false);
+	assert.equal(config.maxEditedFilesPerTurn, 1);
+	assert.deepEqual(config.block, { waitForSubagents: false });
+	assert.ok(warnings.some((w) => w.includes("delegation.softFirstOffense must be a boolean")), warnings.join(" | "));
+	assert.ok(warnings.some((w) => w.includes("delegation.discoveryReclassifyRefill must be a boolean")), warnings.join(" | "));
+	assert.ok(warnings.some((w) => w.includes("delegation.maxEditedFilesPerTurn must be a positive integer")), warnings.join(" | "));
+	assert.ok(warnings.some((w) => w.includes("block.waitForSubagents must be a boolean")), warnings.join(" | "));
+
+	const fx2 = fixture("block-not-object", { config: { block: "nope" } });
+	const bad = loadConfig(fx2.cwd, { home: fx2.home });
+	assert.deepEqual(bad.config.block, { waitForSubagents: false });
+	assert.ok(bad.warnings.some((w) => w.includes("block must be an object")), bad.warnings.join(" | "));
 });
 
 test("invalid values fall back to defaults with warnings, never throw", () => {

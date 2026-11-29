@@ -40,6 +40,7 @@ import {
 	resetTurnState,
 	type TurnMode,
 } from "../../orchestrator/delegation.ts";
+import { DEFAULT_CONFIG as VIBE_DEFAULT_CONFIG } from "../../../../vibe-plugin/ai.mistral.vibe/scripts/lib/config.mjs";
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import { GATE_OVERRIDE_TOOL } from "../../orchestrator/gate.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
@@ -223,6 +224,146 @@ test("readDelegationConfig supports explicit config path env and survives malfor
 		assert.equal(res.config.mode, "enforce");
 		assert.ok(res.warnings.length >= 2, "collects warnings for both malformed files");
 	});
+});
+
+test("readDelegationConfig layers the roundtrip-reduction knobs (softFirstOffense, maxEditedFilesPerTurn, discoveryReclassifyRefill, block.waitForSubagents)", async () => {
+	await withTempDir(async (root) => {
+		const agentDir = path.join(root, "agent");
+		const projectDir = path.join(root, "project");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(path.join(projectDir, ".pi"), { recursive: true });
+
+		// Defaults preserve current behavior exactly and warn about nothing.
+		const baseline = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(baseline.config.softFirstOffense, false);
+		assert.equal(baseline.config.discoveryReclassifyRefill, false);
+		assert.equal(baseline.config.maxEditedFilesPerTurn, 1);
+		assert.deepEqual(baseline.config.block, { waitForSubagents: false });
+		assert.deepEqual(baseline.warnings, []);
+
+		// Global layer: the whole file is the delegation layer, so the new keys
+		// are flat, including a top-level `block`.
+		await writeFile(
+			path.join(agentDir, DELEGATION_CONFIG_BASENAME),
+			JSON.stringify({
+				softFirstOffense: true,
+				discoveryReclassifyRefill: true,
+				maxEditedFilesPerTurn: 3,
+				block: { waitForSubagents: true },
+			}),
+		);
+		const withGlobal = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(withGlobal.config.softFirstOffense, true);
+		assert.equal(withGlobal.config.discoveryReclassifyRefill, true);
+		assert.equal(withGlobal.config.maxEditedFilesPerTurn, 3);
+		assert.equal(withGlobal.config.block.waitForSubagents, true);
+		assert.deepEqual(withGlobal.warnings, []);
+
+		// Project layer: `delegation` section for the delegation keys, top-level
+		// `block` for waitForSubagents; project wins, global fills the gaps.
+		await writeFile(
+			path.join(projectDir, ".pi", "orchestrator.json"),
+			JSON.stringify({
+				version: 1,
+				delegation: { softFirstOffense: false, maxEditedFilesPerTurn: 2 },
+				block: { waitForSubagents: false },
+			}),
+		);
+		const untrusted = readDelegationConfig(projectDir, { trusted: false, agentDir, env: {} });
+		assert.equal(untrusted.config.softFirstOffense, true, "untrusted project layer is ignored");
+		assert.equal(untrusted.config.block.waitForSubagents, true, "untrusted project block is ignored");
+
+		const trusted = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(trusted.config.softFirstOffense, false, "project wins over global");
+		assert.equal(trusted.config.maxEditedFilesPerTurn, 2, "project wins over global");
+		assert.equal(trusted.config.discoveryReclassifyRefill, true, "global fills the gaps");
+		assert.equal(trusted.config.block.waitForSubagents, false, "project top-level block wins over global block");
+
+		// Env override still lands last (mode).
+		const envOverridden = readDelegationConfig(projectDir, {
+			trusted: true,
+			agentDir,
+			env: { [DELEGATION_ENV]: "off" },
+		});
+		assert.equal(envOverridden.config.mode, "off");
+		assert.equal(envOverridden.config.softFirstOffense, false, "env layer does not touch the new keys");
+	});
+});
+
+test("readDelegationConfig warns (never throws) on invalid roundtrip-reduction knob values", async () => {
+	await withTempDir(async (root) => {
+		const agentDir = path.join(root, "agent");
+		const projectDir = path.join(root, "project");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(path.join(projectDir, ".pi"), { recursive: true });
+
+		await writeFile(
+			path.join(projectDir, ".pi", "orchestrator.json"),
+			JSON.stringify({
+				version: 1,
+				delegation: {
+					softFirstOffense: "yes",
+					discoveryReclassifyRefill: 1,
+					maxEditedFilesPerTurn: 0,
+				},
+				block: { waitForSubagents: "yes" },
+			}),
+		);
+		const res = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(res.config.softFirstOffense, false);
+		assert.equal(res.config.discoveryReclassifyRefill, false);
+		assert.equal(res.config.maxEditedFilesPerTurn, 1);
+		assert.equal(res.config.block.waitForSubagents, false);
+		const joined = res.warnings.join(" ");
+		assert.match(joined, /softFirstOffense must be a boolean/);
+		assert.match(joined, /discoveryReclassifyRefill must be a boolean/);
+		assert.match(joined, /maxEditedFilesPerTurn must be a positive integer/);
+		assert.match(joined, /block\.waitForSubagents must be a boolean/);
+
+		// A non-object `block` warns and keeps the default too.
+		await writeFile(
+			path.join(projectDir, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, block: "nope" }),
+		);
+		const badBlock = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.deepEqual(badBlock.config.block, { waitForSubagents: false });
+		assert.match(badBlock.warnings.join(" "), /block must be a JSON object/);
+
+		// The same invalid values in the global layer warn the same way.
+		await rm(path.join(projectDir, ".pi", "orchestrator.json"));
+		await writeFile(
+			path.join(agentDir, DELEGATION_CONFIG_BASENAME),
+			JSON.stringify({ softFirstOffense: 1, block: { waitForSubagents: null } }),
+		);
+		const globalInvalid = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(globalInvalid.config.softFirstOffense, false);
+		assert.equal(globalInvalid.config.block.waitForSubagents, false);
+		assert.match(globalInvalid.warnings.join(" "), /softFirstOffense must be a boolean/);
+		assert.match(globalInvalid.warnings.join(" "), /block\.waitForSubagents must be a boolean/);
+	});
+});
+
+test("pi and Vibe delegation configs expose identical roundtrip-reduction key names and defaults", () => {
+	const pi = DEFAULT_DELEGATION_CONFIG;
+	// Key names exist on both sides under the same names.
+	assert.ok("softFirstOffense" in VIBE_DEFAULT_CONFIG);
+	assert.ok("maxEditedFilesPerTurn" in VIBE_DEFAULT_CONFIG);
+	assert.ok("discoveryReclassifyRefill" in VIBE_DEFAULT_CONFIG);
+	assert.ok("block" in VIBE_DEFAULT_CONFIG && "waitForSubagents" in VIBE_DEFAULT_CONFIG.block);
+	// Defaults match key for key and preserve current behavior.
+	assert.equal(pi.softFirstOffense, VIBE_DEFAULT_CONFIG.softFirstOffense);
+	assert.equal(pi.maxEditedFilesPerTurn, VIBE_DEFAULT_CONFIG.maxEditedFilesPerTurn);
+	assert.equal(pi.discoveryReclassifyRefill, VIBE_DEFAULT_CONFIG.discoveryReclassifyRefill);
+	assert.equal(pi.block.waitForSubagents, VIBE_DEFAULT_CONFIG.block.waitForSubagents);
+	assert.deepEqual(
+		{
+			softFirstOffense: pi.softFirstOffense,
+			maxEditedFilesPerTurn: pi.maxEditedFilesPerTurn,
+			discoveryReclassifyRefill: pi.discoveryReclassifyRefill,
+			waitForSubagents: pi.block.waitForSubagents,
+		},
+		{ softFirstOffense: false, maxEditedFilesPerTurn: 1, discoveryReclassifyRefill: false, waitForSubagents: false },
+	);
 });
 
 // --- 2. Turn classifier ----------------------------------------------------

@@ -32,7 +32,10 @@
   },
   "delegation": {
     "mode": "enforce",
+    "maxEditedFilesPerTurn": 1,
     "maxEditLines": 20,
+    "softFirstOffense": false,
+    "discoveryReclassifyRefill": false,
     "reviewThresholdFiles": 2,
     "reviewThresholdLines": 50,
     "roles": {

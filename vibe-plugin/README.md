@@ -53,8 +53,11 @@ The schema is shared with pi's `.pi/orchestrator.json`; the `reservations` and
     "directPrefix": "!direct",
     "maxEditedFilesPerTurn": 1,
     "maxEditLines": 20,
-    "steerUnlockThreshold": 2
+    "steerUnlockThreshold": 2,
+    "softFirstOffense": false,
+    "discoveryReclassifyRefill": false
   },
+  "block": { "waitForSubagents": false },
   "verification": { "command": "npm test", "timeoutMs": 300000, "maxOutputBytes": 16000 },
   "workspace": { "lockScope": "worktree | repo", "reserveOverride": false },
   "reservations": { "src/**": "holder-id" },
@@ -69,6 +72,9 @@ The schema is shared with pi's `.pi/orchestrator.json`; the `reservations` and
 | `delegation.maxEditedFilesPerTurn` | yes | Parent `edit` cap per turn (default 1). |
 | `delegation.maxEditLines` | yes | Parent `edit` cap on changed lines per turn (default 20). |
 | `delegation.steerUnlockThreshold` | yes | `agents.*` steers in a turn that unlock parent editing (default 2). |
+| `delegation.softFirstOffense` | yes | First violation of a given parent rule in a turn warns with the role-routing message instead of denying; the second hard-denies (default `false`, hard deny on first offense). |
+| `delegation.discoveryReclassifyRefill` | yes (pi enforces it) | Refills the discovery budget once per turn on task reclassification (default `false`). Vibe has no discovery budgets, so the key is accepted for schema parity only. |
+| `block.waitForSubagents` | yes (pi enforces it) | Park a would-be settlement block while a delegated run is live (default `false`). Vibe has no subagent-run tracking, so the key is accepted for schema parity only. |
 | `verification.command` (+ `timeoutMs`, `maxOutputBytes`) | yes | Command run at each settle by `delegation-settle-verify`; its success marker gates commits. |
 | `workspace.lockScope` | yes | `"worktree"` (default) or `"repo"` namespace for reserve-lock paths. |
 | `workspace.reserveOverride` | yes (as config) | `true` lets a session write over a foreign reservation — pi's `override` action has no Vibe tool surface, so the escape hatch lives in config. |

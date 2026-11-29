@@ -13,8 +13,11 @@
 //       "directPrefix": "!direct",
 //       "maxEditedFilesPerTurn": 1,
 //       "maxEditLines": 20,
-//       "steerUnlockThreshold": 2
+//       "steerUnlockThreshold": 2,
+//       "softFirstOffense": false,          // pi parity key; behavior flips in a later change
+//       "discoveryReclassifyRefill": false  // pi-only behavior (no discovery budgets on Vibe)
 //     },
+//     "block": { "waitForSubagents": false },  // pi parity key; Vibe has no subagent-run tracking
 //     "verification": { "command": "npm test", "timeoutMs": 300000, "maxOutputBytes": 16000 },
 //     "workspace": { "lockScope": "worktree" | "repo", "reserveOverride": false },
 //     "reservations": { "src/**": "holder-id" },        // Vibe-only: glob → holder label
@@ -40,6 +43,9 @@ export const DEFAULT_CONFIG = Object.freeze({
 	maxEditedFilesPerTurn: 1,
 	maxEditLines: 20,
 	steerUnlockThreshold: 2,
+	softFirstOffense: false,
+	discoveryReclassifyRefill: false,
+	block: Object.freeze({ waitForSubagents: false }),
 	verification: null,
 	lockScope: "worktree",
 	reserveOverride: false,
@@ -69,6 +75,15 @@ function nonNegativeInt(value, fallback, name, warnings) {
 	if (value === undefined) return fallback;
 	if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
 		warnings.push(`${name} must be a non-negative integer; using ${fallback}`);
+		return fallback;
+	}
+	return value;
+}
+
+function booleanValue(value, fallback, name, warnings) {
+	if (value === undefined) return fallback;
+	if (typeof value !== "boolean") {
+		warnings.push(`${name} must be a boolean; using ${fallback}`);
 		return fallback;
 	}
 	return value;
@@ -184,6 +199,25 @@ export function loadConfig(cwd, options = {}) {
 		else warnings.push("workspace.reserveOverride must be a boolean; using false");
 	}
 
+	// Top-level `block` section, shared with pi's `.pi/orchestrator.json`; only
+	// `waitForSubagents` is part of the shared schema (Vibe has no subagent-run
+	// tracking, so the key is accepted for parity and inert here).
+	let block = { waitForSubagents: DEFAULT_CONFIG.block.waitForSubagents };
+	if (merged.block !== undefined) {
+		if (!isRecord(merged.block)) {
+			warnings.push("block must be an object; using defaults");
+		} else {
+			block = {
+				waitForSubagents: booleanValue(
+					merged.block.waitForSubagents,
+					DEFAULT_CONFIG.block.waitForSubagents,
+					"block.waitForSubagents",
+					warnings,
+				),
+			};
+		}
+	}
+
 	const reservations = {};
 	if (merged.reservations !== undefined) {
 		if (!isRecord(merged.reservations)) {
@@ -233,6 +267,19 @@ export function loadConfig(cwd, options = {}) {
 			"delegation.steerUnlockThreshold",
 			warnings,
 		),
+		softFirstOffense: booleanValue(
+			delegation.softFirstOffense,
+			DEFAULT_CONFIG.softFirstOffense,
+			"delegation.softFirstOffense",
+			warnings,
+		),
+		discoveryReclassifyRefill: booleanValue(
+			delegation.discoveryReclassifyRefill,
+			DEFAULT_CONFIG.discoveryReclassifyRefill,
+			"delegation.discoveryReclassifyRefill",
+			warnings,
+		),
+		block,
 		verification,
 		lockScope,
 		reserveOverride,
