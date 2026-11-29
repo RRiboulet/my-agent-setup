@@ -117,11 +117,13 @@ test("the file cap resets on a new turn", () => {
 	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-2" }));
 });
 
-test("two agents.* steers in a turn unlock editing (even unread, oversized, second file)", () => {
+test("two steer tools (message/interrupt/resume) unlock editing; agents_spawn does not count", () => {
 	const fx = fixture("steer-unlock", { config: ENFORCE });
 	hook(fx, GATE, { tool_name: "agents_spawn", tool_input: { config_name: "my-agent-vibe:coder" } });
+	denied(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), /unread file/, "spawning a child is not a steer: still below the threshold");
+	hook(fx, GATE, { tool_name: "agents.send_message", tool_input: { session_id: "child-1", message: "go" } });
 	denied(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), /unread file/, "one steer is below the threshold");
-	hook(fx, GATE, { tool_name: "agents.send", tool_input: { session_id: "child-1", message: "go" } });
+	hook(fx, GATE, { tool_name: "agents.interrupt", tool_input: { session_id: "child-1" } });
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), "two steers unlock editing for the turn");
 	const big = Array.from({ length: 30 }, (_, i) => `l${i}`).join("\n");
 	allowed(hook(fx, GATE, editPayload("src/unread.ts", "old", big)), "unlocked: caps lifted");

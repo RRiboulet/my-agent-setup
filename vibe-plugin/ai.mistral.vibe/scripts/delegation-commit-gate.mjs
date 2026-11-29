@@ -8,7 +8,7 @@
 // gate passes. Applies to every session. Fails open on any error.
 import { loadConfig } from "./lib/config.mjs";
 import { isCommitLikeCommand, SHELL_TOOLS } from "./lib/shell.mjs";
-import { allow, cwdOf, deny, readStdinJson, shortTool } from "./lib/hookio.mjs";
+import { allow, cwdOf, deny, readStdinJson, rootIdOf, shortTool } from "./lib/hookio.mjs";
 import { withSessionState } from "./lib/state.mjs";
 
 const payload = readStdinJson();
@@ -24,7 +24,10 @@ allow();
 function main(payload) {
 	const cwd = cwdOf(payload);
 	const { config } = loadConfig(cwd);
-	const sessionId = String(payload.session_id ?? "unknown");
+	// State is keyed by the ROOT session, so edits made by subagents (coder
+	// children) arm the gate for the main session's commits too — pi tracks
+	// parent and child edits alike.
+	const rootId = rootIdOf(payload);
 	const turnId = payload.turn_id ?? null;
 	const short = shortTool(payload.tool_name);
 
@@ -32,7 +35,7 @@ function main(payload) {
 	// write/edit happened, so the commit gate can demand a fresher verify marker.
 	if (payload.hook_event_name === "post_tool") {
 		if ((short === "write_file" || short === "edit") && payload.tool_status === "success") {
-			withSessionState(sessionId, turnId, (state) => {
+			withSessionState(rootId, turnId, (state) => {
 				state.lastEditAt = Date.now();
 			});
 		}
@@ -46,7 +49,7 @@ function main(payload) {
 	if (!isCommitLikeCommand(command)) return;
 	if (!config.verification) return; // no verification configured: nothing to demand
 
-	const { state } = withSessionState(sessionId, turnId, () => {});
+	const { state } = withSessionState(rootId, turnId, () => {});
 	const lastEditAt = state?.lastEditAt ?? 0;
 	const verifyMarkerAt = state?.verifyMarkerAt ?? 0;
 	if (lastEditAt <= 0) return; // no recorded edit: nothing to verify yet

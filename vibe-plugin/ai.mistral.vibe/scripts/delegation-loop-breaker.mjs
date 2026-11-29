@@ -7,7 +7,7 @@
 // breaker is separate from the settle budget. `loopBreaker.repeatLimit: 0`
 // disables it. Fails open on any error.
 import { loadConfig } from "./lib/config.mjs";
-import { allow, cwdOf, deny, readStdinJson } from "./lib/hookio.mjs";
+import { allow, cwdOf, deny, isSubagent, readStdinJson } from "./lib/hookio.mjs";
 import { withSessionState } from "./lib/state.mjs";
 
 /** Stable stringify (sorted keys) so equal inputs hash to equal signatures. */
@@ -31,6 +31,7 @@ allow();
 
 function main(payload) {
 	if (payload.hook_event_name !== "pre_tool") return;
+	if (isSubagent(payload)) return; // children are never loop-blocked (pi parity)
 	const cwd = cwdOf(payload);
 	const { config } = loadConfig(cwd);
 	const { repeatLimit, window, maxBlocksPerTurn } = config.loopBreaker;

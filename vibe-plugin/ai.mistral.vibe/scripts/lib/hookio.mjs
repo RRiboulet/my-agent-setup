@@ -40,6 +40,16 @@ export function isAgentsTool(tool) {
 	return /^agents[_.]/.test(String(tool ?? ""));
 }
 
+/**
+ * True for steer tools only — messaging/interrupting/resuming an existing
+ * child (`agents.send_message`, `agents_interrupt`, …). Spawning a new child
+ * (`agents_spawn`) is not a steer and never counts toward the unlock, matching
+ * pi, where only `subagent_interrupt`/`subagent_resume`/`subagent_answer` count.
+ */
+export function isSteerTool(tool) {
+	return /^agents[_.](send_message|interrupt|resume|answer)$/i.test(String(tool ?? ""));
+}
+
 /** True when the payload comes from a subagent (children are never gated). */
 export function isSubagent(payload) {
 	return Boolean(payload?.parent_session_id);

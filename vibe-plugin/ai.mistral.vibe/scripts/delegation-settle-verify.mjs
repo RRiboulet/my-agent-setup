@@ -9,7 +9,7 @@
 // verification command is not a hook error and does deny.
 import { spawnSync } from "node:child_process";
 import { loadConfig } from "./lib/config.mjs";
-import { allow, cwdOf, deny, isSubagent, readStdinJson } from "./lib/hookio.mjs";
+import { allow, cwdOf, deny, isSubagent, readStdinJson, rootIdOf } from "./lib/hookio.mjs";
 import { withSessionState } from "./lib/state.mjs";
 
 const TAIL_BYTES = 2_000;
@@ -43,7 +43,7 @@ function main(payload) {
 	const timedOut = Boolean(result.error && (result.error.code === "ETIMEDOUT" || result.signal === "SIGTERM"));
 
 	if (!result.error && result.status === 0) {
-		withSessionState(String(payload.session_id ?? "unknown"), payload.turn_id ?? null, (state) => {
+		withSessionState(rootIdOf(payload), payload.turn_id ?? null, (state) => {
 			state.verifyMarkerAt = Date.now();
 		});
 		return; // silent pass

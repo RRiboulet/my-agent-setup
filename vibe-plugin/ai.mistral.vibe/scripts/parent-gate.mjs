@@ -15,7 +15,7 @@
 import { loadConfig } from "./lib/config.mjs";
 import { extractEditInfo, normalizeFilePath } from "./lib/editinfo.mjs";
 import { PROCESS_START, SHELL_TOOLS, isAllowedShellCommand } from "./lib/shell.mjs";
-import { allow, cwdOf, deny, isAgentsTool, isSubagent, note, readStdinJson, shortTool } from "./lib/hookio.mjs";
+import { allow, cwdOf, deny, isAgentsTool, isSteerTool, isSubagent, note, readStdinJson, shortTool } from "./lib/hookio.mjs";
 import { withSessionState } from "./lib/state.mjs";
 
 const WRITE_TOOL = "write_file";
@@ -61,10 +61,11 @@ function main(payload) {
 	if (isSubagent(payload)) return;
 	if (config.mode === "off") return;
 
-	// Steers (agents.* message/interrupt tools) count toward the unlock
-	// threshold; the steer call itself is always allowed.
+	// Steers (message/interrupt/resume to an existing child) count toward the
+	// unlock threshold; spawning a child does not. The agents.* call itself is
+	// always allowed.
 	if (isAgentsTool(tool)) {
-		if (config.mode === "enforce") {
+		if (config.mode === "enforce" && isSteerTool(tool)) {
 			withSessionState(sessionId, turnId, (state, turn) => {
 				turn.steerCount += 1;
 				if (turn.steerCount >= config.steerUnlockThreshold) turn.editUnlocked = true;

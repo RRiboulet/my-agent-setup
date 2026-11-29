@@ -15,6 +15,14 @@ const call = (n, extra = {}) => ({
 	...extra,
 });
 
+test("subagents are never loop-blocked (pi parity)", () => {
+	const fx = fixture("loop-child", { config: ENFORCE });
+	const child = { session_id: "sess-child", parent_session_id: "sess-main" };
+	for (let i = 1; i <= 5; i += 1) {
+		allowed(hook(fx, BREAKER, call(i, child)), `child call ${i} is allowed even past the limit`);
+	}
+});
+
 test("three identical calls pass, the 4th is denied, the 5th is allowed (1 block/turn)", () => {
 	const fx = fixture("loop", { config: ENFORCE });
 	for (let i = 1; i <= 3; i += 1) allowed(hook(fx, BREAKER, call(i)), `call ${i}`);

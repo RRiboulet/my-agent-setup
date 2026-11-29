@@ -36,9 +36,10 @@ test("live smoke: delegation core behaves per scenario in a fixture project", ()
 	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/b.ts", old_string: "x", new_string: big }, ...T("t2") }), /21 lines/);
 	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/b.ts", old_string: "x", new_string: "y" }, ...T("t2") }), /at most 1 file/);
 
-	// 3. two agents.* steers unlock editing for the turn.
+	// 3. two steer tools unlock editing for the turn (agents_spawn does not count).
 	hook(fx, GATE, { tool_name: "agents_spawn", tool_input: { config_name: "my-agent-vibe:coder" }, ...T("t3") });
-	hook(fx, GATE, { tool_name: "agents.send", tool_input: { session_id: "child-1" }, ...T("t3") });
+	hook(fx, GATE, { tool_name: "agents.send_message", tool_input: { session_id: "child-1", message: "go" }, ...T("t3") });
+	hook(fx, GATE, { tool_name: "agents.interrupt", tool_input: { session_id: "child-1" }, ...T("t3") });
 	allowed(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/unread.ts", old_string: "x", new_string: big }, ...T("t3") }));
 
 	// 4. !direct bypasses the guardrails once (this turn only).

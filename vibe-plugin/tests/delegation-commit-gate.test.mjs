@@ -75,12 +75,17 @@ test("without verification.command, or with no recorded edits, commits pass", ()
 	allowed(hook(fxNoEdit, GATE, bash("git commit -m x")), "nothing edited yet: nothing to verify");
 });
 
-test("a failed post_tool edit does not move lastEditAt; other sessions have their own state", () => {
+test("a failed post_tool edit does not move lastEditAt; state is keyed by the ROOT session", () => {
 	const fx = fixture("failed-edit", { config: WITH_VERIFY });
 	hook(fx, GATE, { ...editPost(), tool_status: "failure", tool_error: "boom" });
 	allowed(hook(fx, GATE, bash("git commit -m x")), "a failed edit is not a recorded edit");
 
+	// A child (coder) edit arms the gate for the whole root session, like pi
+	// tracking parent + child edits: the main session's commit is denied too,
+	// until a settle-verify marker newer than the edit exists.
 	hook(fx, GATE, editPost({ session_id: "sess-child", parent_session_id: "sess-main" }));
-	allowed(hook(fx, GATE, bash("git commit -m x", { session_id: "sess-main" })), "the main session has no recorded edit of its own");
+	denied(hook(fx, GATE, bash("git commit -m x", { session_id: "sess-main" })), /Commit gate/, "child edit armed the root session's gate");
 	denied(hook(fx, GATE, bash("git commit -m x", { session_id: "sess-child", parent_session_id: "sess-main" })), /Commit gate/);
+	hook(fx, "delegation-settle-verify.mjs", { hook_event_name: "post_agent", agent_name: "default", response_text: "ok", session_id: "sess-main" });
+	allowed(hook(fx, GATE, bash("git commit -m x", { session_id: "sess-main" })), "a fresh root verify marker re-opens the commit");
 });
