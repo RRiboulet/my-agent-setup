@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["07", "08", "09", "10"]
 ---
 
 # 12: The acceptance list walks green end to end
 
 **Blocked by:** 07, 08, 09, 10
-**Status:** ready
+**Status:** done — all criteria walked with evidence; one follow-up decision recorded in the spec's Open assumptions (the coder rung's zai-glm-5-3-flash requires a subscription tier that serves it)
 
 ## What to build
 

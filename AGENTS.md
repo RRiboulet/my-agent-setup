@@ -41,7 +41,7 @@ Versions are git tags. The `pi` manifest in `package.json` makes this repo insta
 
 ## Harness layout, extensions, and settings
 
-This repository ships one shared skill stack for the **`pi`** coding agent (full matrix: `docs/harnesses.md`):
+This repository ships one shared skill stack for the **`pi`** coding agent plus a Mistral Vibe plugin (full matrix: `docs/harnesses.md`):
 
 - `skills/` — **32 canonical Agent Skills** (8 user-invoked, 24 model-invoked), listed in `package.json`'s `pi.skills` and symlinked/copied for other harnesses via `scripts/install.sh` (with `instructions/AGENTS.md` as the routing snippet).
 - `.pi/extensions/` — **11 `pi` extensions**, listed explicitly in `package.json`'s `pi.extensions` manifest (checked by `.pi/extensions/subagent/test/package-manifest.test.ts`). Cross-extension imports have one home per extension (`.pi/extensions/orchestrator/events.ts`).

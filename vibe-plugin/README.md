@@ -99,6 +99,7 @@ active_model = "reviewer-strong"
 3. Try the frontier calculator standalone, from the repo root:
    `node vibe-plugin/skills/orchestrate/scripts/frontier.mjs --dir vibe-plugin/examples/tickets`
 4. Run a real wave: `/to-tickets` (from the shared skill library) to create tickets, then `/orchestrate <ticketsDir>`.
+   Invocation note: type `/orchestrate` and select the skill completion before adding prose — text appended after the command (`/orchestrate docs/tickets run now`) is sent as plain text unless the completion is selected. The model recovers by reading the skill itself, but the completion is the clean path.
 
 Role profiles are generally available too — `agents.list_configs` shows them (e.g. `my-agent-vibe:reviewer`); spawn one for any independent review, not just waves.
 
