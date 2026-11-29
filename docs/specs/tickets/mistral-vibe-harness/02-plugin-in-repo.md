@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: []
 ---
 
 # 02: Plugin lives in the repo with green test suites
 
 **Blocked by:** None (can start immediately)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
