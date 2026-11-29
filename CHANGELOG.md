@@ -71,6 +71,22 @@ Fixed:
   stale-plugin fixture, which hangs on a real dangling symlink, is skipped
   on Windows/Git Bash like the other symlink-dependent cases.
 
+- **The self-test's stale-root provisioning no longer has a
+  check-then-create race (`scripts/test.sh`).** `provision_stale_root`
+  tested `[ -e ]` and then ran `mkdir -p`, so a competitor — a concurrent
+  run, a leftover — that created the root inside that window made
+  `mkdir -p` succeed on the competitor's directory, the run marked it
+  owned, and cleanup destroyed a foreign path and everything in it. The
+  shared parent is provisioned first (created with `mkdir -p` if absent,
+  made writable with a sudo `chown` where needed and restored to its
+  original owner on release, so the rest of the run stays untouched), and
+  the unique leaf is then created with plain `mkdir`, whose success is the
+  same atomic act as marking ownership: a lost race is an `EEXIST`
+  decline, and a path this run did not create is never claimed, written
+  to, or removed. A deterministic regression guard races a stub `mkdir`
+  that always lets the competitor win the window before the real `mkdir`
+  and proves the competitor's canary survives provisioning and cleanup.
+
 ## v2.2.0 — 2026-11-29
 
 Added:

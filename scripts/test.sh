@@ -15,35 +15,48 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/agent-skills-test.XXXXXX")"
 STALE_PACKAGES="/opt/pi-packages"
 stale_root=""
 stale_root_owned=""
+stale_parent_orig=""
 
 # provision_stale_root <root> - create <root> for the live stale-link case and
-# mark it owned only when this invocation created it. A root that already
-# exists belongs to someone else (a real package, a leftover, a concurrent
-# run): provisioning declines it, so nothing is written to or removed from it.
+# mark it owned only when this invocation created it. Only the shared parent
+# is provisioned (created with mkdir -p if absent, made writable with a sudo
+# chown if needed, so the plain leaf mkdir below can run); the parent itself
+# is never claimed or removed. The unique leaf is then created with plain
+# mkdir, which fails when a competitor - a real package, a leftover, a
+# concurrent run - created it first. Ownership is marked only when that exact
+# mkdir succeeds, so claiming the leaf is the same atomic act as creating it:
+# there is no check-then-create window in which this run could end up owning
+# (and later removing) another process's directory, and nothing is ever
+# written to or removed from one.
 provision_stale_root() {
+	local stale_parent
 	stale_root_owned=""
+	stale_parent_orig=""
 	stale_root="$1"
-	if [ -e "$stale_root" ]; then
-		return 1
+	stale_parent="$(dirname "$stale_root")"
+	if [ ! -e "$stale_parent" ] && ! mkdir -p "$stale_parent" 2>/dev/null; then
+		sudo -n mkdir -p "$stale_parent" 2>/dev/null || return 1
 	fi
-	if mkdir -p "$stale_root" 2>/dev/null; then
-		:
-	elif sudo -n mkdir -p "$stale_root" 2>/dev/null &&
-		sudo -n chown "$(id -u):$(id -g)" "$stale_root" 2>/dev/null; then
-		:
-	else
-		return 1
+	if [ ! -w "$stale_parent" ]; then
+		stale_parent_orig="$(stat -c '%U:%G' "$stale_parent" 2>/dev/null || true)"
+		sudo -n chown "$(id -u):$(id -g)" "$stale_parent" 2>/dev/null || return 1
 	fi
+	mkdir "$stale_root" 2>/dev/null || return 1
 	stale_root_owned=1
 }
 
-# release_stale_root - remove the stale root, but only what this run created.
+# release_stale_root - remove the stale root, but only what this run created,
+# and restore the parent's ownership if provisioning had to change it.
 release_stale_root() {
 	if [ -n "$stale_root_owned" ] && [ -d "$stale_root" ]; then
 		rm -rf "$stale_root" 2>/dev/null ||
 			sudo -n rm -rf "$stale_root" 2>/dev/null || true
 	fi
+	if [ -n "$stale_parent_orig" ] && [ -d "$(dirname "$stale_root")" ]; then
+		sudo -n chown "$stale_parent_orig" "$(dirname "$stale_root")" 2>/dev/null || true
+	fi
 	stale_root_owned=""
+	stale_parent_orig=""
 }
 
 trap 'rm -rf "$WORK"; release_stale_root' EXIT
@@ -416,8 +429,48 @@ MINGW* | MSYS* | CYGWIN*) ;;
 			fail "provisioning claimed a pre-existing stale root"
 		fi
 		[ -f "$guard_root/canary" ] || fail "cleanup removed a pre-existing canary"
+		release_stale_root
 		rm -rf "$guard_root" 2>/dev/null || sudo -n rm -rf "$guard_root" 2>/dev/null || true
 		ok "a pre-existing stale root is never claimed or removed"
+
+	# Regression guard for the TOCTOU ownership race: a competitor that creates
+	# the leaf in the window before the real mkdir must not let this run claim
+	# (and later remove) it. The stub mkdir below deterministically plays the
+	# competitor: for the race leaf and only for it, it creates the leaf and
+	# its canary first and only then runs the real mkdir, which fails with
+	# EEXIST - exactly what the real mkdir sees when it loses that race. With
+	# the old check-then-mkdir -p code, mkdir -p succeeded on the competitor's
+	# directory and the run claimed it; cleanup then deleted a foreign canary.
+	race_root="$STALE_PACKAGES/my-agent-setup-race-$$-$RANDOM"
+	race_bin="$WORK/race-bin"
+	mkdir -p "$race_bin"
+	race_mkdir="$(command -v mkdir)"
+	cat >"$race_bin/mkdir" <<EOF
+#!/bin/sh
+if [ "\$1" = "$race_root" ]; then
+	"$race_mkdir" "\$1"
+	printf 'competitor\n' >"\$1/canary"
+fi
+exec "$race_mkdir" "\$@"
+EOF
+	chmod +x "$race_bin/mkdir"
+	# Provisioning with the competitor on PATH interleaves the competitor's
+	# win with every mkdir of the race leaf, whatever the host's privileges.
+	# No canary afterwards means the parent itself could not be provisioned
+	# and the case is skipped, like the live one below.
+	if PATH="$race_bin:$PATH" provision_stale_root "$race_root"; then
+		release_stale_root
+		fail "provisioning claimed a leaf it lost the creation race for"
+	fi
+	if [ -f "$race_root/canary" ]; then
+		release_stale_root
+		[ "$(cat "$race_root/canary")" = "competitor" ] ||
+			fail "cleanup removed a competitor's leaf or canary"
+		rm -rf "$race_root" 2>/dev/null || sudo -n rm -rf "$race_root" 2>/dev/null || true
+		ok "a leaf lost to a competitor is never claimed or removed"
+	else
+		printf 'note: could not provision %s (no write access and no passwordless sudo); race guard skipped\n' "$race_root" >&2
+	fi
 	else
 		printf 'note: could not create %s (no write access and no passwordless sudo); pre-existing-root guard skipped\n' "$guard_root" >&2
 	fi
