@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: []
 ---
 
 # 01: Config knobs for the rework, added to both delegation loaders with behavior-preserving defaults
 
 **Blocked by:** None (can start immediately)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
