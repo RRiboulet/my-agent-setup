@@ -109,6 +109,71 @@ Fixed:
   to, or removed. A deterministic regression guard races a stub `mkdir`
   that always lets the competitor win the window before the real `mkdir`
   and proves the competitor's canary survives provisioning and cleanup.
+Changed:
+
+- **R1 — soft first offense per rule per turn, on both harnesses.** Spec:
+  `docs/specs/2026-11-29-delegation-roundtrip-reduction.md` (ticket 02); pi:
+  `.pi/extensions/orchestrator/delegation.ts` / `delegation-runtime.ts`, Vibe:
+  `vibe-plugin/ai.mistral.vibe/scripts/parent-gate.mjs`. In `enforce` mode the
+  first violation of a given parent rule in a turn — direct `write`, edit of an
+  unread file, the edit-line cap, the edit-file cap, or (pi) the discovery
+  budget — is now allowed once with a steering warning naming the role to
+  delegate to, instead of costing a denied roundtrip whose only lesson is
+  "delegate"; the second same-rule violation in the same turn hard-denies with
+  the same role-routing reason as before. The new `softFirstOffense: true`
+  default ships in both config loaders (`false` restores the hard deny on the
+  first offense); `warn`, `off`, and `!direct` turns are unchanged.
+
+- **R2 — the parent edit cap is now 2 files within the 20-line budget, on both
+  harnesses.** Spec as above (ticket 03); same files as R1.
+  `maxEditedFilesPerTurn` defaults 1 → 2 and the cap is a combined budget: up
+  to 2 files per turn *and* up to `maxEditLines: 20` total changed lines across
+  them, so a two-file 10-line fix stays in the parent while a third file or the
+  line-budget overflow still delegates to `coder`. The line budget itself was
+  not the blunt part, so it is unchanged.
+
+- **R3 — the pi discovery budget refills once per turn on reclassification
+  (pi-only).** Spec as above (ticket 04);
+  `.pi/extensions/orchestrator/delegation-runtime.ts`. When the turn is
+  reclassified mid-turn (e.g. `implement` → `debug`), the discovery count now
+  resets once per turn to the new mode's budget (`discoveryReclassifyRefill:
+  true`, the new pi default) instead of burning out mid-task; after the refill
+  is spent, exceeding the budget still blocks and routes discovery to
+  `explore`. Vibe has no discovery budgets, so its loader accepts the key for
+  schema parity and leaves it inert at `false`.
+
+- **R4 — pi settlement parks on live subagent runs by default (pi-only).**
+  Spec as above (ticket 05); `.pi/extensions/orchestrator/gate.ts` +
+  `delegation-runtime.ts`. With live delegated runs at `agent_before_settle`,
+  `block.waitForSubagents` now defaults to `true`: the gate parks cleanly
+  without spending a `settleAttemptCap` attempt and wakes the parent
+  (`orchestrator-resume`) when the last live run settles, instead of burning up
+  to 2 attempts while the child is still running. An explicit
+  `waitForSubagents: false` preserves the old blocking behavior. Vibe has no
+  subagent-run tracking, so the shared-schema key is accepted there for parity
+  and inert at `false`.
+
+- **R5 — a failing Vibe guardrail hook now says so, once per session
+  (Vibe-only).** Spec as above (ticket 06);
+  `vibe-plugin/ai.mistral.vibe/scripts/lib/state.mjs`. All nine hooks were
+  already fail-open — a broken hook must never trap the session — but the
+  failure was silent, so enforcement could degrade without anyone noticing. A
+  guardrail hook error (parent gate, loop breaker, reserve lock, commit gate,
+  settle verify) now records one session-level degradation notice in
+  `PLUGIN_DATA` and surfaces it as a `system_message` naming the degraded
+  guardrail; the gated action still proceeds, so fail-open safety is unchanged.
+  pi's settlement gate keeps failing open silently — the notice is Vibe-only.
+
+- **Docs and examples track the shipped defaults** (ticket 07):
+  `docs/harness/extensions.md`, `docs/harness/vibe.md`,
+  `docs/harness/subagents.md`, `vibe-plugin/README.md`, and
+  `.pi/extensions/orchestrator/orchestrator.example.json` now state the new
+  defaults (`softFirstOffense: true`, `maxEditedFilesPerTurn: 2`,
+  `discoveryReclassifyRefill: true`, `block.waitForSubagents: true`) and the
+  parity notes: discovery budgets and settle-parking are pi-only
+  (`discoveryReclassifyRefill` / `block.waitForSubagents` accepted-but-inert on
+  Vibe at `false`), the fail-open degradation notice is Vibe-only, and the
+  pi/Vibe defaults diff over every behavior-shared key is empty.
 
 ## v2.2.0 — 2026-11-29
 

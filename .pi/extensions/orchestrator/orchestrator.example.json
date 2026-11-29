@@ -6,7 +6,7 @@
     "openTodos": false,
     "repeatedFailure": false,
     "loops": false,
-    "waitForSubagents": false
+    "waitForSubagents": true
   },
   "verification": {
     "command": "node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts",
@@ -35,7 +35,7 @@
     "maxEditedFilesPerTurn": 2,
     "maxEditLines": 20,
     "softFirstOffense": true,
-    "discoveryReclassifyRefill": false,
+    "discoveryReclassifyRefill": true,
     "reviewThresholdFiles": 2,
     "reviewThresholdLines": 50,
     "roles": {

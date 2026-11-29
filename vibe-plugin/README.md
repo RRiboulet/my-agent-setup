@@ -51,10 +51,10 @@ The schema is shared with pi's `.pi/orchestrator.json`; the `reservations` and
   "delegation": {
     "mode": "enforce | warn | off",
     "directPrefix": "!direct",
-    "maxEditedFilesPerTurn": 1,
+    "maxEditedFilesPerTurn": 2,
     "maxEditLines": 20,
     "steerUnlockThreshold": 2,
-    "softFirstOffense": false,
+    "softFirstOffense": true,
     "discoveryReclassifyRefill": false
   },
   "block": { "waitForSubagents": false },
@@ -69,12 +69,12 @@ The schema is shared with pi's `.pi/orchestrator.json`; the `reservations` and
 |---|---|---|
 | `delegation.mode` | yes | `"enforce"` (default when unconfigured), `"warn"`, or `"off"`. Enforced by the hooks. |
 | `delegation.directPrefix` | yes | Case-insensitive prompt prefix (`"!direct"`) that bypasses the parent guardrails for one turn. |
-| `delegation.maxEditedFilesPerTurn` | yes | Parent `edit` cap per turn (default 1). |
-| `delegation.maxEditLines` | yes | Parent `edit` cap on changed lines per turn (default 20). |
+| `delegation.maxEditedFilesPerTurn` | yes | Parent `edit` cap per turn (default 2). |
+| `delegation.maxEditLines` | yes | Parent `edit` cap on total changed lines across those files per turn (default 20). |
 | `delegation.steerUnlockThreshold` | yes | `agents.*` steers in a turn that unlock parent editing (default 2). |
-| `delegation.softFirstOffense` | yes | First violation of a given parent rule in a turn warns with the role-routing message instead of denying; the second hard-denies (default `false`, hard deny on first offense). |
-| `delegation.discoveryReclassifyRefill` | yes (pi enforces it) | Refills the discovery budget once per turn on task reclassification (default `false`). Vibe has no discovery budgets, so the key is accepted for schema parity only. |
-| `block.waitForSubagents` | yes (pi enforces it) | Park a would-be settlement block while a delegated run is live (default `false`). Vibe has no subagent-run tracking, so the key is accepted for schema parity only. |
+| `delegation.softFirstOffense` | yes | First violation of a given parent rule in a turn warns with the role-routing `system_message` instead of denying; the second same-rule violation in the turn hard-denies (default `true`; `false` restores the hard deny on the first offense). |
+| `delegation.discoveryReclassifyRefill` | yes (pi-only behavior) | Refills the discovery budget once per turn on task reclassification. pi's default is `true` and pi enforces it; Vibe has no discovery budgets, so the key is accepted for schema parity and inert here at `false`. |
+| `block.waitForSubagents` | yes (pi-only behavior) | Park a would-be settlement block while a delegated run is live. pi's default is `true` and pi enforces it; Vibe has no subagent-run tracking, so the key is accepted for schema parity and inert here at `false`. |
 | `verification.command` (+ `timeoutMs`, `maxOutputBytes`) | yes | Command run at each settle by `delegation-settle-verify`; its success marker gates commits. |
 | `workspace.lockScope` | yes | `"worktree"` (default) or `"repo"` namespace for reserve-lock paths. |
 | `workspace.reserveOverride` | yes (as config) | `true` lets a session write over a foreign reservation — pi's `override` action has no Vibe tool surface, so the escape hatch lives in config. |
@@ -84,6 +84,15 @@ The schema is shared with pi's `.pi/orchestrator.json`; the `reservations` and
 All keys are optional; a malformed file or value never throws — the default is
 used and a warning is recorded (same policy as pi's config reader). Object blocks
 merge key by key across the two layers; the project layer wins.
+
+**Parity with pi:** every behavior-shared key has an identical name and default
+in both loaders — `mode: "enforce"`, `directPrefix: "!direct"`,
+`maxEditedFilesPerTurn: 2`, `maxEditLines: 20`, `steerUnlockThreshold: 2`,
+`softFirstOffense: true`. The two keys above marked pi-only behavior
+(`discoveryReclassifyRefill`, `block.waitForSubagents`) are the one intentional
+asymmetry: pi defaults them to `true` and enforces them, Vibe accepts them for
+schema parity and leaves them inert at `false`. The reverse asymmetry is the
+fail-open degradation notice below, which is Vibe-only.
 
 ## Hooks
 
@@ -99,7 +108,7 @@ stdout. Wire protocol and registration:
 
 | # | Hook | Type / match | Semantics |
 |---|---|---|---|
-| 1 | `delegation-parent-gate` | `pre_tool` on `write_file`/`edit`/shell/`process_start`/`agents.*` | The parent guardrails. In `enforce` (default): `write_file` denied; `edit` only on files read this session (tracked by hook 2), at most `maxEditedFilesPerTurn` files per turn and `maxEditLines` changed lines; shell tools limited to the read-only allowlist (`lib/shell.mjs`) plus `git add … && git commit …` bookkeeping; `process_start` denied. `steerUnlockThreshold` `agents.*` steers in a turn unlock editing for that turn; a `!direct` marker (hook 3) bypasses for that turn only. `warn` emits a `system_message` only; `off` passes. Subagents (`parent_session_id` set) are never gated. |
+| 1 | `delegation-parent-gate` | `pre_tool` on `write_file`/`edit`/shell/`process_start`/`agents.*` | The parent guardrails. In `enforce` (default): `write_file` denied; `edit` only on files read this session (tracked by hook 2), at most `maxEditedFilesPerTurn` files per turn and `maxEditLines` changed lines in total across them; shell tools limited to the read-only allowlist (`lib/shell.mjs`) plus `git add … && git commit …` bookkeeping; `process_start` denied. With `softFirstOffense` (default `true`), the first violation of a given parent rule in a turn warns via `system_message` with the role-routing message instead of denying; the second same-rule violation in the turn hard-denies. `steerUnlockThreshold` `agents.*` steers in a turn unlock editing for that turn; a `!direct` marker (hook 3) bypasses for that turn only. `warn` emits a `system_message` only; `off` passes. Subagents (`parent_session_id` set) are never gated. |
 | 2 | `delegation-read-tracker` | `post_tool` on `read_file` | Records files read this session in `PLUGIN_DATA`, feeding hook 1's edit rule. |
 | 3 | `delegation-direct` | `pre_agent` on main | Case-insensitive `!direct` (`delegation.directPrefix`) prefix on the prompt is stripped via a `prompt` rewrite and recorded as a one-shot marker (session+turn in `PLUGIN_DATA`) that hook 1 consumes once. Bypasses the parent guardrails only — never the reserve locks (6) or the commit gate (7). |
 | 4 | `delegation-context` | `pre_agent` on main | In `enforce`, appends standing orchestrator instructions (`additional_context`) to each prompt so the model dispatches subagents instead of burning turns on tools hook 1 denies. Silent in `warn`/`off`, for subagents, and on a `!direct` turn. |
