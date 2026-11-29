@@ -14,7 +14,6 @@ import { DELEGATION_WRITE_ENTRY } from "../../orchestrator/delegation-runtime.ts
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import { GATE_ENTRY_TYPE, GATE_OVERRIDE_TOOL, type GateVerdict } from "../../orchestrator/gate.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
-import { WAVE_COMMAND } from "../../orchestrator/wave-runtime.ts";
 import { createFakeHost, type FakeHost } from "./fake-pi.ts";
 import { withEnv } from "./helpers.ts";
 
@@ -851,59 +850,6 @@ test("Ticket #05: !direct and orchestrator_override suppress parking/wake when w
 			host.messages.some((m) => m.message.customType === "orchestrator-resume"),
 			false,
 			"orchestrator_override must suppress parking and wake",
-		);
-	});
-});
-
-test("Ticket #05: block { waitForSubagents: false, wave: false } with active wave does NOT park silently", async () => {
-	await withIsolatedRuntimeEnv(async (cwd) => {
-		await mkdir(path.join(cwd, ".pi"), { recursive: true });
-		await writeFile(
-			path.join(cwd, ".pi", "orchestrator.json"),
-			JSON.stringify({
-				version: 1,
-				block: { waitForSubagents: false, wave: false, openTodos: false, repeatedFailure: false, loops: false },
-			}),
-		);
-		const ticketsDir = path.join(cwd, "docs", "tickets", "wave-opt-out");
-		await mkdir(ticketsDir, { recursive: true });
-		await writeFile(
-			path.join(ticketsDir, "01-task.md"),
-			"---\nstatus: ready\nblocked-by: []\n---\n\n# 01: Task\n\n**Status:** ready\n",
-		);
-
-		const branch: Record<string, unknown>[] = [];
-		const host = await startRuntimeHost(cwd, { branch });
-		await host.runCommand(WAVE_COMMAND, "docs/tickets/wave-opt-out");
-		await startPrompt(host, "Work on wave");
-
-		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
-			runId: "wave-live-1",
-			status: "running",
-			at: Date.now(),
-		});
-
-		// With waitForSubagents: false and wave: false, settlement must NOT park silently:
-		// delegation blocks with subagent_wait/subagent_status guidance and does NOT wake later.
-		const boundary = await fireBoundary(host);
-		assert.equal(boundary.continue, true);
-		const gateMsg = boundary.entries.find(
-			(e) => (e as { customType?: string }).customType === "orchestrator-delegation-gate",
-		) as { content?: string } | undefined;
-		assert.ok(gateMsg, "expected delegation block message instead of silent park");
-		assert.match(gateMsg.content ?? "", /wave-live-1/);
-		assert.match(gateMsg.content ?? "", /subagent_wait|subagent_status/);
-
-		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
-			runId: "wave-live-1",
-			status: "completed",
-			role: "explore",
-			finishedAt: Date.now(),
-		});
-		assert.equal(
-			host.messages.some((m) => m.message.customType === "orchestrator-resume"),
-			false,
-			"must not park/wake when waitForSubagents and wave blocking are both disabled",
 		);
 	});
 });

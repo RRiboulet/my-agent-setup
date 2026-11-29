@@ -20,7 +20,7 @@ Use three layers:
 | Layer | Question it answers | Examples |
 |---|---|---|
 | **Skills** | How should the agent reason about this step? | `in-your-own-words`, `architect`, `tdd`, `prove-it-works` |
-| **Extensions** | What state, capability, coordination, or gate is available? | `todo`, `subagent`, `/orchestrate`, `/review` |
+| **Extensions** | What state, capability, coordination, or gate is available? | `todo`, `subagent`, `/delegation`, `/review` |
 | **Delivery** | Where does verified work land? | feature branch, PR into `dev`, release PR into `main`, tag |
 
 A skill is a reusable procedure. An extension is a runtime capability. A Git
@@ -99,8 +99,8 @@ stop_conditions:
 ```
 
 The repository's machine-readable task contracts are the existing ones: todo
-files, ticket frontmatter, subagent run records, and wave
-journal entries. Do not invent a parallel task database.
+files, ticket frontmatter, and subagent run records. Do not invent a parallel
+task database.
 
 ## 3. Choose the smallest sufficient route
 
@@ -118,7 +118,7 @@ can be low risk. Route by both, not by line count alone.
 | **Trivial** | Typo, comment, private rename, dependency bump, or other unambiguous edit with no behavior seam | Edit directly; inspect the diff; run relevant checks | Skip playback, specs, tickets, and ceremony |
 | **Bounded** | One clear behavior or fix in one context | `in-your-own-words` when needed → `tdd` or `diagnosing-bugs` → `prove-it-works` | Add `architect`/`blast-radius` if a boundary is involved |
 | **Design** | Ambiguous requirements, competing abstractions, public contract, schema, concurrency, or cross-module change | Playback → `architect` → `blast-radius` → `/skill:to-spec` if the contract is large → `/skill:implement` | Resolve risky decisions before code |
-| **Project** | Three or more units, real dependency edges, parallel work, or more than one context window | `/skill:to-spec` → `/skill:to-tickets` → `/skill:implement` **or** `/orchestrate <folder>` | Ticket graph, frontier execution, isolated writes, per-ticket proof |
+| **Project** | Three or more units, real dependency edges, parallel work, or more than one context window | `/skill:to-spec` → `/skill:to-tickets` → `/skill:implement` or `/skill:implement-spec` | Ticket graph, frontier execution, isolated writes, per-ticket proof |
 | **Unattended** | The user explicitly wants one objective pursued across turns, possibly for hours | `todo` → `show-me-your-work` when a decision trail is warranted | Explicit stop conditions, usage budget if requested, periodic proof |
 
 ### Specialist overlays
@@ -151,7 +151,7 @@ artifact exists and is checkable, not because work "feels done."
 | **Frame** | `in-your-own-words`; `grilling` only when the decision tree exceeds a short playback | Goal, done-when, scope, assumptions | Risky decisions are answered or explicitly blocked |
 | **Shape** | `architect`; `blast-radius`; `idempotent-operations` when applicable | Design sketch and rejected alternative | One owner per state/behavior; compatibility is understood |
 | **Contract** | `/skill:to-spec`; `/skill:to-tickets` for several units | Spec or ticket graph | Acceptance criteria and validation are observable |
-| **Execute** | `/skill:implement`, or `/orchestrate` for a wave; `tdd`; focused checks | Verified diff and test evidence | Current unit is green; no unit starts on red |
+| **Execute** | `/skill:implement` or `/skill:implement-spec`; `tdd`; focused checks | Verified diff and test evidence | Current unit is green; no unit starts on red |
 | **Prove** | `prove-it-works`; real-artifact exercise; repository quality gate; revert check | Verification report | Every acceptance criterion has evidence or an honest `not_run` |
 | **Review** | Only on request (or auto-gated at `>= 2` files / `>= 50` lines): `/review` or `subagent({ role: "reviewer" })` | One review result | Requested findings are addressed and re-proven |
 | **Land** | `commit`; `github`; branch-base check; CI | Commit and/or PR | Requested delivery action is complete and checks are known |
@@ -224,30 +224,17 @@ The implementer reads the graph, works the frontier one ticket at a time, and
 proves each unit. This is the default when parallel execution adds more
 coordination than it saves.
 
-**Tiered wave**
+**Parallel implementation**
 
 ```text
+/skill:to-spec
 /skill:to-tickets
-/orchestrate <ticket-folder>
-/orchestrate status
-/orchestrate abort       # only when stopping the wave
+/skill:implement-spec <ticket-folder>
 ```
 
-The wave state machine is:
-
-```text
-pending -> triaged -> implementing -> reviewing (through configured tier)
-        -> verifying -> ready_to_commit -> done
-                                      \-> blocked
-```
-
-The parent owns triage, dispatch, gates, and serial commits. Implementers do not
-commit. Ticket frontmatter is the graph contract; prose is for humans. The
-bundled dispatch ladder is the model/tier policy, not a measure of workflow size.
-
-A wave's reviewer/verifier gates are part of the wave the user explicitly
-started. Do not add `/review` for the same change on top of
-that pipeline.
+`/skill:implement-spec` runs the ready frontier in parallel worktrees, one
+isolated child per ticket, and merges per-ticket proof. Ticket frontmatter is
+the graph contract; prose is for humans.
 
 ### F. Long-running unattended objective
 
@@ -259,8 +246,9 @@ that pipeline.
    from memory alone.
 4. Close remaining todos only when the objective is actually achieved, or record
    explicit blockers.
-5. If the work becomes a ticket graph, use `/orchestrate`; if it becomes a
-   cross-session teaching project, use `/skill:teach` in its separate workspace.
+5. If the work becomes a ticket graph, use `/skill:to-tickets` and
+   `/skill:implement`; if it becomes a cross-session teaching project, use
+   `/skill:teach` in its separate workspace.
 
 ### G. Research, explanation, and environment work
 
@@ -284,7 +272,7 @@ Extensions supply capabilities; they do not decide that a capability is needed.
 |---|---|---|---|
 | **Todos** | `todo`, `/todos` | Track remaining work, ownership, and closure | Not a spec or decision history |
 | **Subagent** | `subagent`, management tools, `--attach-subagent` | Isolated research, implementation, fan-out, dependency plans | Pass canonical `role`; parent verifies results |
-| **Orchestrator** | `/gate`, `/delegation`, `/orchestrate`, `orchestrator_wave`, workspace tools, override | Settlement evidence, delegation guardrails, loop control, wave state, write coordination | This repo's ordinary gate is report-only; delegation defaults to `enforce`, and active waves gate settlement |
+| **Orchestrator** | `/gate`, `/delegation`, workspace tools, override | Settlement evidence, delegation guardrails, loop control, write coordination | This repo's ordinary gate is report-only; delegation defaults to `enforce` |
 | **Review** | `/review` | Isolated `reviewer` subagent dispatch (`REVIEW_GUIDELINES.md`) | Only when requested; never run multiple reviews for the same change |
 | **Repo explorer** | `/explore` | Read-only branch/file exploration | Not a checkout or edit mechanism |
 | **Answer** | `/answer`, `ctrl+.` | Focused answers to extracted questions | Interaction aid, not task state |
@@ -304,9 +292,8 @@ output; use direct tools for one-step work.
 |---|---|
 | Remaining actionable work | `todo` files |
 | Requirements and acceptance criteria | Spec |
-| Dependency graph and per-ticket status | Ticket frontmatter plus wave state when orchestrated |
+| Dependency graph and per-ticket status | Ticket frontmatter |
 | Child execution and results | Subagent run/plan records |
-| Active wave transitions | Orchestrator wave journal |
 | Why an unattended decision was made | `show-me-your-work` trail |
 | Fresh-session continuation | `/skill:handoff` document |
 | Verification evidence | Test/command output and `prove-it-works` report |
@@ -382,17 +369,14 @@ completion polling. A child's blocking decision question goes through
 | Coverage proof | Behavior change complete | Revert makes the covering test fail; restore passes | `prove-it-works` |
 | Repository quality gate | After last relevant edit | Configured commands succeed | `AGENTS.md` and project config |
 | Branch base | Before commit in this repo | `node tools/branch-base.mjs` exits 0 | `commit` skill |
-| Wave review | Wave ticket at configured tier | Recorded pass, or escalation | `/orchestrate` policy |
-| Wave verification | Wave implementation complete | Ticket validation passes with evidence | `/orchestrate` policy |
-| Settlement | Session attempts to finish | Gate verdict allows settlement | `.pi/orchestrator.json` when trusted; active-wave gate otherwise |
+| Settlement | Session attempts to finish | Gate verdict allows settlement | `.pi/orchestrator.json` when trusted |
 | Independent review | User requests one (or auto-gated) | One `reviewer` result | `/review` or `subagent({ role: "reviewer" })` |
 | CI | PR pushed | Required checks pass | GitHub |
 | Release | `dev` to `main` | Release PR merged, tag pushed, `dev` fast-forwarded | `AGENTS.md` release workflow |
 
 A configured settlement gate can block on open todos, repeated failures, loop
 evidence, or its verification command. This repository commits no
-`.pi/orchestrator.json`, so those checks are report-only here. Active wave
-settlement and commit-order enforcement still apply during a wave.
+`.pi/orchestrator.json`, so those checks are report-only here.
 
 An override is a recorded one-shot escape hatch, not proof. A cap or timeout that
 fails open is not a pass. A missing credential or unavailable check is a reported
@@ -455,9 +439,9 @@ merge commit, then fast-forward `dev` to `main`.
 - Route: **project**.
 - Skills: `/skill:to-spec` → `/skill:to-tickets`; each ticket references `tdd`
   and `prove-it-works`.
-- Extensions: `/orchestrate <folder>` for tiered dispatch, workspace reservations,
-  review/verify gates, and serial commits.
-- Artifacts: one spec, eight ticket files, wave journal, child reports, per-ticket
+- Extensions: `/skill:implement-spec` for parallel frontier dispatch in
+  worktrees, workspace reservations, review/verify gates.
+- Artifacts: one spec, eight ticket files, child reports, per-ticket
   validation, closing report.
 - Human decisions: approve graph and scope; approve any separate final review;
   authorize PR/release actions.
@@ -478,8 +462,6 @@ merge commit, then fast-forward `dev` to `main`.
 - **Review by habit:** treating non-triviality as permission to start an ad-hoc reviewer.
 - **Green-by-proxy:** reporting success from timestamps, summaries, or exit code
   zero without checking the real artifact and meaningful test output.
-- **Tier confusion:** treating wave Tier 1/2/3 as the workflow route or as a
-  universal risk score.
 - **Delivery drift:** committing on `dev`, targeting `main` for a feature PR, or
   deleting `dev` during a release merge.
 

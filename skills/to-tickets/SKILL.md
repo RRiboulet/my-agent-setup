@@ -42,7 +42,7 @@ Present the breakdown as a numbered list: title, blocked by, and the end-to-end 
 ### 4. Publish
 
 - **Default:** one file per ticket, numbered from `01` in dependency order (blockers first). Put them next to the spec in a `tickets/` folder if a spec file exists, else in `docs/tickets/<feature-slug>/`, or wherever the user or repository convention says. Never combine tickets into one file. Do not commit unless asked.
-- **Frontmatter is the machine contract.** Open every ticket file with the template's YAML frontmatter — `status: ready`, `blocked-by: []`, and optional `tier-override` only where a ticket should be pinned to a fixed complexity tier instead of classified. pi's `/orchestrate` wave engine (Vibe: the plugin's `/orchestrate` wave skill) reads these fields rather than prose. Keep the `**Blocked by:**` and `**Status:**` lines beside them for human readers, and update both when status changes.
+- **Frontmatter is the machine contract.** Open every ticket file with the template's YAML frontmatter — `status: ready` and `blocked-by: []`. `/implement` and `/implement-spec` (with `/delegation`-enforced `coder` subagents on pi) read these fields rather than prose. Keep the `**Blocked by:**` and `**Status:**` lines beside them for human readers, and update both when status changes.
 - **Issue tracker:** only if the user names one. Create issues in dependency order so edges can cite real identifiers, use the tracker's native blocking links where they exist, and link each to the parent issue if there is one. Never close or edit the parent.
 
 ## Ticket template
@@ -51,7 +51,6 @@ Present the breakdown as a numbered list: title, blocked by, and the end-to-end 
 ---
 status: ready
 blocked-by: []
-# tier-override: 2
 ---
 
 # <NN>: <Title: the outcome, not the activity>
@@ -73,8 +72,8 @@ The components or behaviors it touches, and what it leaves for later tickets.
 The test or check that proves it, and which spec behaviors it covers.
 ```
 
-The frontmatter between the `---` lines is what a parser reads: `status`, `blocked-by` (the blocker tickets' ids), and optional `tier-override` (the complexity tier an orchestrator should dispatch the ticket at). Quote the ids — `blocked-by: ["01"]`, not `[01]` — so a zero-padded id stays a string matching the ticket's filename. Write `blocked-by: []` when nothing gates the ticket, leave `tier-override` out unless the ticket is pinned, and treat a missing `status` as `ready`; the defaults are the machine reading of "None (can start immediately)".
+The frontmatter between the `---` lines is what a parser reads: `status` and `blocked-by` (the blocker tickets' ids). Quote the ids — `blocked-by: ["01"]`, not `[01]` — so a zero-padded id stays a string matching the ticket's filename. Write `blocked-by: []` when nothing gates the ticket, and treat a missing `status` as `ready`; the defaults are the machine reading of "None (can start immediately)".
 
 Keep file paths and code snippets out; they go stale. The exception is a snippet from a prototype that pins a decision more precisely than prose: include only the decision-rich part and say where it came from.
 
-Work proceeds along the **frontier**: any ticket whose blockers are all done. Tell the user to run `/implement` (or `/implement-spec` / pi's `/orchestrate`; on Vibe, the plugin's `/orchestrate`) with a ticket or the ticket folder.
+Work proceeds along the **frontier**: any ticket whose blockers are all done. Tell the user to run `/implement` (or `/implement-spec`) with a ticket or the ticket folder; on pi, `/delegation` routes the heavy edits and tests to `coder` subagents.

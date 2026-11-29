@@ -1,19 +1,74 @@
-# Gates for /orchestrate waves. Both read .vibe/wave.json in the project root
-# and fail open when no wave is active or when anything cannot be evaluated
-# (same policy as the pi orchestrator gate they port).
+# Delegation guardrail hooks (Pragmatic Orchestrator core, spec R4-R10).
+# Every hook is a non-strict script: a hook error fails open (the gated action
+# proceeds) instead of trapping the session. Scripts read the event payload as
+# JSON on stdin and answer with a structured-response JSON on stdout. State
+# lives in $PLUGIN_DATA (session/turn) or the git common dir (vibe-locks/).
+# Config: project .vibe/orchestrator.json over user ~/.vibe/orchestrator.json.
 
+# Parent guardrails: main session cannot write_file, edits are capped
+# (read-this-session files, <= maxEditedFilesPerTurn file/turn, <=
+# maxEditLines changed lines), shell is read-only plus git bookkeeping,
+# process_start denied; agents.* steers and !direct unlock. Also records
+# read_file calls (post_tool) for the edit rule.
 [[hooks]]
-name = "wave-commit-gate"
+name = "delegation-parent-gate"
 type = "pre_tool"
-match = 're:(file_system\.)?(bash|git_bash|powershell|process_start)'
-command = 'node "$PLUGIN_ROOT/ai.mistral.vibe/scripts/commit-gate.mjs"'
-description = "While an orchestrate wave is active, deny git commit unless a ticket has status ready_to_commit."
-timeout = 30.0
+match = "re:.*(write_file|edit|bash|git_bash|powershell|process_start|agents[_.]).*"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/parent-gate.mjs\""
 
 [[hooks]]
-name = "wave-verify-gate"
+name = "delegation-read-tracker"
+type = "post_tool"
+match = "re:.*read_file.*"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/parent-gate.mjs\""
+
+# !direct single-turn bypass of the parent guardrails (prompt rewrite +
+# one-shot marker), then standing orchestrator context in enforce mode.
+[[hooks]]
+name = "delegation-direct"
+type = "pre_agent"
+match = "main"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/delegation-direct.mjs\""
+
+[[hooks]]
+name = "delegation-context"
+type = "pre_agent"
+match = "main"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/orchestrator-context.mjs\""
+
+# Loop breaker: deny the 4th identical call in a 40-call window, 1 deny/turn.
+[[hooks]]
+name = "delegation-loop-breaker"
+type = "pre_tool"
+match = "*"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/delegation-loop-breaker.mjs\""
+
+# Reserve locks: refuse write/edit on paths reserved by another live session.
+[[hooks]]
+name = "delegation-reserve-lock"
+type = "pre_tool"
+match = "re:.*(write_file|edit).*"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/delegation-reserve-lock.mjs\""
+
+# Commit gate: git commit/push and gh pr create/merge require a verify marker
+# newer than the last edit; also tracks edits (post_tool).
+[[hooks]]
+name = "delegation-commit-gate"
+type = "pre_tool"
+match = "re:.*(bash|git_bash|powershell|process_start).*"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/delegation-commit-gate.mjs\""
+
+[[hooks]]
+name = "delegation-edit-tracker"
+type = "post_tool"
+match = "re:.*(write_file|edit).*"
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/delegation-commit-gate.mjs\""
+
+# Settle verify: run verification.command at each main-session settle; write
+# the marker the commit gate reads on success, deny with the tail on failure.
+[[hooks]]
+name = "delegation-settle-verify"
 type = "post_agent"
 match = "main"
-command = 'node "$PLUGIN_ROOT/ai.mistral.vibe/scripts/verify-gate.mjs"'
-description = "When an orchestrate wave settles with no children outstanding and every ticket terminal, run its verification command; a failure denies settlement with the output tail as retry feedback."
 timeout = 300.0
+command = "node \"$PLUGIN_ROOT/ai.mistral.vibe/scripts/delegation-settle-verify.mjs\""

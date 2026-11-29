@@ -10,7 +10,7 @@
 #     (vibe-plugin/ -> ~/.vibe/plugins/my-agent-vibe). Re-running refreshes
 #     the block in place and leaves correct links alone (scripts/test.sh
 #     covers its own behaviour).
-#   - config.toml gains the R7 parent default, active_model = "zai-glm-5-3",
+#   - config.toml gains the parent default, active_model = "mistral-large-latest",
 #     only when the key is absent: model selection stays with whoever uses this
 #     container, the same rule pi's settings template has ("a rebuild never
 #     overwrites a setting made in here").
@@ -58,9 +58,9 @@ if ! grep -qE '^[[:space:]]*active_model[[:space:]]*=' "$config" 2>/dev/null; th
 	# renamed, like postCreate's other config writes, so a 0-byte file can
 	# never land here.
 	if [ -f "$config" ]; then
-		{ printf 'active_model = "zai-glm-5-3"\n\n'; cat "$config"; } > "$config.tmp"
+		{ printf 'active_model = "mistral-large-latest"\n\n'; cat "$config"; } > "$config.tmp"
 	else
-		printf 'active_model = "zai-glm-5-3"\n' > "$config.tmp"
+		printf 'active_model = "mistral-large-latest"\n' > "$config.tmp"
 	fi
 	mv -f "$config.tmp" "$config"
 fi

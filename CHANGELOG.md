@@ -13,21 +13,21 @@ Added:
   prototype at `~/.vibe/plugins/my-agent-vibe` was the only copy of the
   orchestrator's Vibe port — one `rm` away from being gone, invisible to every
   check this repo runs, and out of date the moment a role or gate changed. It
-  is now a sanctioned repo component: the Agent Plugins 1.0 manifest with the
-  `ai.mistral.vibe` extension, the `/orchestrate` wave skill with its frontier
-  script, the four role subagent profiles pinned to the Mistral-hosted model
-  ladder (reviewer and security-reviewer on `zai-glm-5-3`, coder on
-  `mistral-medium-latest`, explore on `deepseek-v4-1-flash-1017`), the fail-open
-  commit and verification gates, the demo ticket set, and the skill porting
-  notes. The prototype's 18 standalone checks became `node --test` suites in
-  the repo's own style (`vibe-plugin/tests/`, now 31 tests over the frontier
-  calculator's ready/cycle/dangling/done/numeric-id matrices, both gates'
-  deny/allow/park/fail-open matrices, and the agent-profile document
-  contract), so drift between the plugin and its contract now fails a build
-  instead of a wave in production. Every profile also carries the
+  is now a sanctioned repo component (v0.3.0): the Agent Plugins 1.0 manifest
+  with the `ai.mistral.vibe` extension, the user-invoked `/delegation` skill,
+  the four role subagent profiles pinned to the Mistral-hosted model ladder
+  (reviewer and security-reviewer on `mistral-large-latest`, coder on
+  `mistral-medium-latest`, explore on `deepseek-v4-1-flash-1017`), and nine
+  fail-open delegation hooks enforcing the Pragmatic Orchestrator (see the
+  Changed section). The prototype's 18 standalone checks became `node --test`
+  suites in the repo's own style (`vibe-plugin/tests/`, now 59 tests over the
+  config schema, every hook's deny/allow/fail-open matrices, the
+  agent-profile document contract, and a live smoke in a fixture project), so
+  drift between the plugin and its contract now fails a build instead of a
+  session in production. Every profile also carries the
   `schema_version = 1` the CLI's agent-document parser requires: the first
   oracle host smoke (mistral-vibe 3.1.5) silently dropped all four profiles
-  without it — every wave would have dispatched with no roles — and the new
+  without it — every delegation would have dispatched with no roles — and
   `agent-profiles.test.mjs` pins the key whitelist, required fields, types,
   and length caps the CLI enforces plus the ladder pins per role.
 
@@ -123,9 +123,10 @@ Added:
 - **The Vibe path is documented end to end (`docs/harness/vibe.md`,
   `docs/harnesses.md`, `docs/harness/extensions.md`, `README.md`).** A new
   harness deep dive covers installation (`install.sh --vibe`, the
-  junction/symlink/`--copy` link mechanics, uv + CLI), wave usage (the
-  ticket contract, `.vibe/wave.json` semantics, both fail-open gates and
-  the 3-denies-per-turn budget, how the role profiles spawn), the
+  junction/symlink/`--copy` link mechanics, uv + CLI), delegation usage
+  (`/delegation` modes, the `.vibe/orchestrator.json` schema shared with pi's
+  `.pi/orchestrator.json`, `!direct`, the nine fail-open hooks and the
+  3-denies-per-turn budget, how the role profiles spawn), the
   Mistral-hosted model ladder, the ssh+tmux workflow (the TUI's mouse
   capture and its Shift/copy-mode escape hatches, `COLORTERM` where pi
   needs `PI_TRUE_COLOR`), this repository's container story, and the kit
@@ -135,12 +136,66 @@ Added:
   release, because no tag contains `vibe-plugin/` yet. The harness
   matrix gains the Vibe coverage (install, all 32 skills with the two
   pi-only ones marked, the plugin components, and the known limits — no
-  pi extension code, in-session waves only), `extensions.md`'s
+  pi extension code, no in-process event bus/advisor/locks on Vibe), `extensions.md`'s
   other-projects paragraph now describes the kit that supersedes the old
   `pi-agent-setup.version` + `PI_AGENT_SETUP_TAG` mechanism, and the
   README's Quick Start gains the one-command Vibe install.
 
+Removed:
+
+- **The ticket-wave engine is gone from both harnesses; the Pragmatic
+  Orchestrator is the only orchestration.** On pi, `/orchestrate`, the
+  `orchestrator_wave` tool, the wave state machine, ticket-graph parser and
+  ladder, the `block.wave` gate condition and wave-aware commit blocking are
+  deleted (`.pi/extensions/orchestrator/wave*`, four wave test suites), and
+  docs/specs/skills pointers now describe `/delegation`, `!direct`, `/gate`,
+  the loop breaker, the advisor, the workspace/reserve locks and the typed
+  event bus — which are all unchanged. On Vibe, the `/orchestrate` skill, the
+  frontier calculator, the `.vibe/wave.json`-keyed gates and the demo ticket
+  set are deleted from `vibe-plugin/`. The wave spec
+  (`docs/specs/2026-11-24-orchestrate-tiered-subagent-dispatch.md` + tickets)
+  is removed; `to-tickets` stays as a generic planning skill. Spec:
+  `docs/specs/2026-11-29-no-waves-pragmatic-orchestrator-only.md`, tickets
+  under `docs/specs/tickets/no-waves-pragmatic-orchestrator-only/`.
+
 Changed:
+
+- **The Vibe plugin enforces Pragmatic Orchestrator delegation
+  deterministically, armed by config instead of a wave state file
+  (`vibe-plugin/ai.mistral.vibe/hooks.toml`, nine hooks under
+  `ai.mistral.vibe/scripts/`, `node --test` suites per hook plus a live smoke,
+  59 plugin tests).** Project `.vibe/orchestrator.json` layers over user
+  `~/.vibe/orchestrator.json` (project wins) and mirrors pi's keys;
+  `delegation.mode` defaults to `enforce`. In enforce mode a `pre_tool` hook
+  denies the main session's `write_file`, caps `edit` to files read this
+  session at one file and 20 changed lines per turn (two subagent steers
+  unlock the turn), and limits shell tools to a read-only allowlist plus
+  `git add ... && git commit ...` bookkeeping; subagent payloads
+  (`parent_session_id` set) are never gated. A `pre_agent` hook strips a
+  leading `!direct` and grants a single-turn bypass of the parent guardrails
+  only, and appends standing orchestrator instructions in enforce mode — the
+  Vibe stand-in for pi's `setActiveTools` hiding, which Vibe's hook protocol
+  cannot do mid-session. Also ported: a loop breaker (4th identical call in a
+  40-call window denied, one block per turn), file-based reserve locks
+  (heartbeats under the git common dir, holder named on refusal, config
+  override), a commit gate (commit/push/PR denied unless a verify marker
+  from the settle hook is newer than the last edit), and a `post_agent`
+  settle hook running `verification.command` with Vibe's 3-denies-per-turn
+  budget as the `attemptCap` analog. All hooks fail open on error; state
+  lives in `PLUGIN_DATA` and the git common dir.
+
+- **The Vibe-side model ladder moves the frontier roles to
+  `mistral-large-latest` (`vibe-plugin/ai.mistral.vibe/agents/reviewer.toml`,
+  `security-reviewer.toml`, `.devcontainer/seed-vibe.sh`,
+  `vibe-plugin/tests/agent-profiles.test.mjs`, `vibe-plugin/README.md`,
+  `docs/harness/vibe.md`).** The parent session default seeded into a fresh
+  container and the `reviewer` / `security-reviewer` subagent profiles now pin
+  `mistral-large-latest` instead of `zai-glm-5-3`, so the orchestrating model
+  and the independent review roles share one frontier model; `coder`
+  (`mistral-medium-latest`) and `explore` (`deepseek-v4-1-flash-1017`) are
+  unchanged. The seeder still only writes `active_model` when the key is
+  absent, so an existing pin inside a container is never clobbered, and the
+  offline seeder suite pins the new default.
 
 - **The devcontainer and CI install the recorded latest pi release instead of
   the hardcoded 1.6.1 pin (`.devcontainer/Dockerfile`,

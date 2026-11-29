@@ -1,5 +1,12 @@
 # Mistral Vibe harness: CLI setup, plugin, and unified devcontainers
 
+> **Historical note (2026-11-29):** the ticket-wave machinery (`/orchestrate`,
+> `orchestrator_wave`, `.vibe/wave.json`, wave gates) that this spec describes as
+> current behavior has since been removed — see
+> [2026-11-29-no-waves-pragmatic-orchestrator-only.md](2026-11-29-no-waves-pragmatic-orchestrator-only.md).
+> The body below is kept unchanged as the record of its date; "found in proof"
+> notes are historical.
+
 ## Objective
 
 Make the agent setup work with Mistral Vibe the same way it works with `pi` today, minus pi-specific tooling: installable from this repo (`install.sh --vibe`), the full skill library plus wave orchestration and gates running under Vibe, and usable both host-side on the Oracle VPS (tmux) and inside the project devcontainers — with `pi` and the Vibe CLI installed the same, latest-tracking way across my-agent-setup, pupkeep, and analytics-agent.
