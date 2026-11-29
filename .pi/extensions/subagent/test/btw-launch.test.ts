@@ -34,9 +34,12 @@ import {
 
 const AGENT_DIR = "/home/x/.pi/agent";
 const SID = "01a14e96-1111-7000-8000-000000000001";
-const SOCKET = `${AGENT_DIR}/tmux-btw-${SID}.sock`;
+// path.join, not template strings: the launch core joins with the platform
+// separator, and these assertions pin the structure (which components, which
+// order), not the container's separator.
+const SOCKET = path.join(AGENT_DIR, `tmux-btw-${SID}.sock`);
 const SESSION = `btw-${SID}`;
-const RUN_DIR = `${AGENT_DIR}/btw/${SID}`;
+const RUN_DIR = path.join(AGENT_DIR, "btw", SID);
 
 test("the socket, session and target derive from the full session id", () => {
 	assert.equal(btwSocketPath(AGENT_DIR, SID), SOCKET);
@@ -61,18 +64,18 @@ test("buildBtwPaths returns every path from one agent dir and session id", () =>
 		session: SESSION,
 		target: SESSION,
 		runDir: RUN_DIR,
-		answer: `${RUN_DIR}/answer.md`,
-		panel: `${RUN_DIR}/panel.json`,
-		ownerPid: `${RUN_DIR}/owner.pid`,
+		answer: path.join(RUN_DIR, "answer.md"),
+		panel: path.join(RUN_DIR, "panel.json"),
+		ownerPid: path.join(RUN_DIR, "owner.pid"),
 	});
-	assert.equal(btwAnswerPath(AGENT_DIR, SID), `${RUN_DIR}/answer.md`);
-	assert.equal(btwPanelPath(AGENT_DIR, SID), `${RUN_DIR}/panel.json`);
-	assert.equal(btwOwnerPidPath(AGENT_DIR, SID), `${RUN_DIR}/owner.pid`);
+	assert.equal(btwAnswerPath(AGENT_DIR, SID), path.join(RUN_DIR, "answer.md"));
+	assert.equal(btwPanelPath(AGENT_DIR, SID), path.join(RUN_DIR, "panel.json"));
+	assert.equal(btwOwnerPidPath(AGENT_DIR, SID), path.join(RUN_DIR, "owner.pid"));
 	assert.equal(btwRunDir(AGENT_DIR, SID), RUN_DIR);
 });
 
 test("the panel root is the btw directory under the agent dir", () => {
-	assert.equal(btwRootDir(AGENT_DIR), `${AGENT_DIR}/btw`);
+	assert.equal(btwRootDir(AGENT_DIR), path.join(AGENT_DIR, "btw"));
 	assert.throws(() => btwRootDir("relative/agent"), /absolute agent directory/);
 });
 

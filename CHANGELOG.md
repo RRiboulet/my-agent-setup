@@ -9,6 +9,24 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 Added:
 
 - **The Vibe plugin ships in the repository (`vibe-plugin/`), with its test suites wired into the AGENTS.md Tests list and CI.** The tested scratch prototype at `~/.vibe/plugins/my-agent-vibe` was the only copy of the orchestrator's Vibe port — one `rm` away from being gone, invisible to every check this repo runs, and out of date the moment a role or gate changed. It is now a sanctioned repo component: the Agent Plugins 1.0 manifest with the `ai.mistral.vibe` extension, the `/orchestrate` wave skill with its frontier script, the four role subagent profiles pinned to the Mistral-hosted model ladder (reviewer and security-reviewer on `zai-glm-5-3`, coder on `zai-glm-5-3-flash`, explore on `deepseek-v4-1-flash-1017`), the fail-open commit and verification gates, the demo ticket set, and the skill porting notes. The prototype's 18 standalone checks became `node --test` suites in the repo's own style (`vibe-plugin/tests/`, 28 tests over the frontier calculator's ready/cycle/dangling/done/numeric-id matrices and both gates' deny/allow/park/fail-open matrices), so drift between the plugin and its contract now fails a build instead of a wave in production.
+Changed:
+
+- **The devcontainer and CI install the recorded latest pi release instead of
+  the hardcoded 1.6.1 pin (`.devcontainer/Dockerfile`,
+  `.devcontainer/devcontainer.json`, `.github/workflows/checks.yml`).**
+  devcontainer.json's new initializeCommand runs the resolve/version kit
+  (`.devcontainer/resolve-agent-versions.sh`, ticket 05) before the build; the
+  Dockerfile copies the version+resolved pair and installs the recorded
+  release, asserting `pi --version` matches the record; CI resolves and
+  installs the same record and runs the kit's offline sh suite
+  (`sh .devcontainer/resolve-agent-versions.test.sh`, wired into AGENTS.md's
+  Tests block in the same position). The `btw` mirror is refreshed against
+  pi 1.7.0 in the same change: attribution is unconditional since 1.7.0
+  (`isInstallTelemetryEnabled` and its `PI_TELEMETRY` override are gone, and
+  `x-opencode-client` now comes from the attribution identity), so the side
+  request sends the OpenRouter / NVIDIA attribution headers unconditionally
+  and the drift gate pins the new reality (`.pi/extensions/btw/request.ts`,
+  `CACHE.md`, `.pi/extensions/subagent/test/btw-request.test.ts`).
 
 ## v2.1.2 — 2026-11-27
 

@@ -25,6 +25,14 @@
         "TYPESAFE_API_KEY": "${localEnv:TYPESAFE_API_KEY}",
         "GH_TOKEN": "${localEnv:GH_TOKEN}"
     },
+    // Resolve the agent versions this build installs, on the host, before the
+    // build: the resolver reads the .devcontainer/<subject>.version files
+    // ("latest" or an exact pin), queries the recorded registries, and writes
+    // the .devcontainer/<subject>.resolved records the Dockerfile copies and
+    // installs (the kit's resolve-agent-versions.sh; spec R3 - latest for both
+    // CLIs, resolved at build time and recorded). The records are gitignored
+    // build state: they record what THIS build resolved.
+    "initializeCommand": "bash .devcontainer/resolve-agent-versions.sh",
     "postCreateCommand": "bash /workspace/.devcontainer/postCreate.sh",
     // Declared explicitly, not left to the base image's auto-mapped defaults.
     // With @devcontainers/cli 0.90 on Docker 29, a build that relies on the

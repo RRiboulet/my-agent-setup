@@ -97,6 +97,7 @@ Run checks (see [`AGENTS.md`](AGENTS.md) for CI parity details):
 ```bash
 python3 scripts/validate.py                               # skill frontmatter, links, and manifests
 bash scripts/test.sh                                      # installer and validator self-tests
+sh .devcontainer/resolve-agent-versions.test.sh          # devcontainer resolve/version kit (offline: fake registries)
 bash .pi/extensions/subagent/test/setup-deps.sh               # once: link pi's packages
 node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 (cd .pi/extensions/opencode-go-provider && node --test)

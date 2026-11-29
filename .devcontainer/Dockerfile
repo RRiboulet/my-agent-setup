@@ -58,18 +58,30 @@ RUN curl -fsSL -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
     && gh --version \
     && test "${GH_CONFIG_DIR#/home/vscode/.pi}" = "/gh"
 
-# Install the pi release the `btw` mirror targets ("the mirrored pi internals
-# have not drifted" in `.pi/extensions/subagent/test/btw-request.test.ts`),
-# pinned instead of tracking `@latest`: a new pi release changes the internals
-# the mirror is cut against, and the drift gate goes red until the mirror is
-# refreshed. Pinning a single version is safe now because 1.6.1 pins its
-# sibling packages (pi-ai, pi-tui, pi-codemode, ...) exactly, so npm's own
-# resolution cannot produce the mixed family of issue #52. Move this pin and
-# refresh the mirror in the same change. Same command as
-# `.github/workflows/checks.yml`, so CI and the container track one release.
-RUN npm cache clean --force \
-    && npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@1.6.1 \
-    && pi --version
+# The pi CLI release this container installs is resolved at build time, not
+# hardcoded here. devcontainer.json's initializeCommand runs
+# .devcontainer/resolve-agent-versions.sh on the host before the build, which
+# reads .devcontainer/pi-cli.version ("latest" tracks npm's dist-tags.latest,
+# an exact pin stays offline) and writes .devcontainer/pi-cli.resolved - the
+# record this layer copies and installs. Copying the version file next to the
+# record makes a change on either side - a moved pin or a moved "latest" -
+# invalidate this cached layer on the next rebuild.
+#
+# The recorded release is also the release the `btw` mirror targets ("the
+# mirrored pi internals have not drifted" in
+# .pi/extensions/subagent/test/btw-request.test.ts): a new pi release can
+# change the internals the mirror is cut against, and the drift gate goes red
+# until the mirror is refreshed in the same change. The recorded release pins
+# its sibling packages (pi-ai, pi-tui, pi-codemode, ...) exactly, so npm's own
+# resolution cannot produce the mixed family of issue #52. CI resolves the
+# same version files and installs the same record
+# (.github/workflows/checks.yml), so CI and the container cannot drift apart.
+COPY .devcontainer/pi-cli.version .devcontainer/pi-cli.resolved /tmp/agent-versions/pi-cli/
+RUN version="$(cat /tmp/agent-versions/pi-cli/pi-cli.resolved)" \
+    && npm cache clean --force \
+    && npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@$version" \
+    && pi --version \
+    && test "$(pi --version)" = "$version"
 
 # Powerlevel10k (standalone; no Oh My Zsh required)
 RUN git clone --depth=1 https://github.com/romkatv/powerlevel10k.git /home/vscode/powerlevel10k \

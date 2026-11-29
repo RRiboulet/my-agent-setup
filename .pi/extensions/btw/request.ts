@@ -103,36 +103,36 @@ function addUsage(left: Usage | undefined, right: Usage | undefined): Usage | un
 /**
  * The per-session headers pi's own request path adds.
  *
- * Since pi 1.4.0 the attribution headers are not pi-coding-agent's to merge:
- * they live in pi-ai's client identity (`pi-ai/dist/utils/identity.js`),
- * where `getAttributionHeaders` builds them from `PI_ATTRIBUTION`, and
- * pi-coding-agent only decides whether the attribution is on at all
- * (`dist/core/client-identity.js` → `getClientIdentity`, gated on install
- * telemetry). The SDK attaches that identity per request, which a raw
+ * The attribution headers live in pi-ai's client identity
+ * (`pi-ai/dist/utils/identity.js`), where `getAttributionHeaders` builds them
+ * from `PI_ATTRIBUTION`. Since pi 1.7.0 the attribution is unconditional:
+ * `getClientIdentity` (`dist/core/client-identity.js`) always returns it, and
+ * the old install-telemetry gate (`isInstallTelemetryEnabled`, overridable
+ * via `PI_TELEMETRY`) is gone, so the main loop sends these headers on every
+ * request. The SDK attaches that identity per request, which a raw
  * `modelRegistry.streamSimple` call (the only request API an extension has)
- * skips, so the headers are reproduced here:
+ * skips, so the headers are reproduced here, unconditionally like the main
+ * loop's:
  *
  * - Session routing: on opencode providers `x-opencode-session` is mandatory
  *   (a request without it is refused with `MissingSessionID`) and is what pins
  *   the prompt-cache lineage, so the MAIN session id is sent — precisely what
- *   lets this request reuse the main conversation's cache. pi-ai now derives
+ *   lets this request reuse the main conversation's cache. pi-ai derives
  *   this header from the request's own `sessionId`, which this request
  *   already carries; it is set here too, so the routing does not depend on
  *   that staying true.
- * - Telemetry attribution: the per-provider headers OpenRouter and NVIDIA NIM
- *   read to bucket the request. The main loop sends them whenever install
- *   telemetry is on; dropping them would make side requests attribute to no
- *   app. Cloudflare's own header is gone: pi 1.4.0 gives every provider its
- *   detailed `User-Agent` instead of the old `pi-coding-agent` one, so there
- *   is nothing left to mirror there.
+ * - Attribution: the per-provider headers OpenRouter and NVIDIA NIM read to
+ *   bucket the request; dropping them would make side requests attribute to
+ *   no app. Cloudflare's own header is gone: pi 1.4.0 gives every provider
+ *   its detailed `User-Agent` instead of the old `pi-coding-agent` one, so
+ *   there is nothing left to mirror there.
  */
 export function providerSessionHeaders(
 	model: Pick<Model<Api>, "provider" | "baseUrl">,
 	sessionId: string,
-	options: { enableInstallTelemetry?: boolean } = {},
 ): Record<string, string> {
 	return {
-		...attributionHeaders(model, installTelemetryEnabled(options.enableInstallTelemetry)),
+		...attributionHeaders(model),
 		...sessionRoutingHeaders(model, sessionId),
 	};
 }
@@ -147,16 +147,16 @@ function sessionRoutingHeaders(model: Pick<Model<Api>, "provider" | "baseUrl">, 
 	if (model.provider !== "opencode" && model.provider !== "opencode-go" && host !== "opencode.ai") {
 		return {};
 	}
-	// `x-opencode-client` is sent whatever the telemetry setting is: pi 1.4.0
-	// takes it from the client identity (so it is attribution-gated), but the
-	// main loop's opencode-go backstop fills it in when it is missing, which
-	// makes it unconditional there. Unconditional here is what keeps the two
-	// requests byte-identical.
+	// `x-opencode-client` is unconditional on both sides. Since pi 1.7.0 the
+	// identity's attribution sends it for every opencode target
+	// (`getAttributionHeaders`'s isOpenCode branch), so the main request
+	// always carries it. The opencode-go provider's before_provider_headers
+	// backstop covers only the main path, which runs transformHeaders — a
+	// raw streamSimple never fires that chain, so it must be set here too.
 	return { "x-opencode-session": sessionId, "x-opencode-client": "pi" };
 }
 
-function attributionHeaders(model: Pick<Model<Api>, "provider" | "baseUrl">, enabled: boolean): Record<string, string> {
-	if (!enabled) return {};
+function attributionHeaders(model: Pick<Model<Api>, "provider" | "baseUrl">): Record<string, string> {
 	let host: string | undefined;
 	try {
 		host = typeof model.baseUrl === "string" ? new URL(model.baseUrl).hostname : undefined;
@@ -174,14 +174,6 @@ function attributionHeaders(model: Pick<Model<Api>, "provider" | "baseUrl">, ena
 		return { "X-BILLING-INVOKE-ORIGIN": "Pi" };
 	}
 	return {};
-}
-
-/** Pi's `isInstallTelemetryEnabled`, reproduced: the `PI_TELEMETRY` env flag wins
- * when set, otherwise the settings flag decides. */
-function installTelemetryEnabled(enableInstallTelemetry: boolean | undefined): boolean {
-	const env = process.env.PI_TELEMETRY;
-	if (env !== undefined) return env === "1" || env.toLowerCase() === "true" || env.toLowerCase() === "yes";
-	return enableInstallTelemetry === true;
 }
 
 /**
@@ -457,8 +449,6 @@ export interface BtwRequestDeps {
 	thinkingBudgets?: { minimal?: number; low?: number; medium?: number; high?: number };
 	/** The session's resolved thinking level (pi's `getThinkingLevel()`), forwarded as `reasoning`. */
 	thinkingLevel?: string;
-	/** Whether install telemetry is on; gates the attribution headers. */
-	enableInstallTelemetry?: boolean;
 	onText: (text: string) => void | Promise<void>;
 }
 
@@ -484,7 +474,7 @@ export async function runBtwRequest(deps: BtwRequestDeps): Promise<BtwOutcome> {
 		thinkingLevel: deps.thinkingLevel,
 	});
 	const headers = {
-		...providerSessionHeaders(deps.model, deps.sessionId, { enableInstallTelemetry: deps.enableInstallTelemetry }),
+		...providerSessionHeaders(deps.model, deps.sessionId),
 		...(auth.headers ?? {}),
 	};
 	const options = {
