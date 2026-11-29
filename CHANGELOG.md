@@ -6,6 +6,10 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Added:
+
+- **The Vibe plugin ships in the repository (`vibe-plugin/`), with its test suites wired into the AGENTS.md Tests list and CI.** The tested scratch prototype at `~/.vibe/plugins/my-agent-vibe` was the only copy of the orchestrator's Vibe port — one `rm` away from being gone, invisible to every check this repo runs, and out of date the moment a role or gate changed. It is now a sanctioned repo component: the Agent Plugins 1.0 manifest with the `ai.mistral.vibe` extension, the `/orchestrate` wave skill with its frontier script, the four role subagent profiles pinned to the Mistral-hosted model ladder (reviewer and security-reviewer on `zai-glm-5-3`, coder on `zai-glm-5-3-flash`, explore on `deepseek-v4-1-flash-1017`), the fail-open commit and verification gates, the demo ticket set, and the skill porting notes. The prototype's 18 standalone checks became `node --test` suites in the repo's own style (`vibe-plugin/tests/`, 28 tests over the frontier calculator's ready/cycle/dangling/done/numeric-id matrices and both gates' deny/allow/park/fail-open matrices), so drift between the plugin and its contract now fails a build instead of a wave in production.
+
 ## v2.1.2 — 2026-11-27
 
 Fixed:

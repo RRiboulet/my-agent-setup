@@ -118,6 +118,7 @@ bash scripts/test.sh                                      # installer + validato
 bash .pi/extensions/subagent/test/setup-deps.sh              # once: link pi's packages
 node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 (cd .pi/extensions/opencode-go-provider && node --test)  # provider package tests (separate tree)
+node --test vibe-plugin/tests/*.test.mjs                # Vibe plugin: frontier + commit/verify gate suites
 node --test skills/prevent-recurrence/scripts/test/*.test.mjs  # rule-table checker
 node skills/prevent-recurrence/scripts/rule-table.mjs check AGENTS.md  # the rule table; must exit 0
 node tools/skills-index.mjs --check                     # the README's skill index; must exit 0
