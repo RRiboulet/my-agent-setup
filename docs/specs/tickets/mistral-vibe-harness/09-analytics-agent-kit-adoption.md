@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["07"]
 ---
 
 # 09: analytics-agent's devcontainer installs both agents the same way
 
 **Blocked by:** 07 (the kit proven in this repo)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
