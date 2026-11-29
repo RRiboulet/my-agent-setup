@@ -6,6 +6,23 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Added:
+
+- **A version-policy gate for the resolve/version kit
+  (`.devcontainer/assert-agent-version-record.sh` +
+  `assert-agent-version-record.test.sh`, `.devcontainer/Dockerfile`,
+  `.devcontainer/postCreate.sh`, `AGENTS.md`,
+  `.github/workflows/checks.yml`, `docs/harness/vibe.md` §6).** A `latest`
+  policy may differ from its record — the record froze one resolution at
+  build time and the registry has moved on since — but an exact policy must
+  equal the resolved record, and a missing, empty, or whitespace-only file
+  fails loudly naming the file. The Dockerfile's pi and Vibe install layers
+  run it on each copied version + record pair before installing, and
+  postCreate runs it for all three records before seeding, so a pin moved
+  without re-running the resolver fails the build or the container start
+  instead of shipping a mixed-release setup. The helper joins the §6 vendored
+  kit.
+
 Fixed:
 
 - **The Vibe ladder's frontier roles go back to `zai-glm-5-3`
@@ -25,6 +42,20 @@ Fixed:
   `vibe-plugin/` is corrected (`docs/harness/vibe.md`).** `v2.2.0` ships the
   plugin, so the default newest-tag resolution for `my-agent-setup.version`
   is the correct pin as-is.
+
+- **Stale managed links from prior install layouts are migrated instead of
+  refused (`scripts/install.sh`, `scripts/test.sh`,
+  `.devcontainer/seed-vibe.test.sh`, `docs/harness/vibe.md`).** Layouts
+  before the checkout-based one linked the Vibe plugin and the skills
+  through absolute roots — `/agent-setup-vibe`, `/opt/agent-setup-vibe`,
+  `/opt/pi-packages/my-agent-setup-*` — and a re-run refused those links
+  without `--force` even though this installer had made them. A narrow
+  allowlist now migrates exactly the links whose recorded target has the
+  managed shape (`<root>/vibe-plugin`, `<root>/skills/<name>`), live or
+  dangling, leaving the old layout's files untouched; any other link at the
+  same names is still refused without `--force`. Pinned red-first by live,
+  dangling, and foreign-link cases in `scripts/test.sh` and an end-to-end
+  stale-plugin case in `seed-vibe.test.sh`.
 
 ## v2.2.0 — 2026-11-29
 

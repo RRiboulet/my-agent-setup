@@ -212,9 +212,31 @@ fi
 	exit 1
 }
 
-# 9. A failing install.sh aborts the seed: postCreate treats the skill set and
+# 9. A plugin link left by a prior install layout is migrated, not refused:
+# postCreate runs on every container create, and a named volume seeded by an
+# older layout can carry a link through an absolute root that no longer points
+# anywhere (/agent-setup-vibe, /opt/agent-setup-vibe,
+# /opt/pi-packages/my-agent-setup-*). The end-to-end path this suite runs
+# (seed-vibe.sh -> install.sh --vibe) must relink the plugin into the mounted
+# checkout instead of failing the container create.
+fresh_home
+mkdir -p "$vibe/plugins"
+ln -s /opt/agent-setup-vibe/vibe-plugin "$vibe/plugins/my-agent-vibe"
+seed
+[ "$(readlink "$vibe/plugins/my-agent-vibe")" = "$repo/vibe-plugin" ] || {
+	echo 'a stale-layout plugin link was not migrated to the checkout' >&2
+	exit 1
+}
+[ -f "$vibe/plugins/my-agent-vibe/plugin.json" ] || {
+	echo 'the migrated plugin link does not resolve' >&2
+	exit 1
+}
+
+# 10. A failing install.sh aborts the seed: postCreate treats the skill set and
 # plugin as required, and the config/trust steps must not run half-seeded
-# behind an installer that died.
+# behind an installer that died. A fresh home, so the absence assertions below
+# are about this run, not the seeded volume the previous case left behind.
+fresh_home
 rm -rf "$repo/skills"
 if seed >"$tmp/out" 2>"$tmp/err"; then
 	echo 'seed-vibe unexpectedly ran past a failed installer' >&2
@@ -225,4 +247,4 @@ fi
 	exit 1
 }
 
-printf 'seed-vibe: fresh, idempotency, clobber-never, trust-merge and failure cases passed\n'
+printf 'seed-vibe: fresh, idempotency, clobber-never, trust-merge, stale-link and failure cases passed\n'

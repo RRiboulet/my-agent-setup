@@ -6,7 +6,8 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 INSTALL="$REPO/scripts/install.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/agent-skills-test.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+STALE_TEST_ROOT="/opt/pi-packages/my-agent-setup-stale-test"
+trap 'rm -rf "$WORK"; if [ -e "$STALE_TEST_ROOT" ]; then rm -rf "$STALE_TEST_ROOT" 2>/dev/null || sudo -n rm -rf "$STALE_TEST_ROOT" 2>/dev/null || true; fi' EXIT
 
 export HOME="$WORK/home"
 export XDG_STATE_HOME="$WORK/state"
@@ -350,6 +351,102 @@ vplug_backup="$(find "$XDG_STATE_HOME/agent-skills/backups" -path '*/my-agent-vi
 [ -n "$vplug_backup" ] && [ "$(cat "$vplug_backup")" = "mine" ] ||
 	fail "--force did not back up the foreign plugin"
 ok "--vibe refuses a foreign plugin and --force backs it up first"
+
+# --- stale managed links from prior layouts -------------------------------------
+# Earlier release layouts installed the skills and the plugin through absolute
+# roots outside any checkout (/agent-setup-vibe, /opt/agent-setup-vibe,
+# /opt/pi-packages/my-agent-setup-*). A link into one of those roots is this
+# installer's own work from an older layout even though it does not point into
+# the current checkout, so a re-run must migrate it without --force, while a
+# foreign link at the same names stays refused. The cases depend on real
+# symlinks, so Windows (where `ln -s` deep-copies) skips the section, like the
+# symlink-dependent cases above.
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) ;;
+*)
+	stale_root="$STALE_TEST_ROOT"
+	stale_live=""
+	if [ ! -d "$stale_root" ]; then
+		if mkdir -p "$stale_root" 2>/dev/null; then
+			stale_live=1
+		elif sudo -n mkdir -p "$stale_root" 2>/dev/null &&
+			sudo -n chown "$(id -u):$(id -g)" "$stale_root" 2>/dev/null; then
+			stale_live=1
+		fi
+	elif [ -w "$stale_root" ]; then
+		stale_live=1
+	fi
+
+	# Dangling stale links: the old layout is gone and only the recorded
+	# target names it. Migration must not need --force for these.
+	dang_home="$WORK/stale-dangling-home"
+	mkdir -p "$dang_home/.agents/skills" "$dang_home/.vibe/plugins"
+	ln -s /agent-setup-vibe/skills/tdd "$dang_home/.agents/skills/tdd"
+	ln -s /agent-setup-vibe/vibe-plugin "$dang_home/.vibe/plugins/my-agent-vibe"
+	out="$(env HOME="$dang_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe 2>&1)" ||
+		fail "install refused a dangling stale managed link"
+	printf '%s\n' "$out" | grep -q 'migrating stale tdd link' ||
+		fail "the dangling stale skill link was not reported as migrated"
+	printf '%s\n' "$out" | grep -q 'migrating stale plugin link' ||
+		fail "the dangling stale plugin link was not reported as migrated"
+	[ "$(readlink "$dang_home/.agents/skills/tdd")" = "$REPO/skills/tdd" ] ||
+		fail "the dangling stale skill link was not relinked to this checkout"
+	[ -f "$dang_home/.agents/skills/tdd/SKILL.md" ] ||
+		fail "the migrated skill link does not resolve"
+	[ "$(readlink "$dang_home/.vibe/plugins/my-agent-vibe")" = "$REPO/vibe-plugin" ] ||
+		fail "the dangling stale plugin link was not relinked to this checkout"
+	[ -f "$dang_home/.vibe/plugins/my-agent-vibe/plugin.json" ] ||
+		fail "the migrated plugin link does not resolve"
+	ok "install migrates dangling stale managed links without --force"
+
+	# Live stale links: the old layout still exists on disk. The link is
+	# replaced and the old layout's files are left untouched. Needs the
+	# privileges to create the absolute stale root; skipped without them.
+	if [ -n "$stale_live" ]; then
+		live_home="$WORK/stale-live-home"
+		mkdir -p "$live_home/.agents/skills" "$live_home/.vibe/plugins" \
+			"$stale_root/skills/tdd" "$stale_root/vibe-plugin"
+		printf 'stale-layout\n' >"$stale_root/skills/tdd/SKILL.md"
+		printf '%s\n' '{"name": "stale-layout"}' >"$stale_root/vibe-plugin/plugin.json"
+		ln -s "$stale_root/skills/tdd" "$live_home/.agents/skills/tdd"
+		ln -s "$stale_root/vibe-plugin" "$live_home/.vibe/plugins/my-agent-vibe"
+		quiet env HOME="$live_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe ||
+			fail "install refused a live stale managed link"
+		[ "$(readlink "$live_home/.agents/skills/tdd")" = "$REPO/skills/tdd" ] ||
+			fail "the live stale skill link was not relinked to this checkout"
+		cmp -s "$live_home/.agents/skills/tdd/SKILL.md" "$REPO/skills/tdd/SKILL.md" ||
+			fail "the migrated skill link does not read this checkout's skill"
+		[ "$(readlink "$live_home/.vibe/plugins/my-agent-vibe")" = "$REPO/vibe-plugin" ] ||
+			fail "the live stale plugin link was not relinked to this checkout"
+		cmp -s "$live_home/.vibe/plugins/my-agent-vibe/plugin.json" "$REPO/vibe-plugin/plugin.json" ||
+			fail "the migrated plugin link does not read this checkout's plugin"
+		[ "$(cat "$stale_root/skills/tdd/SKILL.md")" = "stale-layout" ] ||
+			fail "migration removed the old layout's files"
+		ok "install migrates live stale managed links and leaves the old layout alone"
+	else
+		printf 'note: could not create %s (no write access and no passwordless sudo); live stale-link case skipped\n' "$stale_root" >&2
+	fi
+
+	# Control: a foreign link at the same names keeps the normal refusal.
+	fr_home="$WORK/stale-foreign-home"
+	mkdir -p "$fr_home/.agents/skills" "$fr_home/.vibe/plugins" \
+		"$WORK/foreign-stale-tdd" "$WORK/foreign-stale-plugin"
+	printf 'mine\n' >"$WORK/foreign-stale-tdd/SKILL.md"
+	printf 'foreign\n' >"$WORK/foreign-stale-plugin/plugin.json"
+	ln -s "$WORK/foreign-stale-tdd" "$fr_home/.agents/skills/tdd"
+	ln -s "$WORK/foreign-stale-plugin" "$fr_home/.vibe/plugins/my-agent-vibe"
+	if env HOME="$fr_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe >"$WORK/stale-fr.out" 2>&1; then
+		fail "install replaced a foreign link without --force"
+	fi
+	[ "$(cat "$WORK/foreign-stale-tdd/SKILL.md")" = "mine" ] ||
+		fail "the foreign skill link was modified"
+	[ "$(cat "$WORK/foreign-stale-plugin/plugin.json")" = "foreign" ] ||
+		fail "the foreign plugin link was modified"
+	grep -q 'use --force' "$WORK/stale-fr.out" ||
+		fail "the foreign refusal did not say how to proceed"
+	ok "a foreign link at the managed names is still refused without --force"
+	;;
+esac
 
 # The uninstall roundtrip: exactly what --vibe installed, foreign entries left alone.
 mkdir "$vdest/foreign-skill"

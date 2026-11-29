@@ -76,8 +76,18 @@ RUN curl -fsSL -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
 # resolution cannot produce the mixed family of issue #52. CI resolves the
 # same version files and installs the same record
 # (.github/workflows/checks.yml), so CI and the container cannot drift apart.
+#
+# The version-policy gate both install layers run first:
+# assert-agent-version-record.sh fails the build when an exact pin no longer
+# matches the record it is about to install from (a pin moved without
+# re-running resolve-agent-versions.sh), while a "latest" policy may differ
+# from its record; a missing or empty file fails loudly instead of comparing
+# to nothing. Offline coverage:
+# .devcontainer/assert-agent-version-record.test.sh.
+COPY .devcontainer/assert-agent-version-record.sh /tmp/agent-versions/assert-agent-version-record.sh
 COPY .devcontainer/pi-cli.version .devcontainer/pi-cli.resolved /tmp/agent-versions/pi-cli/
 RUN version="$(cat /tmp/agent-versions/pi-cli/pi-cli.resolved)" \
+    && /tmp/agent-versions/assert-agent-version-record.sh pi-cli /tmp/agent-versions/pi-cli \
     && npm cache clean --force \
     && npm install -g --no-audit --no-fund "@earendil-works/pi-coding-agent@$version" \
     && pi --version \
@@ -103,6 +113,7 @@ RUN version="$(cat /tmp/agent-versions/pi-cli/pi-cli.resolved)" \
 # touched and none is needed.
 COPY .devcontainer/mistral-vibe.version .devcontainer/mistral-vibe.resolved /tmp/agent-versions/mistral-vibe/
 RUN version="$(cat /tmp/agent-versions/mistral-vibe/mistral-vibe.resolved)" \
+    && /tmp/agent-versions/assert-agent-version-record.sh mistral-vibe /tmp/agent-versions/mistral-vibe \
     && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh \
     && UV_TOOL_DIR=/opt/uv/tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/opt/uv/python \
        uv tool install --python 3.14 "mistral-vibe==$version" \
