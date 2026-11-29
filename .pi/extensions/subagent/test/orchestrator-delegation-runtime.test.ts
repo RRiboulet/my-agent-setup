@@ -251,22 +251,9 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 		assert.equal(nestedWrite2?.block, true);
 		assert.match(nestedWrite2?.reason ?? "", /coder/);
 
-		// Nested over-cap edit (>20 lines): first soft-warns + proceeds, second hard-denies
-		const bigOld = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
-		const bigNew = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
-		const bigNestedEdit = await host.fire(
-			"tool_call",
-			nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: bigOld, newText: bigNew }),
-		);
-		assert.equal(bigNestedEdit, undefined);
-		assert.ok(host.notifications.some((n) => n.type === "warning" && /cap: 20/.test(n.message)));
-		const bigNestedEdit2 = (await host.fire(
-			"tool_call",
-			nestedCall("cm-w", 6, "edit", { path: "src/two.ts", oldText: bigOld, newText: bigNew }),
-		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(bigNestedEdit2?.block, true);
-		assert.match(bigNestedEdit2?.reason ?? "", /cap: 20/);
-
+		// Nested over-cap edit (>20 lines) is exercised LAST in this turn: F1
+		// (ticket 08) makes maxEditLines a per-turn total, so once the warned
+		// 21-line edit lands, every further edit would hard-deny.
 		// Surgical nested edit on src/one.ts allowed and marks tests required on tool_result
 		assert.equal(
 			await host.fire("tool_call", nestedCall("cm-w", 7, "edit", { path: "src/one.ts", oldText: "a", newText: "b" })),
@@ -295,6 +282,22 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 		)) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(thirdNestedEdit?.block, true);
 		assert.match(thirdNestedEdit?.reason ?? "", /at most 2 file/i);
+
+		// Nested over-cap edit (>20 lines): first soft-warns + proceeds, second hard-denies
+		const bigOld = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
+		const bigNew = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
+		const bigNestedEdit = await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: bigOld, newText: bigNew }),
+		);
+		assert.equal(bigNestedEdit, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cap: 20/.test(n.message)));
+		const bigNestedEdit2 = (await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 6, "edit", { path: "src/two.ts", oldText: bigOld, newText: bigNew }),
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(bigNestedEdit2?.block, true);
+		assert.match(bigNestedEdit2?.reason ?? "", /cap: 20/);
 
 		// Nested read-only bash allowed; nested mutating/test bash blocked
 		assert.equal(

@@ -47,10 +47,16 @@ test("live smoke: delegation core behaves per scenario in a fixture project", ()
 	assert.equal(big1.json.decision, undefined, "first over-line edit warns");
 	assert.match(big1.json.system_message, /21 lines/);
 	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/c.ts", old_string: "x", new_string: big }, ...T("t2") }), /21 lines/);
-	const cap1 = hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/c.ts", old_string: "x", new_string: "y" }, ...T("t2") });
+	// F1 (ticket 08): the turn's line total is already over the cap, so a further
+	// small edit hard-denies instead of reaching the file-cap rule.
+	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/c.ts", old_string: "x", new_string: "y" }, ...T("t2") }), /my-agent-vibe:coder/);
+	// A fresh turn resets both budgets; the file-cap rule gets its own warn-once there.
+	allowed(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/a.ts", old_string: "a", new_string: "b" }, ...T("t2b") }));
+	allowed(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/b.ts", old_string: "x", new_string: "y" }, ...T("t2b") }));
+	const cap1 = hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/c.ts", old_string: "x", new_string: "y" }, ...T("t2b") });
 	assert.equal(cap1.json.decision, undefined, "file-cap first offense warns on the 3rd file (default cap 2)");
 	assert.match(cap1.json.system_message, /at most 2 file/);
-	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/d.ts", old_string: "x", new_string: "y" }, ...T("t2") }), /at most 2 file/);
+	denied(hook(fx, GATE, { tool_name: "file_system.edit", tool_input: { file_path: "src/d.ts", old_string: "x", new_string: "y" }, ...T("t2b") }), /at most 2 file/);
 
 	// 3. two steer tools unlock editing for the turn (agents_spawn does not count).
 	hook(fx, GATE, { tool_name: "agents_spawn", tool_input: { config_name: "my-agent-vibe:coder" }, ...T("t3") });

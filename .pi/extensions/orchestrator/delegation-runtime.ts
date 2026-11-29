@@ -704,6 +704,7 @@ export function registerDelegationRuntime(
 						directBypass: state.directBypass,
 						promptHasModelMention: state.promptHasModelMention,
 						editedFilesThisTurn: [...state.editedFilesThisTurn],
+						editedLinesThisTurn: state.editedLinesThisTurn,
 						softWarnedRules: [...state.softWarnedRules],
 						escalationUnlocked: state.escalationUnlocked,
 						settleBlocksThisTurn: state.settleBlocksThisTurn,

@@ -124,13 +124,16 @@ Changed:
   default ships in both config loaders (`false` restores the hard deny on the
   first offense); `warn`, `off`, and `!direct` turns are unchanged.
 
-- **R2 — the parent edit cap is now 2 files within the 20-line budget, on both
-  harnesses.** Spec as above (ticket 03); same files as R1.
+- **R2 — the parent edit cap is now 2 files within a per-turn 20-line total, on
+  both harnesses.** Spec as above (tickets 03 and 08); same files as R1.
   `maxEditedFilesPerTurn` defaults 1 → 2 and the cap is a combined budget: up
-  to 2 files per turn *and* up to `maxEditLines: 20` total changed lines across
-  them, so a two-file 10-line fix stays in the parent while a third file or the
-  line-budget overflow still delegates to `coder`. The line budget itself was
-  not the blunt part, so it is unchanged.
+  to 2 files per turn *and* up to `maxEditLines: 20` changed lines as a
+  **per-turn total across those files** — a cumulative accumulator reset per
+  user prompt, enforced together with the distinct-file count (ticket 08; before
+  it, only each single edit was line-checked) — so a two-file 10-line fix stays
+  in the parent while a third file or the line-total overflow still delegates
+  to `coder`. `maxEditLines` still bounds each single edit as well, and the line
+  budget itself was not the blunt part, so its value is unchanged.
 
 - **R3 — the pi discovery budget refills once per turn on reclassification
   (pi-only).** Spec as above (ticket 04);
@@ -174,6 +177,28 @@ Changed:
   (`discoveryReclassifyRefill` / `block.waitForSubagents` accepted-but-inert on
   Vibe at `false`), the fail-open degradation notice is Vibe-only, and the
   pi/Vibe defaults diff over every behavior-shared key is empty.
+
+- **Ticket 08 final-review fixes** (spec as above; findings:
+  `docs/specs/tickets/delegation-roundtrip-reduction/08-review-findings.md`).
+  F1 shipped the R2 per-turn line total for real on both harnesses: pi
+  `delegation.ts` tracks `editedLinesThisTurn` (reset in `resetTurnCounters`,
+  checked in `evaluateParentWrite` together with the file count) and Vibe
+  `parent-gate.mjs` tracks `turn.editedLines` in the per-turn state — both
+  layered under R1's warn-once, so the first line-cap offense of a turn warns +
+  steers and the second hard-denies routing to `coder`, while `maxEditLines`
+  still bounds each single edit. F2 aligned the injected pi delegation section
+  to the cumulative wording without growing it. F3 updated the plugin
+  `delegation` SKILL.md schema example and defaults to the shipped keys
+  (`maxEditedFilesPerTurn: 2`, `softFirstOffense: true`,
+  `discoveryReclassifyRefill: false`, `block.waitForSubagents: false`). F4
+  removed pi's inert `DelegationBlockConfig`: the top-level `block` of
+  `.pi/orchestrator.json`, owned by the gate config, is now the single
+  effective path, and a `block` key inside a delegation layer is rejected with
+  a warning instead of silently accepted (Vibe keeps its inert parity key,
+  documented in `vibe-plugin/README.md`). F5 amended spec AC5: the R5
+  fail-open degradation notice is best-effort once per guardrail per session
+  under normal state operation and may repeat if the state layer itself fails
+  open.
 
 ## v2.2.0 — 2026-11-29
 

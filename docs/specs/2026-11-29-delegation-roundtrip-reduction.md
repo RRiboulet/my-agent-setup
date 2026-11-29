@@ -59,8 +59,10 @@ edges before the two implementations drift.
    spending a `settleAttemptCap` attempt and wake via `orchestrator-resume` when
    the last run settles. Explicit `false` preserves today's blocking behavior.
 5. **R5 — fail-open is visible (Vibe).** When a guardrail hook errors and fails
-   open, emit one session-level notice that enforcement degraded; the gated
-   action still proceeds (fail-open safety is unchanged).
+   open, emit one session-level notice that enforcement degraded (best-effort
+   once per guardrail per session under normal state operation; it may repeat
+   if the state layer itself fails open); the gated action still proceeds
+   (fail-open safety is unchanged).
 
 ## Non-goals
 
@@ -143,7 +145,9 @@ Extend existing suites; add no new seam unless a behavior has none:
       spending an attempt and the parent wakes on the last `run-settled`;
       `waitForSubagents: false` keeps the old blocking behavior.
 - [ ] AC5 (R5): a failing guardrail hook in Vibe emits one session-level
-      degradation notice and still lets the action proceed.
+      degradation notice per guardrail under normal state operation (best-effort
+      once per guardrail per session; it may repeat if the state layer itself
+      fails open) and still lets the action proceed.
 - [ ] All existing tests pass: `node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts`
       and `node --test vibe-plugin/tests/*.test.mjs`.
 

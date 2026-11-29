@@ -57,18 +57,6 @@ export interface RoleSpec {
 	configuredByUser: boolean;
 }
 
-/** Settlement-behavior knobs mirrored from the top-level `block` section of the
- *  config files (`block.waitForSubagents`); the gate owns the other `block`
- *  keys, the delegation config only carries the ones delegation consumes. */
-export interface DelegationBlockConfig {
-	/** Park a would-be settlement block while a delegated run is live instead of
-	 *  spending a settle attempt, and wake the parent when the last live run
-	 *  settles. `true` (default, spec R4): park; an explicit `false` keeps the
-	 *  blocking behavior (block up to `settleAttemptCap` with
-	 *  `subagent_wait`/`subagent_status` guidance). */
-	waitForSubagents: boolean;
-}
-
 export interface DelegationConfig {
 	mode: DelegationMode;
 	directPrefix: string;
@@ -86,7 +74,6 @@ export interface DelegationConfig {
 	 *  turn resets the discovery count to the new mode's budget, once per turn;
 	 *  `false` keeps the fixed per-turn budget. */
 	discoveryReclassifyRefill: boolean;
-	block: DelegationBlockConfig;
 	steerUnlockThreshold: number;
 	settleAttemptCap: number;
 	reviewThresholdFiles: number;
@@ -128,6 +115,11 @@ export interface DelegationState {
 	directBypass: boolean;
 	promptHasModelMention: boolean;
 	editedFilesThisTurn: Set<string>;
+	/** Cumulative changed lines across all parent edits allowed this turn (spec
+	 *  R2 as shipped by ticket 08): `maxEditLines` bounds the per-turn TOTAL
+	 *  across the edited files, not each edit alone; cleared with the other
+	 *  per-turn counters. */
+	editedLinesThisTurn: number;
 	/** Rules already soft-warned this turn (spec R1); cleared with the other
 	 *  per-turn counters. */
 	softWarnedRules: Set<SoftFirstRule>;
@@ -209,7 +201,6 @@ export const DEFAULT_DELEGATION_CONFIG: DelegationConfig = {
 	maxEditedFilesPerTurn: 2,
 	softFirstOffense: true,
 	discoveryReclassifyRefill: true,
-	block: { waitForSubagents: true },
 	steerUnlockThreshold: 2,
 	settleAttemptCap: 2,
 	reviewThresholdFiles: 2,
@@ -277,7 +268,6 @@ function cloneDefaultConfig(): DelegationConfig {
 		...DEFAULT_DELEGATION_CONFIG,
 		discoveryTools: [...DEFAULT_DELEGATION_CONFIG.discoveryTools],
 		discoveryBudgets: { ...DEFAULT_DELEGATION_CONFIG.discoveryBudgets },
-		block: { ...DEFAULT_DELEGATION_CONFIG.block },
 		exemptExtensions: [...DEFAULT_DELEGATION_CONFIG.exemptExtensions],
 		testExtensions: [...DEFAULT_DELEGATION_CONFIG.testExtensions],
 		reviewExtensions: [...DEFAULT_DELEGATION_CONFIG.reviewExtensions],
@@ -355,20 +345,6 @@ function mergeBoolean(raw: unknown, fieldName: string, warnings: string[]): bool
 		return undefined;
 	}
 	return raw;
-}
-
-function mergeDelegationBlock(
-	target: DelegationBlockConfig,
-	raw: unknown,
-	sourceLabel: string,
-	warnings: string[],
-): void {
-	if (!isRecord(raw)) {
-		warnings.push(`${sourceLabel}: block must be a JSON object`);
-		return;
-	}
-	const waitForSubagents = mergeBoolean(raw.waitForSubagents, `${sourceLabel}: block.waitForSubagents`, warnings);
-	if (waitForSubagents !== undefined) target.waitForSubagents = waitForSubagents;
 }
 
 function mergeRoleOverride(
@@ -490,7 +466,13 @@ function mergeDelegationLayer(
 	if (reclassifyRefill !== undefined) target.discoveryReclassifyRefill = reclassifyRefill;
 
 	if (rawLayer.block !== undefined) {
-		mergeDelegationBlock(target.block, rawLayer.block, sourceLabel, warnings);
+		// Ticket 08 / F4: `block` is not a delegation key. The top-level `block`
+		// of `.pi/orchestrator.json` is owned by the gate config (config.ts), the
+		// single effective path; a `block` inside a delegation layer is inert, so
+		// it is rejected with a warning instead of silently accepted.
+		warnings.push(
+			`${sourceLabel}: block is not a delegation key (the top-level block of ${GATE_CONFIG_BASENAME} is owned by the gate config); ignoring it`,
+		);
 	}
 
 	const steerThreshold = mergePositiveInt(
@@ -585,9 +567,9 @@ export function readDelegationConfig(
 					if (parsed[DELEGATION_SECTION] !== undefined) {
 						mergeDelegationLayer(config, parsed[DELEGATION_SECTION], `${projectPath}#${DELEGATION_SECTION}`, warnings);
 					}
-					if (parsed.block !== undefined) {
-						mergeDelegationBlock(config.block, parsed.block, projectPath, warnings);
-					}
+					// The project file's top-level `block` is deliberately NOT merged
+					// here (ticket 08 / F4): the gate config (config.ts) owns it, so
+					// that top-level block is the single effective path.
 				}
 			}
 		}
@@ -687,6 +669,7 @@ export function createDelegationState(): DelegationState {
 		directBypass: false,
 		promptHasModelMention: false,
 		editedFilesThisTurn: new Set<string>(),
+		editedLinesThisTurn: 0,
 		softWarnedRules: new Set<SoftFirstRule>(),
 		steerCounts: new Map<string, number>(),
 		countedSteerToolCallIds: new Set<string>(),
@@ -711,6 +694,7 @@ export function resetTurnCounters(state: DelegationState): void {
 	state.discoveryCount = 0;
 	state.discoveryReclassifyRefillUsed = false;
 	state.editedFilesThisTurn.clear();
+	state.editedLinesThisTurn = 0;
 	state.softWarnedRules.clear();
 	state.steerCounts.clear();
 	state.countedSteerToolCallIds.clear();
@@ -877,6 +861,7 @@ export function evaluateParentWrite(
 
 	if (state.escalationUnlocked) {
 		if (info.path) state.editedFilesThisTurn.add(info.path);
+		state.editedLinesThisTurn += info.changedLines;
 		return { allowed: true, path: info.path, changedLines: info.changedLines };
 	}
 
@@ -884,6 +869,7 @@ export function evaluateParentWrite(
 		const reason = 'Parent cannot invoke `write` directly. Delegate file creation/rewrites to subagent({ role: "coder", task: "..." }).';
 		if (softFirstWarnOnce(state, config, "write")) {
 			if (info.path) state.editedFilesThisTurn.add(info.path);
+			state.editedLinesThisTurn += info.changedLines;
 			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
 		}
 		return {
@@ -907,6 +893,7 @@ export function evaluateParentWrite(
 		const reason = `Parent cannot edit unread file "${info.path}". Read it first or delegate to subagent({ role: "coder", task: "..." }).`;
 		if (softFirstWarnOnce(state, config, "edit-unread")) {
 			state.editedFilesThisTurn.add(info.path);
+			state.editedLinesThisTurn += info.changedLines;
 			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
 		}
 		return {
@@ -921,6 +908,27 @@ export function evaluateParentWrite(
 		const reason = `Parent edit to "${info.path}" changes ${info.changedLines} lines (cap: ${config.maxEditLines}). Delegate larger edits to subagent({ role: "coder", task: "..." }).`;
 		if (softFirstWarnOnce(state, config, "edit-lines")) {
 			state.editedFilesThisTurn.add(info.path);
+			state.editedLinesThisTurn += info.changedLines;
+			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
+		}
+		return {
+			allowed: false,
+			path: info.path,
+			changedLines: info.changedLines,
+			reason,
+		};
+	}
+
+	// Spec R2 (ticket 08): `maxEditLines` also bounds the per-turn TOTAL across
+	// the edited files, checked together with the distinct-file count below and
+	// layered under the same R1 warn-once rule ("edit-lines"): the first
+	// line-cap offense of the turn warns + steers, the second hard-denies.
+	const turnTotalLines = state.editedLinesThisTurn + info.changedLines;
+	if (turnTotalLines > config.maxEditLines) {
+		const reason = `Parent edit to "${info.path}" adds ${info.changedLines} changed line(s); this turn's total would be ${turnTotalLines} (cap: ${config.maxEditLines} total across up to ${config.maxEditedFilesPerTurn} files per turn). Delegate larger edits to subagent({ role: "coder", task: "..." }).`;
+		if (softFirstWarnOnce(state, config, "edit-lines")) {
+			state.editedFilesThisTurn.add(info.path);
+			state.editedLinesThisTurn = turnTotalLines;
 			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
 		}
 		return {
@@ -935,6 +943,7 @@ export function evaluateParentWrite(
 		const reason = `Parent can edit at most ${config.maxEditedFilesPerTurn} file(s) per turn (already touched: ${[...state.editedFilesThisTurn].join(", ")}). Delegate multi-file edits to subagent({ role: "coder", task: "..." }).`;
 		if (softFirstWarnOnce(state, config, "edit-files")) {
 			state.editedFilesThisTurn.add(info.path);
+			state.editedLinesThisTurn += info.changedLines;
 			return { allowed: true, path: info.path, changedLines: info.changedLines, warning: reason };
 		}
 		return {
@@ -947,6 +956,7 @@ export function evaluateParentWrite(
 
 	// Reserve path immediately on allow so parallel tool calls in the same turn are caught.
 	state.editedFilesThisTurn.add(info.path);
+	state.editedLinesThisTurn += info.changedLines;
 	return { allowed: true, path: info.path, changedLines: info.changedLines };
 }
 
@@ -2389,8 +2399,8 @@ export function formatDelegationSection(state: DelegationState, config: Delegati
 		formatModeDirective(state.turnMode, state.discoveryBudget),
 		"",
 		"**Role split:**",
-		`- **Handle directly (orchestrator):** conversation, requirement playback, clarifying questions, architecture decisions, task breakdown, short read-only inspection within the discovery budget (\`read\`/\`grep\`/\`find\`/\`ls\`; read-only shell \`ls\`, \`wc\`, \`git status|diff|log|show|rev-parse|branch|merge-base|describe|fetch\`, \`gh auth status|pr|run|issue|release\` — single simple commands only: no \`&&\`, \`||\`, \`;\`, subshells \`(...)\`, redirects \`>\`/\`<\`, or pipes other than \`| head|tail|wc|cat\`; split into separate calls or delegate to \`explore\` otherwise), reviewing subagent diffs/output (and recording main-model reviews via \`${RECORD_REVIEW_TOOL}\` after diff inspection), and tiny surgical \`edit\`s (≤${config.maxEditLines} changed lines on an already-\`read\` file, max ${config.maxEditedFilesPerTurn} file/turn, no \`write\`).`,
-		`- **Delegate by default (\`subagent\`):** \`explore\` (broad/parallel codebase discovery), \`research\` (docs/external references), \`coder\` (implementation, file creation/\`write\`, multi-file or >${config.maxEditLines}-line edits, tests/lint/build without long-lived servers/watchers), \`reviewer\` (independent diff review at ≥${config.reviewThresholdFiles} non-doc files or ≥${config.reviewThresholdLines} changed lines), \`security-reviewer\` (vulnerability audits and \`/security-review\`).`,
+		`- **Handle directly (orchestrator):** conversation, requirement playback, clarifying questions, architecture decisions, task breakdown, short read-only inspection within the discovery budget (\`read\`/\`grep\`/\`find\`/\`ls\`; read-only shell \`ls\`, \`wc\`, \`git status|diff|log|show|rev-parse|branch|merge-base|describe|fetch\`, \`gh auth status|pr|run|issue|release\` — single simple commands only: no \`&&\`, \`||\`, \`;\`, subshells \`(...)\`, redirects \`>\`/\`<\`, or pipes other than \`| head|tail|wc|cat\`; split into separate calls or delegate to \`explore\` otherwise), reviewing subagent diffs/output (and recording main-model reviews via \`${RECORD_REVIEW_TOOL}\` after diff inspection), and tiny surgical \`edit\`s (≤${config.maxEditLines} changed lines total across up to ${config.maxEditedFilesPerTurn} files per turn, on \`read\` files, no \`write\`).`,
+		`- **Delegate by default (\`subagent\`):** \`explore\` (broad/parallel codebase discovery), \`research\` (docs/external references), \`coder\` (implementation, file creation/\`write\`, over-budget edits, tests/lint/build without long-lived servers/watchers), \`reviewer\` (independent diff review at ≥${config.reviewThresholdFiles} non-doc files or ≥${config.reviewThresholdLines} changed lines), \`security-reviewer\` (vulnerability audits and \`/security-review\`).`,
 		"",
 		"**Configured roles:**",
 		...roleLines,
@@ -2413,7 +2423,7 @@ export function formatDelegationStatus(
 	const lastReviewNote = state.lastMainReview ? `, lastMainReview=${state.lastMainReview.verdict}` : "";
 	const lines = [
 		`Delegation mode: ${config.mode}`,
-		`Turn: mode=${state.turnMode}, directBypass=${state.directBypass}, discovery=${state.discoveryCount}/${state.discoveryBudget}, editedFilesThisTurn=${state.editedFilesThisTurn.size}, escalationUnlocked=${state.escalationUnlocked}, settleBlocks=${state.settleBlocksThisTurn}/${config.settleAttemptCap}`,
+		`Turn: mode=${state.turnMode}, directBypass=${state.directBypass}, discovery=${state.discoveryCount}/${state.discoveryBudget}, editedFilesThisTurn=${state.editedFilesThisTurn.size}, editedLinesThisTurn=${state.editedLinesThisTurn}/${config.maxEditLines}, escalationUnlocked=${state.escalationUnlocked}, settleBlocks=${state.settleBlocksThisTurn}/${config.settleAttemptCap}`,
 		`Gates: testsRequired=${state.testsRequired} (verified=${state.testsVerified}), reviewRequired=${state.reviewRequired} (verified=${state.reviewVerified}), dirtyFiles=${state.dirtyReviewFiles.size}, dirtyLines=${state.dirtyReviewLines}${lastReviewNote}`,
 		`Pending gates: ${gate.pending.length > 0 ? gate.pending.join(", ") : "none"}`,
 		"Roles:",

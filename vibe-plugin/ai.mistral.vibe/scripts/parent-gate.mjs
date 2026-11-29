@@ -4,7 +4,9 @@
 // this session" rule. The main session is the orchestrator: in `enforce` mode
 // (the default when unconfigured) `write_file` is denied outright and `edit`
 // is allowed only on files read this session, at most maxEditedFilesPerTurn
-// files per turn and maxEditLines changed lines; shell tools are limited to
+// files per turn and maxEditLines changed lines IN TOTAL across those files
+// per turn (spec R2 as shipped by ticket 08: a per-turn cumulative budget,
+// not a per-edit one); shell tools are limited to
 // the read-only allowlist (lib/shell.mjs, kept from the tested gate) plus
 // `git add … && git commit …` bookkeeping, and process_start is denied. With
 // `softFirstOffense` (default on, spec R1) the FIRST violation of a given rule
@@ -110,6 +112,7 @@ function main(payload) {
 			const info = extractEditInfo(short, input, cwd);
 			if (turn.editUnlocked) {
 				if (info.path && !turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+				turn.editedLines += info.changedLines;
 				return { action: "allow" };
 			}
 			if (!info.path) return { action: "refuse", reason: "Parent edit requires a target file path." };
@@ -118,6 +121,7 @@ function main(payload) {
 				const soft = softWarnOnce(turn, "edit-unread", reason);
 				if (soft) {
 					if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+					turn.editedLines += info.changedLines;
 					return soft;
 				}
 				return { action: "refuse", reason };
@@ -129,6 +133,25 @@ function main(payload) {
 				const soft = softWarnOnce(turn, "edit-lines", reason);
 				if (soft) {
 					if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+					turn.editedLines += info.changedLines;
+					return soft;
+				}
+				return { action: "refuse", reason };
+			}
+			// Spec R2 (ticket 08): maxEditLines also bounds the per-turn TOTAL across
+			// the edited files, checked together with the distinct-file count below
+			// and layered under the same R1 warn-once rule ("edit-lines"): the first
+			// line-cap offense of the turn warns + steers, the second hard-denies.
+			const turnTotalLines = turn.editedLines + info.changedLines;
+			if (turnTotalLines > config.maxEditLines) {
+				const reason =
+					`Parent edit to "${info.path}" adds ${info.changedLines} changed line(s); this turn's total would be ${turnTotalLines} ` +
+					`(cap: ${config.maxEditLines} total across up to ${config.maxEditedFilesPerTurn} files per turn). ` +
+					"Delegate larger edits to my-agent-vibe:coder.";
+				const soft = softWarnOnce(turn, "edit-lines", reason);
+				if (soft) {
+					if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+					turn.editedLines = turnTotalLines;
 					return soft;
 				}
 				return { action: "refuse", reason };
@@ -140,6 +163,7 @@ function main(payload) {
 				const soft = softWarnOnce(turn, "edit-files", reason);
 				if (soft) {
 					if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+					turn.editedLines += info.changedLines;
 					return soft;
 				}
 				return { action: "refuse", reason };
@@ -148,6 +172,7 @@ function main(payload) {
 			// same turn are caught. Guarded: re-editing the same file must not
 			// double-count against the maxEditedFilesPerTurn budget (pi uses a Set).
 			if (!turn.editedFiles.includes(info.path)) turn.editedFiles.push(info.path);
+			turn.editedLines += info.changedLines;
 			return { action: "allow" };
 		}
 
@@ -163,6 +188,8 @@ function main(payload) {
 					cwd,
 				);
 				if (abs && !turn.editedFiles.includes(abs)) turn.editedFiles.push(abs);
+				const info = extractEditInfo(short, input, cwd);
+				turn.editedLines += info.changedLines;
 				return soft;
 			}
 			return { action: "refuse", reason };

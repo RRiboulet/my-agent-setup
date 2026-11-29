@@ -11,6 +11,9 @@
 //     "turnId": "turn-…",            // the turn the `turn` block belongs to
 //     "turn": {                       // reset whenever turnId changes
 //       "editedFiles": ["/abs/…"],    // files the parent gate let through this turn
+//       "editedLines": 0,             // cumulative changed lines across those files
+//                                     // this turn (spec R2 ticket 08: maxEditLines
+//                                     // is a per-turn TOTAL, not per edit)
 //       "warnedRules": ["write", …],  // rules already soft-warned this turn (spec
 //                                     // R1: warn-once per rule per turn)
 //       "steerCount": 0,              // agents.* steers this turn
@@ -59,6 +62,7 @@ export function sessionStatePath(sessionId) {
 function freshTurn() {
 	return {
 		editedFiles: [],
+		editedLines: 0,
 		warnedRules: [],
 		steerCount: 0,
 		editUnlocked: false,
@@ -91,6 +95,7 @@ export function ensureTurn(state, turnId) {
 	if (!state.turn || typeof state.turn !== "object") state.turn = freshTurn();
 	// Turn blocks written by an older plugin version may lack newer fields.
 	if (!Array.isArray(state.turn.warnedRules)) state.turn.warnedRules = [];
+	if (typeof state.turn.editedLines !== "number") state.turn.editedLines = 0;
 	return state.turn;
 }
 

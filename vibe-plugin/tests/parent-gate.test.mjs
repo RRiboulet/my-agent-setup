@@ -98,7 +98,7 @@ test("edit on files not read this session: first unread edit warns (R1), the sec
 	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")));
 });
 
-test("R2 edit line cap and file cap (default 2 files / 20 lines): R1 soft first offense per rule, then deny", () => {
+test("R2 edit line cap and file cap (default 2 files / 20 lines per turn in total): R1 soft first offense per rule, then deny", () => {
 	const fx = fixture("edit-caps", { config: ENFORCE });
 	hook(fx, GATE, readPayload("src/a.ts"));
 	hook(fx, GATE, readPayload("src/b.ts"));
@@ -110,13 +110,17 @@ test("R2 edit line cap and file cap (default 2 files / 20 lines): R1 soft first 
 	assert.equal(overLine.json.decision, undefined, "first over-line edit warns");
 	assert.match(overLine.json.system_message, /21 lines \(cap: 20\)/);
 	denied(hook(fx, GATE, editPayload("src/b.ts", "old", big)), /21 lines \(cap: 20\)/, "second over-line edit denies");
+	// F1 (ticket 08): the turn's line total is already over the cap and the
+	// edit-lines warn-once is spent, so even a re-edit of the same file denies
+	denied(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), /my-agent-vibe:coder/, "the per-turn total is spent: further edits deny");
 
-	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), "same file again is within the caps");
-	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y")), "R2: a 2nd file within the 20-line budget is allowed silently");
-	const overFile = hook(fx, GATE, editPayload("src/c.ts", "x", "y"));
+	// A fresh turn resets both budgets: 2 files within the 20-line total are silent.
+	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b"), { turn_id: "turn-2" }), "turn-2: same file within the caps");
+	allowed(hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-2" }), "R2: a 2nd file within the 20-line turn total is allowed silently");
+	const overFile = hook(fx, GATE, editPayload("src/c.ts", "x", "y"), { turn_id: "turn-2" });
 	assert.equal(overFile.json.decision, undefined, "the 3rd file is the file-cap first offense: warns");
 	assert.match(overFile.json.system_message, /at most 2 file\(s\) per turn/);
-	denied(hook(fx, GATE, editPayload("src/d.ts", "x", "y")), /at most 2 file/, "a further file in the turn denies");
+	denied(hook(fx, GATE, editPayload("src/d.ts", "x", "y"), { turn_id: "turn-2" }), /at most 2 file/, "a further file in the turn denies");
 });
 
 test("the caps are configurable (maxEditedFilesPerTurn, maxEditLines)", () => {
@@ -166,6 +170,46 @@ test("the file cap and its warn-once reset on a new turn", () => {
 	const capped2 = hook(fx, GATE, editPayload("src/d.ts", "x", "y"), { turn_id: "turn-2" });
 	assert.equal(capped2.json.decision, undefined, "the warn-once is fresh again in turn-2");
 	assert.match(capped2.json.system_message, /at most 2 file/);
+});
+
+// --- F1 (ticket 08): maxEditLines is a per-turn TOTAL across the edited files ---
+
+test("F1 (ticket 08): two 15-line edits on read files in one turn — the 2nd is the R1 line-cap warn + proceed, further overflow denies to coder; resets on a new turn; the single-edit cap still applies", () => {
+	const fx = fixture("f1-cumulative", { config: ENFORCE });
+	for (const f of ["src/a.ts", "src/b.ts", "src/c.ts"]) hook(fx, GATE, readPayload(f));
+	const old15 = Array.from({ length: 15 }, (_, i) => `old ${i}`).join("\n");
+	const new15 = Array.from({ length: 15 }, (_, i) => `new ${i}`).join("\n");
+
+	allowed(hook(fx, GATE, editPayload("src/a.ts", old15, new15)), "the first 15-line edit is within the 20-line per-turn total");
+	const second = hook(fx, GATE, editPayload("src/b.ts", old15, new15));
+	assert.equal(second.json.decision, undefined, "R1: the cumulative overflow (30 > 20) warns and proceeds");
+	assert.match(second.json.system_message, /30/);
+	assert.match(second.json.system_message, /cap: 20/);
+	assert.match(second.json.system_message, /total/);
+	assert.match(second.json.system_message, /my-agent-vibe:coder/);
+	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /my-agent-vibe:coder/, "further overflow hard-denies (even 1 line on a 3rd file)");
+	denied(hook(fx, GATE, editPayload("src/a.ts", "x", "y")), /my-agent-vibe:coder/, "re-editing a touched file also overflows the turn total");
+
+	// A new turn resets the accumulator.
+	allowed(hook(fx, GATE, editPayload("src/c.ts", old15, new15), { turn_id: "turn-2" }), "a fresh turn starts with a clean 20-line total");
+
+	// The single-edit cap still bounds one edit.
+	const big = Array.from({ length: 21 }, (_, i) => `l${i}`).join("\n");
+	const over1 = hook(fx, GATE, editPayload("src/a.ts", "old", big), { turn_id: "turn-3" });
+	assert.equal(over1.json.decision, undefined, "a 21-line single edit warns (R1)");
+	assert.match(over1.json.system_message, /21 lines \(cap: 20\)/);
+	denied(hook(fx, GATE, editPayload("src/b.ts", "old", big), { turn_id: "turn-3" }), /21 lines \(cap: 20\)/, "the second over-line edit denies");
+});
+
+test("F1 (ticket 08): softFirstOffense: false hard-denies the first cumulative overflow", () => {
+	const fx = fixture("f1-hard", { config: { delegation: { mode: "enforce", softFirstOffense: false } } });
+	hook(fx, GATE, readPayload("src/a.ts"));
+	hook(fx, GATE, readPayload("src/b.ts"));
+	const old15 = Array.from({ length: 15 }, (_, i) => `old ${i}`).join("\n");
+	const new15 = Array.from({ length: 15 }, (_, i) => `new ${i}`).join("\n");
+	allowed(hook(fx, GATE, editPayload("src/a.ts", old15, new15)));
+	denied(hook(fx, GATE, editPayload("src/b.ts", old15, new15)), /30/, "soft off: the cumulative overflow denies immediately");
+	denied(hook(fx, GATE, editPayload("src/b.ts", old15, new15)), /my-agent-vibe:coder/);
 });
 
 test("two steer tools (message/interrupt/resume) unlock editing; agents_spawn does not count", () => {
@@ -307,7 +351,7 @@ test("R1: first write_file in a turn proceeds with a system_message steering war
 	assert.equal(second.json.system_message, undefined, "the hard deny carries no extra note");
 });
 
-test("R1: per-rule independence — one warned write AND one warned unread edit AND one warned over-line edit AND one warned over-file-cap edit in the same turn", () => {
+test("R1: per-rule independence — one warned write AND one warned unread edit AND one warned over-file-cap edit AND one warned over-line edit in the same turn", () => {
 	const fx = fixture("r1-rules", { config: ENFORCE });
 	hook(fx, GATE, readPayload("src/a.ts"));
 	hook(fx, GATE, readPayload("src/b.ts"));
@@ -323,19 +367,21 @@ test("R1: per-rule independence — one warned write AND one warned unread edit 
 	assert.equal(u.json.decision, undefined);
 	assert.match(u.json.system_message, /unread file/);
 
-	const l = hook(fx, GATE, editPayload("src/a.ts", "old", big));
-	assert.equal(l.json.decision, undefined);
-	assert.match(l.json.system_message, /21 lines \(cap: 20\)/);
-
-	const f = hook(fx, GATE, editPayload("src/b.ts", "x", "y"));
+	// a.ts is the 3rd distinct file (w.ts and unread.ts reserved their paths): file-cap first offense warns
+	// (taken while the per-turn line total is still low — F1 makes maxEditLines a per-turn TOTAL)
+	const f = hook(fx, GATE, editPayload("src/a.ts", "x", "y"));
 	assert.equal(f.json.decision, undefined, "file-cap first offense warns too");
 	assert.match(f.json.system_message, /at most 2 file/);
+
+	const l = hook(fx, GATE, editPayload("src/b.ts", "old", big));
+	assert.equal(l.json.decision, undefined);
+	assert.match(l.json.system_message, /21 lines \(cap: 20\)/);
 
 	// every rule has now warned once this turn: the same rules deny
 	denied(hook(fx, GATE, writePayload("src/w2.ts")), /Delegation is enforced/);
 	denied(hook(fx, GATE, editPayload("src/unread2.ts", "a", "b")), /unread file/);
 	denied(hook(fx, GATE, editPayload("src/c.ts", "old", big)), /21 lines \(cap: 20\)/);
-	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /at most 2 file/);
+	denied(hook(fx, GATE, editPayload("src/c.ts", "x", "y")), /my-agent-vibe:coder/, "the per-turn line total is spent: further edits deny");
 });
 
 test("R1: the warn-once state resets on a new turn", () => {
