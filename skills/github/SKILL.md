@@ -43,7 +43,9 @@ Use the `gh` CLI to interact with GitHub. Always specify `--repo owner/repo` whe
        host-side value serves every container without a shared mount.
        `GH_CONFIG_DIR=/home/vscode/.pi/gh` holds only gh's non-secret config on
        this container's private pi volume. `/home/vscode` itself is
-       container-local and is discarded.
+       container-local and is discarded. (Vibe: same pattern — `GH_TOKEN`
+       arrives via `containerEnv` from the devc env file, and gh's config
+       belongs on a private volume, never in the image or repo.)
      - One-time setup, run by the human (it needs a browser):
          gh auth login --hostname github.com --git-protocol https --web
      - Check *where* the token comes from before trusting a login:

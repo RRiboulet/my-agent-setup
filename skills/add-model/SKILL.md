@@ -1,11 +1,11 @@
 ---
 name: add-model
-description: "Add or fix a model in the opencode-go provider. Use when: a model is missing or stale; shows as non-reasoning; or has wrong or missing thinking levels."
+description: "Add or fix a model in the pi harness's opencode-go provider. Use when: a model is missing or stale; shows as non-reasoning; or has wrong or missing thinking levels. pi harness only — Vibe models live in its config, not a provider extension."
 ---
 
 # Manually adding / fixing a model in the opencode-go provider
 
-> **Harness note:** Specific to the pi harness's `.pi/extensions/opencode-go-provider/` extension; not used on Copilot CLI.
+> **Harness note:** Specific to the pi harness's `.pi/extensions/opencode-go-provider/` extension; not used on Copilot CLI. No Vibe role either — models live in Vibe's config (`[[models]]`/`[[providers]]`), not a provider extension.
 
 Use this skill when a model in the OpenCode Go provider is missing, shows up as
 non-reasoning, or has the wrong/missing thinking levels (e.g. `beam-free`

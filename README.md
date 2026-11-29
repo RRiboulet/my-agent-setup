@@ -118,20 +118,20 @@ node --test tools/branch-base.test.mjs
 
 | Skill | What it does, and when to reach for it |
 |---|---|
-| [`/handoff`](skills/handoff/SKILL.md) | User-invoked /handoff (pi: /skill:handoff): compact the session into a handoff document for a fresh agent. |
-| [`/implement`](skills/implement/SKILL.md) | User-invoked /implement (pi: /skill:implement): build a spec, ticket, ticket set, or plan end to end in small verified units. |
-| [`/implement-spec`](skills/implement-spec/SKILL.md) | User-invoked /implement-spec (pi: /skill:implement-spec): execute a multi-ticket spec in parallel worktrees by ready frontier. |
-| [`/recall`](skills/recall/SKILL.md) | User-invoked /recall (pi: /skill:recall): rebuild working context from recent sessions, git, and PRs into a brief. |
-| [`/teach`](skills/teach/SKILL.md) | User-invoked /teach (pi: /skill:teach): teach a topic across sessions in a stateful workspace of lessons and records. |
-| [`/to-spec`](skills/to-spec/SKILL.md) | User-invoked /to-spec (pi: /skill:to-spec): turn the conversation into a written spec with test seams and acceptance criteria. |
-| [`/to-tickets`](skills/to-tickets/SKILL.md) | User-invoked /to-tickets (pi: /skill:to-tickets): break a spec or plan into vertical-slice tickets with blocked-by edges. |
-| [`/verify-app`](skills/verify-app/SKILL.md) | User-invoked /verify-app (pi: /skill:verify-app): create or audit a project-local E2E verification skill that drives the real app. |
+| [`/handoff`](skills/handoff/SKILL.md) | User-invoked /handoff (pi: /skill:handoff): compact the session into a handoff document for a fresh agent. (vibe: /handoff) |
+| [`/implement`](skills/implement/SKILL.md) | User-invoked /implement (pi: /skill:implement): build a spec, ticket, ticket set, or plan end to end in small verified units. (vibe: /implement) |
+| [`/implement-spec`](skills/implement-spec/SKILL.md) | User-invoked /implement-spec (pi: /skill:implement-spec): execute a multi-ticket spec in parallel worktrees by ready frontier. (vibe: /implement-spec) |
+| [`/recall`](skills/recall/SKILL.md) | User-invoked /recall (pi: /skill:recall): rebuild working context from recent sessions, git, and PRs into a brief. (vibe: /recall) |
+| [`/teach`](skills/teach/SKILL.md) | User-invoked /teach (pi: /skill:teach): teach a topic across sessions in a stateful workspace of lessons and records. (vibe: /teach) |
+| [`/to-spec`](skills/to-spec/SKILL.md) | User-invoked /to-spec (pi: /skill:to-spec): turn the conversation into a written spec with test seams and acceptance criteria. (vibe: /to-spec) |
+| [`/to-tickets`](skills/to-tickets/SKILL.md) | User-invoked /to-tickets (pi: /skill:to-tickets): break a spec or plan into vertical-slice tickets with blocked-by edges. (vibe: /to-tickets) |
+| [`/verify-app`](skills/verify-app/SKILL.md) | User-invoked /verify-app (pi: /skill:verify-app): create or audit a project-local E2E verification skill that drives the real app. (vibe: /verify-app) |
 
 ### Model-invoked — 24: you can type `/skill:<name>`, and the agent loads one itself when its description matches
 
 | Skill | What it does, and when to reach for it |
 |---|---|
-| [`add-model`](skills/add-model/SKILL.md) | Add or fix a model in the opencode-go provider. Use when: a model is missing or stale; shows as non-reasoning; or has wrong or missing thinking levels. |
+| [`add-model`](skills/add-model/SKILL.md) | Add or fix a model in the pi harness's opencode-go provider. Use when: a model is missing or stale; shows as non-reasoning; or has wrong or missing thinking levels. pi harness only — Vibe models live in its config, not a provider extension. |
 | [`architect`](skills/architect/SKILL.md) | Design the shape of a change before coding: sketch two distinct interfaces, cut pass-throughs, keep one owner per state. Use when: designing a module or feature, reshaping a boundary, or choosing between abstractions. |
 | [`benchmark-checklist`](skills/benchmark-checklist/SKILL.md) | Vet a performance measurement (limiter, tuning, physical limits, errors, repeatability, relevance, real work) before reporting. Use when: running a benchmark, claiming a speedup or regression, or comparing speed. |
 | [`blast-radius`](skills/blast-radius/SKILL.md) | Find what a change could break beyond its diff, and prove the safety invariant with real code. Use when: crossing module boundaries; changing public APIs, schemas, wire formats, configs, persistence, or concurrency; or touching many files. |
@@ -143,8 +143,8 @@ node --test tools/branch-base.test.mjs
 | [`idempotent-operations`](skills/idempotent-operations/SKILL.md) | Design state-changing operations to converge regardless of retries or partial crashes. Use when: writing retries, queues, webhooks, background jobs, CLI commands, setup scripts, or data migrations. |
 | [`in-your-own-words`](skills/in-your-own-words/SKILL.md) | Play back the goal, success condition, scope, and risky assumptions before building. Use when: a request changes behavior, spans multiple files, is ambiguous, or involves state transitions, retries, or migrations. |
 | [`interrogate`](skills/interrogate/SKILL.md) | Run an adversarial break-the-change audit that proves concrete failures by executing code, skipping style. Use when: asked to red-team or stress-test a change; or before merging high-risk auth, security, concurrency, or migration code. |
-| [`librarian`](skills/librarian/SKILL.md) | Cache and refresh remote git repositories under the pi agent dir so later references reuse a local checkout. Use when: the user points you to a remote git repository as reference; or you encounter one through other means. |
-| [`native-web-search`](skills/native-web-search/SKILL.md) | Trigger native web search. Use when: you need quick internet research with concise summaries and full source URLs. |
+| [`librarian`](skills/librarian/SKILL.md) | Cache and refresh remote git repositories under the pi agent dir (Vibe: LIBRARIAN_CACHE_ROOT) so later references reuse a local checkout. Use when: the user points you to a remote git repository as reference; or you encounter one through other means. |
+| [`native-web-search`](skills/native-web-search/SKILL.md) | Trigger the pi harness's native web search chain. Use when: you need quick internet research with concise summaries and full source URLs. pi harness only — Vibe ships a web search connector. |
 | [`prevent-recurrence`](skills/prevent-recurrence/SKILL.md) | Turn a repeated correction into an enforced check that fails without it. Use when: the same mistake class is corrected twice; a review, revert or fix shows a known pattern coming back; or a correction needs to stop a class, not one instance. |
 | [`prove-it-works`](skills/prove-it-works/SKILL.md) | Prove a change works before claiming done: verify the real artifact, run the quality gate, inspect the diff, and report evidence. Use when: finishing a coding task, before committing or opening a PR, or asked to verify changes. |
 | [`retro`](skills/retro/SKILL.md) | Improve the repository's harness, checks, and agent instructions after repeated friction, fixing mistakes at the highest durable layer. Use when: asked for a retro; after repeated corrections; or after a milestone exposes tooling or doc gaps. |
