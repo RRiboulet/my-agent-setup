@@ -62,7 +62,7 @@ The nine hooks in `ai.mistral.vibe/hooks.toml` read `.vibe/orchestrator.json` (p
 - **Reserve locks** — `delegation-reserve-lock.mjs` (`pre_tool` on write/edit): a write to a path reserved by another live session is refused, holder named; heartbeats live under `<git rev-parse --git-common-dir>/vibe-locks/`; `workspace.reserveOverride: true` is the escape hatch.
 - **Commit gate + settle verify** — `delegation-commit-gate.mjs` (`pre_tool` on commit/push/`gh pr`) requires a verify marker newer than the last edit when `verification.command` is configured; `delegation-settle-verify.mjs` (`post_agent`) runs that command at each settle and writes the marker on success.
 
-All hooks **fail open** — missing state, parse errors, unreadable dirs mean allow — the same policy as the `pi` settlement gate they port. Cross-call state lives in `PLUGIN_DATA` (session/turn) or the git common dir (`vibe-locks/`). Vibe budgets `post_llm` + `post_agent` denials at **3 per turn**, the analog of the `pi` gate's `attemptCap: 3`.
+All hooks **fail open** — missing state, parse errors, unreadable dirs mean allow — the same policy as the `pi` settlement gate they port. A guardrail hook error (parent gate, loop breaker, reserve lock, commit gate, settle verify) also records a once-per-session degradation notice in `PLUGIN_DATA` and surfaces it as a `system_message` naming the degraded guardrail; the gated action still proceeds. Cross-call state lives in `PLUGIN_DATA` (session/turn) or the git common dir (`vibe-locks/`). Vibe budgets `post_llm` + `post_agent` denials at **3 per turn**, the analog of the `pi` gate's `attemptCap: 3`.
 
 Children's `bash` calls follow the session approval policy; for long autonomous runs cycle the approval policy (Shift+Tab → auto-approve).
 

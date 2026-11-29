@@ -11,15 +11,19 @@
 // (written by delegation-direct) bypasses the guardrails for that turn only.
 // Subagents (parent_session_id set) are never gated. `warn` emits a
 // system_message only; `off` passes. Cross-call state lives in PLUGIN_DATA
-// keyed by session/turn. Any error fails open.
+// keyed by session/turn. Any error fails open (the gated action proceeds) and
+// is recorded as a once-per-session degradation notice naming this guardrail
+// (spec R5).
 import { loadConfig } from "./lib/config.mjs";
 import { extractEditInfo, normalizeFilePath } from "./lib/editinfo.mjs";
 import { PROCESS_START, SHELL_TOOLS, isAllowedShellCommand } from "./lib/shell.mjs";
 import { allow, cwdOf, deny, isAgentsTool, isSteerTool, isSubagent, note, readStdinJson, shortTool } from "./lib/hookio.mjs";
-import { withSessionState } from "./lib/state.mjs";
+import { guardedSessionState, recordDegradation } from "./lib/state.mjs";
 
 const WRITE_TOOL = "write_file";
 const EDIT_TOOL = "edit";
+/** Guardrail id for the R5 fail-open degradation notice. */
+const GUARDRAIL = "parent-gate";
 
 const payload = readStdinJson();
 if (!payload) allow();
@@ -27,7 +31,10 @@ if (!payload) allow();
 try {
 	main(payload);
 } catch {
-	// fail open: a hook error must never trap the session
+	// fail open: a hook error must never trap the session — but record and
+	// surface the degradation once per session (spec R5)
+	const notice = recordDegradation(String(payload.session_id ?? "unknown"), payload.turn_id ?? null, GUARDRAIL);
+	if (notice) note(notice);
 }
 allow();
 
@@ -49,9 +56,10 @@ function main(payload) {
 				typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
 			const abs = normalizeFilePath(raw, cwd);
 			if (abs) {
-				withSessionState(sessionId, turnId, (state) => {
+				const { notice } = guardedSessionState(sessionId, turnId, GUARDRAIL, (state) => {
 					if (!state.readFiles.includes(abs)) state.readFiles.push(abs);
 				});
+				if (notice) note(notice);
 			}
 		}
 		return;
@@ -66,17 +74,18 @@ function main(payload) {
 	// always allowed.
 	if (isAgentsTool(tool)) {
 		if (config.mode === "enforce" && isSteerTool(tool)) {
-			withSessionState(sessionId, turnId, (state, turn) => {
+			const { notice } = guardedSessionState(sessionId, turnId, GUARDRAIL, (state, turn) => {
 				turn.steerCount += 1;
 				if (turn.steerCount >= config.steerUnlockThreshold) turn.editUnlocked = true;
 			});
+			if (notice) note(notice);
 		}
 		return;
 	}
 
 	// One lock acquisition computes the whole decision and mutates the turn
 	// state, so parallel tool calls in one turn are serialized correctly.
-	const { result: decision } = withSessionState(sessionId, turnId, (state, turn) => {
+	const { result: decision, notice } = guardedSessionState(sessionId, turnId, GUARDRAIL, (state, turn) => {
 		// A !direct marker (set by delegation-direct for this turn) bypasses the
 		// parent guardrails only — never the reserve locks or the commit gate,
 		// which are separate hooks.
@@ -154,6 +163,8 @@ function main(payload) {
 
 		return { action: "allow" };
 	});
+
+	if (notice) note(notice); // R5: once per session; the gated action still proceeds
 
 	if (decision && decision.action === "refuse") {
 		if (config.mode === "warn") note(decision.reason);

@@ -13,6 +13,8 @@
 // exit 0 — every test spawns the script the way the hook runner does.
 
 import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { ENFORCE, OFF, WARN, allowed, denied, fixture, hook, runHook, script } from "./helpers.mjs";
 
@@ -191,4 +193,41 @@ test("a shell payload without a command fails open; out-of-scope tools are untou
 	for (const tool of ["file_system.read_file", "agents_spawn", "vibe.todo", "connector_web_search_search"]) {
 		allowed(hook(fx, GATE, { tool_name: tool, tool_input: {} }), tool);
 	}
+});
+
+// --- R5: fail-open visibility ---------------------------------------------------
+
+test("a hook internal error fails open AND emits exactly one session-level degradation notice naming the guardrail", () => {
+	const fx = fixture("failopen", { config: ENFORCE });
+	// Corrupt the session state so the gate's decision callback throws inside
+	// the state layer (readFiles is not an array): the hook fails open.
+	mkdirSync(join(fx.data, "state"), { recursive: true });
+	writeFileSync(join(fx.data, "state", "sess-main.json"), JSON.stringify({ turnId: "turn-1", turn: {}, readFiles: 5 }));
+
+	// An edit on an unread file is normally DENIED; with the broken state the
+	// gate fails open — no deny decision, the action proceeds — and the first
+	// error surfaces one notice naming the degraded guardrail.
+	const first = hook(fx, GATE, editPayload("src/a.ts", "a", "b"));
+	assert.equal(first.json.decision, undefined, "fail-open: no deny decision, the edit proceeds");
+	assert.match(first.json.system_message, /fail-open/);
+	assert.match(first.json.system_message, /parent gate/, "the notice names the degraded guardrail");
+
+	// The degradation is recorded in the PLUGIN_DATA session state…
+	const state = JSON.parse(readFileSync(join(fx.data, "state", "sess-main.json"), "utf8"));
+	assert.ok(state.degradations["parent-gate"], "recorded in the session state");
+
+	// …so a second error — even on a later turn, the record is session-level —
+	// still fails open but emits no second notice.
+	const second = hook(fx, GATE, editPayload("src/b.ts", "x", "y"), { turn_id: "turn-2" });
+	allowed(second); // exactly one notice: the second error is silent
+	assert.equal(second.json, null);
+});
+
+test("a healthy hook run produces no degradation notice", () => {
+	const fx = fixture("healthy", { config: ENFORCE });
+	const out = hook(fx, GATE, writePayload());
+	denied(out, /Delegation is enforced/);
+	assert.equal(out.json.system_message, undefined, "no notice on a healthy deny");
+	hook(fx, GATE, readPayload("src/a.ts"));
+	allowed(hook(fx, GATE, editPayload("src/a.ts", "a", "b")), "healthy allow is silent");
 });

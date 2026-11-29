@@ -5,12 +5,16 @@
 // PLUGIN_DATA (consumed by delegation-commit-gate) and passes silently, on
 // failure it denies with the output tail — Vibe's shared 3-denials-per-turn
 // budget for post_agent is the attemptCap analog. Not configured → silent.
-// Fails open on hook errors (a crash lets the turn settle); a failing
-// verification command is not a hook error and does deny.
+// Fails open on hook errors (a crash lets the turn settle), which is recorded
+// as a once-per-session degradation notice naming this guardrail (spec R5);
+// a failing verification command is not a hook error and does deny.
 import { spawnSync } from "node:child_process";
 import { loadConfig } from "./lib/config.mjs";
-import { allow, cwdOf, deny, isSubagent, readStdinJson, rootIdOf } from "./lib/hookio.mjs";
-import { withSessionState } from "./lib/state.mjs";
+import { allow, cwdOf, deny, isSubagent, note, readStdinJson, rootIdOf } from "./lib/hookio.mjs";
+import { guardedSessionState, recordDegradation } from "./lib/state.mjs";
+
+/** Guardrail id for the R5 fail-open degradation notice. */
+const GUARDRAIL = "settle-verify";
 
 const TAIL_BYTES = 2_000;
 
@@ -20,7 +24,10 @@ if (!payload) allow();
 try {
 	main(payload);
 } catch {
-	// fail open
+	// fail open — but record and surface the degradation once per session (R5);
+	// the turn still settles
+	const notice = recordDegradation(rootIdOf(payload), payload.turn_id ?? null, GUARDRAIL);
+	if (notice) note(notice);
 }
 allow();
 
@@ -43,9 +50,10 @@ function main(payload) {
 	const timedOut = Boolean(result.error && (result.error.code === "ETIMEDOUT" || result.signal === "SIGTERM"));
 
 	if (!result.error && result.status === 0) {
-		withSessionState(rootIdOf(payload), payload.turn_id ?? null, (state) => {
+		const { notice } = guardedSessionState(rootIdOf(payload), payload.turn_id ?? null, GUARDRAIL, (state) => {
 			state.verifyMarkerAt = Date.now();
 		});
+		if (notice) note(notice);
 		return; // silent pass
 	}
 

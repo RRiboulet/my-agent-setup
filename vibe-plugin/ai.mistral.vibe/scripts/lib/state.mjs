@@ -19,13 +19,20 @@
 //     "readFiles": ["/abs/…"],       // files read this session (post_tool read_file)
 //     "lastEditAt": 0,               // ms timestamp of the last successful write/edit
 //     "verifyMarkerAt": 0,           // ms timestamp of the last successful verification
-//     "loopCalls": ["sig", …]        // signatures of the last ≤ window tool calls
+//     "loopCalls": ["sig", …],       // signatures of the last ≤ window tool calls
+//     "degradations": { "parent-gate": "2026-…Z" }  // session-level (never reset per
+//                                // turn): guardrail id → first fail-open error, R5
 //   }
 //
 // Tool calls inside one LLM turn run concurrently and their hook chains run in
 // parallel, so every read-modify-write goes through `withSessionState`, which
 // serializes on a mkdir lock with a stale-lock takeover; on lock timeout it
 // proceeds unlocked (fail open) rather than blocking the session.
+//
+// R5 (fail-open visibility): when a guardrail hook hits an internal error and
+// fails open, `recordDegradation` / `guardedSessionState` record a one-time
+// per-session entry in `degradations` and return the notice to surface, so
+// enforcement degradation is visible exactly once while the action proceeds.
 
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,6 +68,7 @@ export function defaultState(sessionId) {
 		lastEditAt: 0,
 		verifyMarkerAt: 0,
 		loopCalls: [],
+		degradations: {},
 	};
 }
 
@@ -103,16 +111,18 @@ function acquireLock(lockDir) {
 
 /**
  * Run `fn(state, turn)` against the session's state file under the lock and
- * persist the result. Returns `{ state, result }` where `result` is what `fn`
- * returned; `fn` returning `false` skips the write. Never throws: a state
- * error degrades to fail-open (`{ state: undefined, result: undefined }`).
+ * persist the result. Returns `{ state, result, failed }` where `result` is
+ * what `fn` returned; `fn` returning `false` skips the write. Never throws: a
+ * state error degrades to fail-open (`{ state: undefined, result: undefined,
+ * failed: true }`), and `failed` tells guardrail hooks (via
+ * `guardedSessionState`) that the run silently degraded.
  */
 export function withSessionState(sessionId, turnId, fn) {
 	const file = sessionStatePath(sessionId);
 	try {
 		mkdirSync(dirname(file), { recursive: true });
 	} catch {
-		return { state: undefined, result: undefined };
+		return { state: undefined, result: undefined, failed: true };
 	}
 	const lockDir = `${file}.lock`;
 	const locked = acquireLock(lockDir);
@@ -133,9 +143,9 @@ export function withSessionState(sessionId, turnId, fn) {
 			writeFileSync(tmp, JSON.stringify(state, null, 2));
 			renameSync(tmp, file);
 		}
-		return { state, result };
+		return { state, result, failed: false };
 	} catch {
-		return { state: undefined, result: undefined }; // fail open: never fail the hook run because of state
+		return { state: undefined, result: undefined, failed: true }; // fail open: never fail the hook run because of state
 	} finally {
 		if (locked) {
 			try {
@@ -145,4 +155,68 @@ export function withSessionState(sessionId, turnId, fn) {
 			}
 		}
 	}
+}
+
+// --- R5: fail-open degradation notices ----------------------------------------
+
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Guardrail ids → the names the degradation notice uses (spec R5). */
+const GUARDRAIL_LABELS = {
+	"parent-gate": "parent gate",
+	"loop-breaker": "loop breaker",
+	"reserve-lock": "reserve lock",
+	"commit-gate": "commit gate",
+	"settle-verify": "settle verify",
+};
+
+/**
+ * The session-level notice surfaced once per session when a guardrail hook
+ * hits an internal error and fails open: it names the degraded guardrail and
+ * states that the gated action still proceeded (fail-open is unchanged).
+ */
+export function degradationNotice(guardrail) {
+	const label = GUARDRAIL_LABELS[guardrail] ?? String(guardrail ?? "unknown");
+	return (
+		`Guardrail degraded (fail-open): the delegation ${label} hook hit an internal error, ` +
+		`so the gated action proceeded without its check. The ${label} stays degraded for this session; ` +
+		"this notice is shown once per session."
+	);
+}
+
+/**
+ * R5: record a guardrail fail-open error in the session state (`degradations`)
+ * and return the degradation notice for the hook to emit — `null` when this
+ * guardrail already degraded earlier in the session, so the notice surfaces
+ * exactly once per session per guardrail. Never throws: when the state layer
+ * itself fails open, the notice is still returned (visibility beats
+ * bookkeeping) even though it cannot then be recorded as once-only.
+ */
+export function recordDegradation(sessionId, turnId, guardrail) {
+	const key = String(guardrail ?? "unknown");
+	let already = false;
+	withSessionState(sessionId, turnId, (state) => {
+		if (!isRecord(state.degradations)) state.degradations = {};
+		if (state.degradations[key]) {
+			already = true;
+			return null;
+		}
+		state.degradations[key] = new Date().toISOString();
+		return true;
+	});
+	if (already) return null;
+	return degradationNotice(key);
+}
+
+/**
+ * R5 wrapper for the guardrail hooks: like `withSessionState`, but when the
+ * state layer fails open internally (`failed: true`) it also records the
+ * degradation and returns the once-per-session `notice` for the hook to emit
+ * (`{ state, result, failed, notice }`). The gated action still proceeds — a
+ * crashed hook never denies.
+ */
+export function guardedSessionState(sessionId, turnId, guardrail, fn) {
+	const outcome = withSessionState(sessionId, turnId, fn);
+	if (!outcome.failed) return { ...outcome, notice: null };
+	return { ...outcome, notice: recordDegradation(sessionId, turnId, guardrail) };
 }

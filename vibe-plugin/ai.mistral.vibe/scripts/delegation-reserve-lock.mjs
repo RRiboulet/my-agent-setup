@@ -9,13 +9,19 @@
 // session and its subagents) never conflict. `workspace.reserveOverride: true`
 // in the config is the escape hatch (pi's override action has no Vibe tool
 // surface). workspace.lockScope "repo" compares repo-relative paths.
-// Fails open on any error (including not being in a git repo).
+// Fails open on any error (including not being in a git repo), which is
+// recorded as a once-per-session degradation notice naming this guardrail
+// (spec R5).
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadConfig } from "./lib/config.mjs";
 import { reservationMatches } from "./lib/editinfo.mjs";
-import { allow, cwdOf, deny, readStdinJson, rootIdOf, shortTool } from "./lib/hookio.mjs";
+import { allow, cwdOf, deny, note, readStdinJson, rootIdOf, shortTool } from "./lib/hookio.mjs";
+import { recordDegradation } from "./lib/state.mjs";
+
+/** Guardrail id for the R5 fail-open degradation notice. */
+const GUARDRAIL = "reserve-lock";
 
 const LOCKS_DIRNAME = "vibe-locks";
 const DEFAULT_TTL_MS = 15 * 60_000;
@@ -44,7 +50,10 @@ if (!payload) allow();
 try {
 	main(payload);
 } catch {
-	// fail open
+	// fail open — but record and surface the degradation once per session (R5);
+	// the write still proceeds
+	const notice = recordDegradation(rootIdOf(payload), payload.turn_id ?? null, GUARDRAIL);
+	if (notice) note(notice);
 }
 allow();
 

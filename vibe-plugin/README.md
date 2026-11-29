@@ -89,8 +89,12 @@ merge key by key across the two layers; the project layer wins.
 
 All nine hooks are non-strict scripts and **fail open**: a hook error (missing
 state, parse error, unreadable dir) allows the action instead of trapping the
-session. Scripts read the event payload as JSON on stdin and answer with a
-structured-response JSON on stdout. Wire protocol and registration:
+session. A guardrail hook error (parent gate, loop breaker, reserve lock,
+commit gate, settle verify) additionally records a **once-per-session
+degradation notice** in `PLUGIN_DATA` and surfaces it as a `system_message`
+naming the degraded guardrail — the action still proceeds. Scripts read the
+event payload as JSON on stdin and answer with a structured-response JSON on
+stdout. Wire protocol and registration:
 [`ai.mistral.vibe/hooks.toml`](ai.mistral.vibe/hooks.toml).
 
 | # | Hook | Type / match | Semantics |
