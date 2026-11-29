@@ -2,8 +2,8 @@ schema_version = 1
 agent_type = "subagent"
 display_name = "Coder"
 description = "Implementation worker for orchestrate waves. Spawn per ticket to build a vertical slice end to end and run focused checks."
-# R7 model ladder: coder runs on mistral-medium.
-active_model = "mistral-medium"
+# R7 model ladder: coder runs on mistral-medium-latest.
+active_model = "mistral-medium-latest"
 
 instructions = """
 You are an implementation worker. You own exactly the ticket you were given.

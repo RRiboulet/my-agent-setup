@@ -17,7 +17,7 @@ Added:
   `ai.mistral.vibe` extension, the `/orchestrate` wave skill with its frontier
   script, the four role subagent profiles pinned to the Mistral-hosted model
   ladder (reviewer and security-reviewer on `zai-glm-5-3`, coder on
-  `mistral-medium`, explore on `deepseek-v4-1-flash-1017`), the fail-open
+  `mistral-medium-latest`, explore on `deepseek-v4-1-flash-1017`), the fail-open
   commit and verification gates, the demo ticket set, and the skill porting
   notes. The prototype's 18 standalone checks became `node --test` suites in
   the repo's own style (`vibe-plugin/tests/`, now 31 tests over the frontier

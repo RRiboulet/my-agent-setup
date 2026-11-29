@@ -68,7 +68,7 @@ The whole ladder runs on Mistral-hosted models for now; each profile pins `activ
 | session/parent default | `zai-glm-5-3` |
 | `reviewer` | `zai-glm-5-3` |
 | `security-reviewer` | `zai-glm-5-3` |
-| `coder` | `mistral-medium` |
+| `coder` | `mistral-medium-latest` |
 | `explore` | `deepseek-v4-1-flash-1017` |
 
 The opencode-go provider hookup is deferred (spec non-goal for now); when it lands,
