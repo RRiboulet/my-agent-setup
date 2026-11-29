@@ -192,6 +192,23 @@ test("a numeric blocked-by id resolves to the full filename stem", () => {
 	assert.deepEqual(json.blocked, [{ id: "02-login-endpoint", waitingOn: ["01-login-schema"] }]);
 });
 
+test("a scalar blocked-by id still blocks its dependent", () => {
+	// A hand-edited ticket may write `blocked-by: 01` (or `"01"`) instead of
+	// the array form; dropping that value would dispatch the dependent early.
+	for (const value of ["01", '"01"']) {
+		const dir = ticketsDir(`scalar-${value.replace(/[^a-z0-9]/gi, "")}`, {
+			"01-login-schema.md": 'status: ready\nblocked-by: []',
+			"02-login-endpoint.md": `status: ready\nblocked-by: ${value}`,
+		});
+
+		const { code, json } = frontier(dir);
+		assert.equal(code, 0, `scalar ${value} must resolve, not dangle: ${JSON.stringify(json.errors)}`);
+		assert.deepEqual(json.errors, []);
+		assert.deepEqual(json.ready.map((t) => t.id), ["01-login-schema"]);
+		assert.deepEqual(json.blocked, [{ id: "02-login-endpoint", waitingOn: ["01-login-schema"] }]);
+	}
+});
+
 test("a numeric id that matches two stems is an ambiguity error, not a silent pick", () => {
 	const dir = ticketsDir("ambiguous", {
 		"01-schema.md": 'status: ready\nblocked-by: []',

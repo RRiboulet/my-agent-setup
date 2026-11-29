@@ -64,7 +64,11 @@ try {
       file,
       title: titleMatch ? titleMatch[1].trim() : id,
       status: String(fm.status ?? "ready").toLowerCase(),
-      blockedBy: Array.isArray(fm["blocked-by"]) ? fm["blocked-by"].map(String) : [],
+      blockedBy: Array.isArray(fm["blocked-by"])
+        ? fm["blocked-by"].map(String)
+        : typeof fm["blocked-by"] === "string" && fm["blocked-by"] !== ""
+          ? [fm["blocked-by"]]
+          : [],
     });
   }
 } catch (e) {
