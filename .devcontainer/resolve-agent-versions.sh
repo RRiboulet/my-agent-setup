@@ -19,12 +19,14 @@
 # file next to its version file, where the Dockerfile copies it from, so a
 # changed resolution invalidates the cached install layer on the next rebuild.
 # devcontainer.json's initializeCommand runs this script before the build. The
-# committed record is authoritative: no install layer re-resolves inline, so a
-# direct `docker build` that skips this step installs from the committed
-# <subject>.resolved, and assert-agent-version-record.sh fails that build when
+# records it writes are generated, gitignored build state - never committed -
+# and authoritative for the build that follows: no install layer re-resolves
+# inline, so a direct `docker build` that skips initializeCommand has no
+# <subject>.resolved to install from and fails until this step creates it.
+# Once the records exist, assert-agent-version-record.sh fails that build when
 # an exact pin no longer matches its record.
 #
-# The three records commit together or not at all: resolutions stage in a
+# The three records land together or not at all: resolutions stage in a
 # temporary directory and move into place only after all three succeed, so a
 # failing run never mixes fresh and stale records, and a successful re-run
 # overwrites the records in place (idempotent).
@@ -124,8 +126,8 @@ for subject in $subjects; do
 	printf '%s: %s -> %s\n' "$subject" "$want" "$resolved"
 done
 
-# Commit all three records together. mv -f overwrites, so a re-run with
-# unchanged inputs rewrites byte-identical records.
+# Move all three records into place together. mv -f overwrites, so a re-run
+# with unchanged inputs rewrites byte-identical records.
 for subject in $subjects; do
 	mv -f "$stage/$subject.resolved" "$devc/$subject.resolved"
 done
