@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["01"]
 ---
 
 # 05: Version resolution machinery resolves and records both CLIs
 
 **Blocked by:** 01 (registry query methods)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
