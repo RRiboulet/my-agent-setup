@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["01"]
 ---
 
 # 04: R3 — discovery budget refills once per turn on task reclassification (pi)
 
 **Blocked by:** 01
-**Status:** ready
+**Status:** done
 
 ## What to build
 
