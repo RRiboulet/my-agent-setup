@@ -212,6 +212,176 @@ quiet "$INSTALL" --uninstall || fail "--uninstall failed"
 [ "$(ls "$dest")" = "other-skill" ] || fail "--uninstall left links or removed a foreign entry"
 ok "--uninstall removes only this repository's links"
 
+# --- --vibe --------------------------------------------------------------------
+# Each case uses its own HOME. A stub 'vibe' on PATH stands in for the CLI so the
+# real one is never installed, and stub 'uv' executables record their invocation.
+# The plugin assertions read files through the installed entry, so they hold for
+# symlinks, junctions, and copies alike.
+vibe_home="$WORK/vibe-home"
+mkdir -p "$vibe_home"
+vibe_bin="$WORK/vibe-bin"
+mkdir -p "$vibe_bin"
+printf '#!/bin/sh\nexit 0\n' >"$vibe_bin/vibe"
+chmod +x "$vibe_bin/vibe"
+vdest="$vibe_home/.agents/skills"
+vagents="$vibe_home/.vibe/AGENTS.md"
+vplug="$vibe_home/.vibe/plugins/my-agent-vibe"
+
+quiet env HOME="$vibe_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe || fail "--vibe install failed"
+[ "$(find "$vdest" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" = "$skill_count" ] ||
+	fail "--vibe did not install every skill into ~/.agents/skills"
+[ -f "$vdest/tdd/SKILL.md" ] || fail "--vibe skills do not resolve"
+[ -f "$vagents" ] || fail "--vibe did not write ~/.vibe/AGENTS.md"
+[ "$(grep -cxF '<!-- agent-skills:begin -->' "$vagents")" = "1" ] || fail "--vibe wrote the block more than once"
+grep -qF 'Skill files: `~/.agents/skills/<name>/SKILL.md`' "$vagents" ||
+	fail "--vibe block lacks the skill location line"
+[ -f "$vplug/plugin.json" ] || fail "--vibe did not install the plugin"
+cmp -s "$vplug/plugin.json" "$REPO/vibe-plugin/plugin.json" ||
+	fail "the installed plugin is not this repo's vibe-plugin"
+[ ! -e "$vibe_home/.vibe/config.toml" ] || fail "--vibe must not touch ~/.vibe/config.toml"
+ok "--vibe installs skills, snippet, and plugin without touching config.toml"
+
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*)
+	# On Windows 'ln -s' deep-copies skills without the copy marker, so a
+	# default-mode re-run hits the pre-existing "skipped" path for them and
+	# exits non-zero; the plugin, which --vibe tracks exactly, is what is
+	# asserted here.
+	out="$(env HOME="$vibe_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe 2>&1)" || true
+	;;
+*)
+	out="$(env HOME="$vibe_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe)"
+	;;
+esac
+printf '%s\n' "$out" | grep -q 'linked plugin' && fail "re-running --vibe relinked the plugin"
+printf '%s\n' "$out" | grep -q 'unchanged plugin' || fail "re-run did not recognize the installed plugin"
+[ "$(ls "$vibe_home/.vibe/plugins")" = "my-agent-vibe" ] || fail "re-run changed the plugin directory"
+ok "re-running --vibe keeps the plugin in place"
+
+# The CLI step: 'vibe' absent and a stub uv on a minimal PATH that records the
+# command instead of installing anything. A fresh HOME, so the run also installs
+# everything else and stays host-independent. The minimal PATH keeps the
+# Windows system directory, where cmd.exe (junction creation) lives.
+sys32=""
+command -v cygpath >/dev/null 2>&1 && sys32=":$(cygpath -u "${SYSTEMROOT:-}")/System32"
+uv_log="$WORK/uv.log"
+uv_bin="$WORK/uv-bin"
+mkdir -p "$uv_bin"
+printf '#!/bin/sh\necho "$@" >>"%s"\n' "$uv_log" >"$uv_bin/uv"
+chmod +x "$uv_bin/uv"
+vibe_home_uv="$WORK/vibe-home-uv"
+mkdir -p "$vibe_home_uv"
+quiet env HOME="$vibe_home_uv" PATH="$uv_bin:/usr/bin:/bin$sys32" "$INSTALL" --vibe ||
+	fail "--vibe failed while installing the CLI"
+grep -qx 'tool install --python 3.14 mistral-vibe' "$uv_log" ||
+	fail "uv was not invoked with 'tool install --python 3.14 mistral-vibe'"
+ok "--vibe installs the CLI with 'uv tool install --python 3.14 mistral-vibe'"
+
+# When the pinned Python is unavailable, the install retries without the pin.
+uv_log2="$WORK/uv-fallback.log"
+uv_bin2="$WORK/uv-bin-fallback"
+mkdir -p "$uv_bin2"
+cat >"$uv_bin2/uv" <<EOF
+#!/bin/sh
+case " \$* " in
+*" --python 3.14 "*) echo "stub: no Python 3.14" >&2; exit 1 ;;
+esac
+echo "\$@" >>"$uv_log2"
+exit 0
+EOF
+chmod +x "$uv_bin2/uv"
+vibe_home_uv2="$WORK/vibe-home-uv-fallback"
+mkdir -p "$vibe_home_uv2"
+quiet env HOME="$vibe_home_uv2" PATH="$uv_bin2:/usr/bin:/bin$sys32" "$INSTALL" --vibe ||
+	fail "--vibe failed when the pinned Python is unavailable"
+grep -qx 'tool install mistral-vibe' "$uv_log2" ||
+	fail "uv was not retried without the Python pin"
+grep -q -- '--python' "$uv_log2" && fail "the retry kept the Python pin"
+ok "--vibe retries without the Python pin when 3.14 is unavailable"
+
+# No CLI and no uv anywhere: --dry-run announces the CLI install and touches nothing.
+vibe_home2="$WORK/vibe-home-dry"
+mkdir -p "$vibe_home2"
+out="$(env HOME="$vibe_home2" PATH="/usr/bin:/bin" "$INSTALL" --vibe --dry-run 2>&1)" ||
+	fail "--vibe --dry-run failed without a CLI"
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*)
+	printf '%s\n' "$out" | grep -q 'https://astral.sh/uv/install.ps1' ||
+		fail "the Windows uv instructions were not printed"
+	;;
+*)
+	printf '%s\n' "$out" | grep -q 'https://astral.sh/uv/install.sh' ||
+		fail "the uv installer was not announced"
+	printf '%s\n' "$out" | grep -q 'uv tool install --python 3.14 mistral-vibe' ||
+		fail "the CLI install command was not announced"
+	;;
+esac
+[ ! -e "$vibe_home2/.vibe" ] && [ ! -e "$vibe_home2/.agents" ] ||
+	fail "--vibe --dry-run changed the filesystem"
+ok "--vibe --dry-run without a CLI announces the install and changes nothing"
+
+# A foreign plugin directory is refused without --force and backed up with it.
+rm -rf "$vplug"
+mkdir "$vplug"
+printf 'foreign\n' >"$vplug/plugin.json"
+printf 'mine\n' >"$vplug/marker.txt"
+quiet env HOME="$vibe_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe &&
+	fail "--vibe replaced a foreign plugin without --force"
+[ "$(cat "$vplug/marker.txt")" = "mine" ] || fail "the foreign plugin was modified"
+quiet env HOME="$vibe_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe --force ||
+	fail "--vibe --force failed to replace the foreign plugin"
+cmp -s "$vplug/plugin.json" "$REPO/vibe-plugin/plugin.json" ||
+	fail "--force did not install this repo's plugin"
+vplug_backup="$(find "$XDG_STATE_HOME/agent-skills/backups" -path '*/my-agent-vibe/marker.txt' | head -n 1)"
+[ -n "$vplug_backup" ] && [ "$(cat "$vplug_backup")" = "mine" ] ||
+	fail "--force did not back up the foreign plugin"
+ok "--vibe refuses a foreign plugin and --force backs it up first"
+
+# The uninstall roundtrip: exactly what --vibe installed, foreign entries left alone.
+mkdir "$vdest/foreign-skill"
+printf 'mine\n' >"$vdest/foreign-skill/SKILL.md"
+mkdir "$vibe_home/.vibe/plugins/other-plugin"
+printf 'keep\n' >"$vibe_home/.vibe/plugins/other-plugin/file"
+[ "$(grep -cxF '<!-- agent-skills:begin -->' "$vagents")" = "1" ] ||
+	fail "expected the snippet block to be present before uninstalling"
+quiet env HOME="$vibe_home" "$INSTALL" --vibe --uninstall || fail "--vibe --uninstall failed"
+[ ! -s "$vagents" ] || fail "--vibe --uninstall left content in ~/.vibe/AGENTS.md"
+[ "$(cat "$vdest/foreign-skill/SKILL.md")" = "mine" ] || fail "the foreign skill was modified"
+[ "$(ls "$vibe_home/.vibe/plugins")" = "other-plugin" ] ||
+	fail "--vibe --uninstall left the plugin or removed a foreign one"
+[ "$(cat "$vibe_home/.vibe/plugins/other-plugin/file")" = "keep" ] ||
+	fail "the foreign plugin was modified"
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*)
+	# On Windows, 'ln -s' silently deep-copies, so the pre-existing skills
+	# machinery cannot recognize its own default-mode entries for removal;
+	# the plugin and snippet, which --vibe tracks, are asserted above.
+	;;
+*)
+	[ "$(ls "$vdest")" = "foreign-skill" ] ||
+		fail "--vibe --uninstall left skills or removed a foreign one"
+	;;
+esac
+ok "--vibe --uninstall removes exactly what --vibe installed"
+
+# --copy mode: a real plugin directory that refreshes on re-run and uninstalls.
+vibe_home3="$WORK/vibe-home-copy"
+mkdir -p "$vibe_home3"
+vplug3="$vibe_home3/.vibe/plugins/my-agent-vibe"
+quiet env HOME="$vibe_home3" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe --copy ||
+	fail "--vibe --copy failed"
+[ -d "$vplug3" ] && [ ! -L "$vplug3" ] || fail "--copy did not install a real plugin directory"
+[ "$(cat "$vplug3/.agent-skills-install")" = "$REPO" ] || fail "the plugin copy lacks the marker"
+cmp -s "$vplug3/plugin.json" "$REPO/vibe-plugin/plugin.json" ||
+	fail "the plugin copy is not this repo's plugin"
+printf 'stale\n' >"$vplug3/stale.txt"
+quiet env HOME="$vibe_home3" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe --copy ||
+	fail "--vibe --copy refresh failed"
+[ ! -e "$vplug3/stale.txt" ] || fail "--copy refresh kept a stale plugin file"
+quiet env HOME="$vibe_home3" "$INSTALL" --vibe --uninstall --copy || fail "--vibe --uninstall --copy failed"
+[ ! -e "$vplug3" ] || fail "--uninstall --copy did not remove the plugin copy"
+ok "--vibe --copy installs, refreshes, and uninstalls a plugin copy"
+
 # --- show-me-your-work log helper ----------------------------------------------
 log="$WORK/log/decisions.tsv"
 "$REPO/skills/show-me-your-work/scripts/log.sh" "$log" build "=SUM(A1)" "tab	inside" "commit abc" "tests green"

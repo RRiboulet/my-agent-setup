@@ -36,4 +36,4 @@ A shared skill set is installed in this harness's skills directory. When a trigg
 - Quick web research with summaries and full source URLs: `native-web-search`.
 - Missing, stale, or misconfigured model in the `opencode-go` provider (`pi` harness): `add-model`.
 
-Only the user starts `/to-spec`, `/to-tickets`, `/implement`, `/implement-spec`, `/verify-app`, `/recall`, `/handoff`, and `/teach` (`pi` uses `/skill:name`). Suggest them when they fit; never start them yourself.
+Only the user starts `/to-spec`, `/to-tickets`, `/implement`, `/implement-spec`, `/verify-app`, `/recall`, `/handoff`, and `/teach` (`pi` uses `/skill:name`; Mistral Vibe uses `/name`). Suggest them when they fit; never start them yourself.
