@@ -1,5 +1,5 @@
 ---
-status: ready
+status: done
 blocked-by: ["02", "03", "04", "05", "06"]
 ---
 
