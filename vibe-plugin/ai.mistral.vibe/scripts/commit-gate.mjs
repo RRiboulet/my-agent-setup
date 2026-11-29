@@ -19,9 +19,10 @@ if (!state || state.active !== true || typeof state.ticketsDir !== "string") pro
 
 const command = payload?.tool_input?.command;
 if (typeof command !== "string") process.exit(0);
-// `git commit` as the subcommand: allows `git -C path commit`,
-// does not match read-only uses like `git log --grep=commit`.
-const gitCommit = /(?:^|[|;&\n]|\|\||&&)\s*git\s+(?:-{1,2}[A-Za-z][\w-]*(?:[ =]\S+)?\s+)*commit\b/;
+// `git commit` as the subcommand: allows `git -C path commit` and wrapped
+// forms (`sh -c 'git commit'`, `GIT_DIR=. git commit`, `xargs git commit`),
+// but not read-only uses like `git log --grep=commit`.
+const gitCommit = /(?:^|[^A-Za-z0-9_])\s*git\s+(?:-{1,2}[A-Za-z][\w-]*(?:[ =]\S+)?\s+)*commit\b/;
 if (!gitCommit.test(command)) process.exit(0);
 
 const ticketsDir = resolve(cwd, state.ticketsDir);

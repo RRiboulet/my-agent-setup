@@ -86,6 +86,26 @@ test("git commit under a -C flag is still a commit for the gate", () => {
 	assert.equal(absolute.decision, "deny");
 });
 
+test("nested-shell, env-prefixed and xargs commits are still commits for the gate", () => {
+	// A compound command can reach git commit without a shell control operator
+	// directly before `git`; the gate must still see it mid-wave.
+	const cwd = project("deny-wrapped", { state: ACTIVE_WAVE, tickets: { "01-schema.md": "implementing" } });
+
+	for (const command of [
+		"sh -c 'git commit -m x'",
+		"GIT_DIR=. git commit -m x",
+		"xargs git commit -m x",
+	]) {
+		const out = gate(cwd, command);
+		assert.notEqual(out, "", `the gate allowed a wrapped commit: ${command}`);
+		assert.equal(JSON.parse(out).decision, "deny", `expected a deny for: ${command}`);
+	}
+
+	// The wider boundary must not catch read-only uses or unrelated tools.
+	assert.equal(gate(cwd, "git log --grep=commit --oneline -5"), "");
+	assert.equal(gate(cwd, "git status"), "");
+});
+
 test("an active wave with a ready_to_commit ticket allows the commit, silently", () => {
 	const cwd = project("allow", {
 		state: ACTIVE_WAVE,
