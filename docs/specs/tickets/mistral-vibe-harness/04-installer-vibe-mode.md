@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["01", "02"]
 ---
 
 # 04: install.sh --vibe installs the whole setup, and this machine migrates
 
 **Blocked by:** 01 (junction verdict), 02 (the plugin to install)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
