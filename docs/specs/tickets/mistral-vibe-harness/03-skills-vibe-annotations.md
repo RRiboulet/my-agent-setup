@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: []
 ---
 
 # 03: Skills carry Vibe annotations beside the pi notes
 
 **Blocked by:** None (can start immediately) — the `user-invocable` question this ticket originally waited on is settled by direct evidence; no frontmatter or `ALLOWED_KEYS` change is needed.
-**Status:** ready
+**Status:** done
 
 ## What to build
 
