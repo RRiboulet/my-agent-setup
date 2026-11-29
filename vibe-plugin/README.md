@@ -28,8 +28,8 @@ vibe-plugin/
 │   │                               # shell.mjs (allowlist), editinfo.mjs
 │   └── agents/
 │       ├── coder.toml              # implementation worker (mistral-medium-latest)
-│       ├── reviewer.toml           # read-only reviewer, verdict block (mistral-large-latest)
-│       ├── security-reviewer.toml  # read-only security audit (mistral-large-latest)
+│       ├── reviewer.toml           # read-only reviewer, verdict block (zai-glm-5-3)
+│       ├── security-reviewer.toml  # read-only security audit (zai-glm-5-3)
 │       └── explore.toml            # read-only explorer (deepseek-v4-1-flash-1017)
 ├── tests/                          # node --test suites: config + every hook + agent profiles + live smoke
 └── docs/skill-porting-notes.md     # which of the 32 repo skills need prose edits
@@ -103,14 +103,14 @@ structured-response JSON on stdout. Wire protocol and registration:
 
 Each profile pins `active_model`; the parent/session default is seeded, never
 forced (`.devcontainer/seed-vibe.sh` and the user's `config.toml` set
-`mistral-large-latest` only when absent):
+`zai-glm-5-3` only when absent):
 
 | Role | Model |
 |---|---|
-| session/parent default | `mistral-large-latest` |
+| session/parent default | `zai-glm-5-3` |
 | `coder` | `mistral-medium-latest` |
 | `explore` | `deepseek-v4-1-flash-1017` |
-| `reviewer`, `security-reviewer` | `mistral-large-latest` |
+| `reviewer`, `security-reviewer` | `zai-glm-5-3` |
 
 Role→model routing on Vibe is done by these pinned profiles, not by patching spawns.
 For per-role *thinking levels*, Vibe's alias mechanism is the upgrade path: define
@@ -120,7 +120,7 @@ the same model under a second `[[models]]` alias with its own level in
 ```toml
 # ~/.vibe/config.toml — reviewer on the same model at high thinking
 [[models]]
-name = "mistral-large-latest"
+name = "zai-glm-5-3"
 provider = "your-provider"
 alias = "reviewer-strong"
 thinking = "high"

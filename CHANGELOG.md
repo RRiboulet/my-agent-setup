@@ -6,6 +6,89 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v2.2.1 — 2026-11-29
+
+Added:
+
+- **A version-policy gate for the resolve/version kit (#250)
+  (`.devcontainer/assert-agent-version-record.sh` +
+  `assert-agent-version-record.test.sh`, `.devcontainer/Dockerfile`,
+  `.devcontainer/postCreate.sh`, `AGENTS.md`,
+  `.github/workflows/checks.yml`, `docs/harness/vibe.md` §6).** A `latest`
+  policy may differ from its record — the record froze one resolution at
+  build time and the registry has moved on since — but an exact policy must
+  equal the resolved record, and a missing, empty, or whitespace-only file
+  fails loudly naming the file. The Dockerfile's pi and Vibe install layers
+  run it on each copied version + record pair before installing, and
+  postCreate runs it for all three records before seeding, so a pin moved
+  without re-running the resolver fails the build or the container start
+  instead of shipping a mixed-release setup. The helper joins the §6 vendored
+  kit.
+
+Fixed:
+
+- **The Vibe ladder's frontier roles go back to `zai-glm-5-3` (#250)
+  (`vibe-plugin/ai.mistral.vibe/agents/reviewer.toml`,
+  `security-reviewer.toml`, `.devcontainer/seed-vibe.sh`,
+  `vibe-plugin/tests/agent-profiles.test.mjs`, `vibe-plugin/README.md`,
+  `docs/harness/vibe.md`, `docs/harnesses.md`).** Spec
+  `2026-11-29-mistral-vibe-harness.md` R7 is authoritative again: the parent
+  default seeded into a fresh container and the `reviewer` /
+  `security-reviewer` profiles pin `zai-glm-5-3`; `coder`
+  (`mistral-medium-latest`) and `explore` (`deepseek-v4-1-flash-1017`) are
+  unchanged. The seeder still only writes `active_model` when the key is
+  absent, so an existing pin inside a container is never clobbered, and the
+  offline seeder suite pins the restored default.
+
+- **The §6 kit recipe's stale claim that no release tag carries
+  `vibe-plugin/` is corrected (#250, `docs/harness/vibe.md`).** `v2.2.0` ships the
+  plugin, so the default newest-tag resolution for `my-agent-setup.version`
+  is the correct pin as-is.
+
+- **Stale managed links from prior install layouts are migrated instead of
+  refused (#250, `scripts/install.sh`, `scripts/test.sh`,
+  `.devcontainer/seed-vibe.test.sh`, `docs/harness/vibe.md`).** Layouts
+  before the checkout-based one linked the Vibe plugin and the skills
+  through absolute roots — `/agent-setup-vibe`, `/opt/agent-setup-vibe`,
+  `/opt/pi-packages/my-agent-setup-*` — and a re-run refused those links
+  without `--force` even though this installer had made them. A narrow
+  allowlist now migrates exactly the links whose recorded target has the
+  managed shape (`<root>/vibe-plugin`, `<root>/skills/<name>`), live or
+  dangling, leaving the old layout's files untouched; any other link at the
+  same names is still refused without `--force`. Pinned red-first by live,
+  dangling, and foreign-link cases in `scripts/test.sh` and an end-to-end
+  stale-plugin case in `seed-vibe.test.sh`.
+
+- **The self-tests clean up only the stale roots they created (#250,
+  `scripts/test.sh`, `.devcontainer/seed-vibe.test.sh`).** The live
+  stale-link case reused — and on exit removed — a fixed
+  `/opt/pi-packages/my-agent-setup-stale-test` path, so a directory that
+  already existed there (a real package, another run's leftover) was
+  destroyed with the test's own work. The stale root is now unique to the
+  invocation — the case cannot live under `$WORK`, because the installer
+  recognises a stale link by its absolute target — and is tracked as owned
+  only when the run created it, so a pre-existing root is declined, never
+  written to, and never removed; a regression guard proves a canary in a
+  pre-existing root survives provisioning and cleanup. The seeder suite's
+  stale-plugin fixture, which hangs on a real dangling symlink, is skipped
+  on Windows/Git Bash like the other symlink-dependent cases.
+
+- **The self-test's stale-root provisioning no longer has a
+  check-then-create race (#250, `scripts/test.sh`).** `provision_stale_root`
+  tested `[ -e ]` and then ran `mkdir -p`, so a competitor — a concurrent
+  run, a leftover — that created the root inside that window made
+  `mkdir -p` succeed on the competitor's directory, the run marked it
+  owned, and cleanup destroyed a foreign path and everything in it. The
+  shared parent is provisioned first (created with `mkdir -p` if absent,
+  made writable with a sudo `chown` where needed and restored to its
+  original owner on release, so the rest of the run stays untouched), and
+  the unique leaf is then created with plain `mkdir`, whose success is the
+  same atomic act as marking ownership: a lost race is an `EEXIST`
+  decline, and a path this run did not create is never claimed, written
+  to, or removed. A deterministic regression guard races a stub `mkdir`
+  that always lets the competitor win the window before the real `mkdir`
+  and proves the competitor's canary survives provisioning and cleanup.
+
 ## v2.2.0 — 2026-11-29
 
 Added:

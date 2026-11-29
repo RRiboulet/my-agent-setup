@@ -90,7 +90,7 @@ agents="$vibe/AGENTS.md"
 	echo 'the plugin was not seeded' >&2
 	exit 1
 }
-[ "$(cat "$vibe/config.toml")" = 'active_model = "mistral-large-latest"' ] || {
+[ "$(cat "$vibe/config.toml")" = 'active_model = "zai-glm-5-3"' ] || {
 	echo 'config.toml was not seeded with the parent default' >&2
 	exit 1
 }
@@ -125,7 +125,7 @@ fresh_home
 mkdir -p "$vibe"
 printf 'theme = "auto"\n\n[session_logging]\nenabled = true\n' > "$vibe/config.toml"
 seed
-[ "$(head -n 1 "$vibe/config.toml")" = 'active_model = "mistral-large-latest"' ] || {
+[ "$(head -n 1 "$vibe/config.toml")" = 'active_model = "zai-glm-5-3"' ] || {
 	echo 'the parent default did not land as a root-level key' >&2
 	exit 1
 }
@@ -212,9 +212,38 @@ fi
 	exit 1
 }
 
-# 9. A failing install.sh aborts the seed: postCreate treats the skill set and
+# 9. A plugin link left by a prior install layout is migrated, not refused:
+# postCreate runs on every container create, and a named volume seeded by an
+# older layout can carry a link through an absolute root that no longer points
+# anywhere (/agent-setup-vibe, /opt/agent-setup-vibe,
+# /opt/pi-packages/my-agent-setup-*). The end-to-end path this suite runs
+# (seed-vibe.sh -> install.sh --vibe) must relink the plugin into the mounted
+# checkout instead of failing the container create. The case hangs on a real
+# dangling symlink, so Windows - where 'ln -s' deep-copies and cannot create
+# one - skips it, like the symlink-dependent cases in scripts/test.sh.
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) ;;
+*)
+	fresh_home
+	mkdir -p "$vibe/plugins"
+	ln -s /opt/agent-setup-vibe/vibe-plugin "$vibe/plugins/my-agent-vibe"
+	seed
+	[ "$(readlink "$vibe/plugins/my-agent-vibe")" = "$repo/vibe-plugin" ] || {
+		echo 'a stale-layout plugin link was not migrated to the checkout' >&2
+		exit 1
+	}
+	[ -f "$vibe/plugins/my-agent-vibe/plugin.json" ] || {
+		echo 'the migrated plugin link does not resolve' >&2
+		exit 1
+	}
+	;;
+esac
+
+# 10. A failing install.sh aborts the seed: postCreate treats the skill set and
 # plugin as required, and the config/trust steps must not run half-seeded
-# behind an installer that died.
+# behind an installer that died. A fresh home, so the absence assertions below
+# are about this run, not the seeded volume the previous case left behind.
+fresh_home
 rm -rf "$repo/skills"
 if seed >"$tmp/out" 2>"$tmp/err"; then
 	echo 'seed-vibe unexpectedly ran past a failed installer' >&2
@@ -225,4 +254,4 @@ fi
 	exit 1
 }
 
-printf 'seed-vibe: fresh, idempotency, clobber-never, trust-merge and failure cases passed\n'
+printf 'seed-vibe: fresh, idempotency, clobber-never, trust-merge, stale-link and failure cases passed\n'

@@ -51,6 +51,22 @@ cp "$REPO/.devcontainer/shell/tmux.conf" /home/vscode/.tmux.conf
 # that follow (and every `git` / test run afterwards) need it to be.
 sudo chown -R vscode:vscode /home/vscode/.pi "$REPO"
 
+# --- version policy vs resolved record ---
+# The checkout this container seeds from carries a policy per subject
+# (<subject>.version: "latest" or an exact pin) and the record of the release
+# this image's build installed (<subject>.resolved). An exact policy that no
+# longer matches its record means a pin moved without re-running
+# resolve-agent-versions.sh: the CLIs in the image and the checkout the skills
+# seed from would disagree, so fail here, loudly, instead of seeding from a
+# mixed-release checkout. A "latest" policy may differ from its record - the
+# record froze one resolution; the registry has moved on since. A missing or
+# empty file fails the same way: comparing to nothing ships a drifted setup
+# silently. (assert-agent-version-record.sh; covered offline by
+# assert-agent-version-record.test.sh.)
+for subject in pi-cli mistral-vibe my-agent-setup; do
+  bash "$REPO/.devcontainer/assert-agent-version-record.sh" "$subject" "$REPO/.devcontainer"
+done
+
 # --- pi configuration ---
 # The volume is private, so there is no shared agent dir to seed from any more.
 # A committed template carries the enabled-model set and tool defaults this

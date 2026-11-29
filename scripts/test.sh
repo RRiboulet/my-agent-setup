@@ -6,7 +6,60 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 INSTALL="$REPO/scripts/install.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/agent-skills-test.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+
+# The live stale-link case needs a root under one of the installer's stale
+# prefixes (/opt/pi-packages/my-agent-setup-*), so it cannot live under $WORK:
+# the installer recognises a stale link by its absolute target string. The name
+# is unique to this invocation, and a root is removed only when this run
+# created it - a directory that already exists at the name is never touched.
+STALE_PACKAGES="/opt/pi-packages"
+stale_root=""
+stale_root_owned=""
+stale_parent_orig=""
+
+# provision_stale_root <root> - create <root> for the live stale-link case and
+# mark it owned only when this invocation created it. Only the shared parent
+# is provisioned (created with mkdir -p if absent, made writable with a sudo
+# chown if needed, so the plain leaf mkdir below can run); the parent itself
+# is never claimed or removed. The unique leaf is then created with plain
+# mkdir, which fails when a competitor - a real package, a leftover, a
+# concurrent run - created it first. Ownership is marked only when that exact
+# mkdir succeeds, so claiming the leaf is the same atomic act as creating it:
+# there is no check-then-create window in which this run could end up owning
+# (and later removing) another process's directory, and nothing is ever
+# written to or removed from one.
+provision_stale_root() {
+	local stale_parent
+	stale_root_owned=""
+	stale_parent_orig=""
+	stale_root="$1"
+	stale_parent="$(dirname "$stale_root")"
+	if [ ! -e "$stale_parent" ] && ! mkdir -p "$stale_parent" 2>/dev/null; then
+		sudo -n mkdir -p "$stale_parent" 2>/dev/null || return 1
+	fi
+	if [ ! -w "$stale_parent" ]; then
+		stale_parent_orig="$(stat -c '%U:%G' "$stale_parent" 2>/dev/null || true)"
+		sudo -n chown "$(id -u):$(id -g)" "$stale_parent" 2>/dev/null || return 1
+	fi
+	mkdir "$stale_root" 2>/dev/null || return 1
+	stale_root_owned=1
+}
+
+# release_stale_root - remove the stale root, but only what this run created,
+# and restore the parent's ownership if provisioning had to change it.
+release_stale_root() {
+	if [ -n "$stale_root_owned" ] && [ -d "$stale_root" ]; then
+		rm -rf "$stale_root" 2>/dev/null ||
+			sudo -n rm -rf "$stale_root" 2>/dev/null || true
+	fi
+	if [ -n "$stale_parent_orig" ] && [ -d "$(dirname "$stale_root")" ]; then
+		sudo -n chown "$stale_parent_orig" "$(dirname "$stale_root")" 2>/dev/null || true
+	fi
+	stale_root_owned=""
+	stale_parent_orig=""
+}
+
+trap 'rm -rf "$WORK"; release_stale_root' EXIT
 
 export HOME="$WORK/home"
 export XDG_STATE_HOME="$WORK/state"
@@ -350,6 +403,150 @@ vplug_backup="$(find "$XDG_STATE_HOME/agent-skills/backups" -path '*/my-agent-vi
 [ -n "$vplug_backup" ] && [ "$(cat "$vplug_backup")" = "mine" ] ||
 	fail "--force did not back up the foreign plugin"
 ok "--vibe refuses a foreign plugin and --force backs it up first"
+
+# --- stale managed links from prior layouts -------------------------------------
+# Earlier release layouts installed the skills and the plugin through absolute
+# roots outside any checkout (/agent-setup-vibe, /opt/agent-setup-vibe,
+# /opt/pi-packages/my-agent-setup-*). A link into one of those roots is this
+# installer's own work from an older layout even though it does not point into
+# the current checkout, so a re-run must migrate it without --force, while a
+# foreign link at the same names stays refused. The cases depend on real
+# symlinks, so Windows (where `ln -s` deep-copies) skips the section, like the
+# symlink-dependent cases above.
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) ;;
+*)
+	# Regression guard for the harness itself: a root that already exists at a
+	# stale-root name is not this run's work, so provisioning must decline it
+	# and cleanup must leave it - and its canary - untouched.
+	guard_root="$STALE_PACKAGES/my-agent-setup-guard-$$-$RANDOM"
+	if mkdir -p "$guard_root" 2>/dev/null ||
+		{ sudo -n mkdir -p "$guard_root" 2>/dev/null &&
+			sudo -n chown "$(id -u):$(id -g)" "$guard_root" 2>/dev/null; }; then
+		printf 'canary\n' >"$guard_root/canary"
+		if provision_stale_root "$guard_root"; then
+			release_stale_root
+			fail "provisioning claimed a pre-existing stale root"
+		fi
+		[ -f "$guard_root/canary" ] || fail "cleanup removed a pre-existing canary"
+		release_stale_root
+		rm -rf "$guard_root" 2>/dev/null || sudo -n rm -rf "$guard_root" 2>/dev/null || true
+		ok "a pre-existing stale root is never claimed or removed"
+
+	# Regression guard for the TOCTOU ownership race: a competitor that creates
+	# the leaf in the window before the real mkdir must not let this run claim
+	# (and later remove) it. The stub mkdir below deterministically plays the
+	# competitor: for the race leaf and only for it, it creates the leaf and
+	# its canary first and only then runs the real mkdir, which fails with
+	# EEXIST - exactly what the real mkdir sees when it loses that race. With
+	# the old check-then-mkdir -p code, mkdir -p succeeded on the competitor's
+	# directory and the run claimed it; cleanup then deleted a foreign canary.
+	race_root="$STALE_PACKAGES/my-agent-setup-race-$$-$RANDOM"
+	race_bin="$WORK/race-bin"
+	mkdir -p "$race_bin"
+	race_mkdir="$(command -v mkdir)"
+	cat >"$race_bin/mkdir" <<EOF
+#!/bin/sh
+if [ "\$1" = "$race_root" ]; then
+	"$race_mkdir" "\$1"
+	printf 'competitor\n' >"\$1/canary"
+fi
+exec "$race_mkdir" "\$@"
+EOF
+	chmod +x "$race_bin/mkdir"
+	# Provisioning with the competitor on PATH interleaves the competitor's
+	# win with every mkdir of the race leaf, whatever the host's privileges.
+	# No canary afterwards means the parent itself could not be provisioned
+	# and the case is skipped, like the live one below.
+	if PATH="$race_bin:$PATH" provision_stale_root "$race_root"; then
+		release_stale_root
+		fail "provisioning claimed a leaf it lost the creation race for"
+	fi
+	if [ -f "$race_root/canary" ]; then
+		release_stale_root
+		[ "$(cat "$race_root/canary")" = "competitor" ] ||
+			fail "cleanup removed a competitor's leaf or canary"
+		rm -rf "$race_root" 2>/dev/null || sudo -n rm -rf "$race_root" 2>/dev/null || true
+		ok "a leaf lost to a competitor is never claimed or removed"
+	else
+		printf 'note: could not provision %s (no write access and no passwordless sudo); race guard skipped\n' "$race_root" >&2
+	fi
+	else
+		printf 'note: could not create %s (no write access and no passwordless sudo); pre-existing-root guard skipped\n' "$guard_root" >&2
+	fi
+
+	# Dangling stale links: the old layout is gone and only the recorded
+	# target names it. Migration must not need --force for these.
+	dang_home="$WORK/stale-dangling-home"
+	mkdir -p "$dang_home/.agents/skills" "$dang_home/.vibe/plugins"
+	ln -s /agent-setup-vibe/skills/tdd "$dang_home/.agents/skills/tdd"
+	ln -s /agent-setup-vibe/vibe-plugin "$dang_home/.vibe/plugins/my-agent-vibe"
+	out="$(env HOME="$dang_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe 2>&1)" ||
+		fail "install refused a dangling stale managed link"
+	printf '%s\n' "$out" | grep -q 'migrating stale tdd link' ||
+		fail "the dangling stale skill link was not reported as migrated"
+	printf '%s\n' "$out" | grep -q 'migrating stale plugin link' ||
+		fail "the dangling stale plugin link was not reported as migrated"
+	[ "$(readlink "$dang_home/.agents/skills/tdd")" = "$REPO/skills/tdd" ] ||
+		fail "the dangling stale skill link was not relinked to this checkout"
+	[ -f "$dang_home/.agents/skills/tdd/SKILL.md" ] ||
+		fail "the migrated skill link does not resolve"
+	[ "$(readlink "$dang_home/.vibe/plugins/my-agent-vibe")" = "$REPO/vibe-plugin" ] ||
+		fail "the dangling stale plugin link was not relinked to this checkout"
+	[ -f "$dang_home/.vibe/plugins/my-agent-vibe/plugin.json" ] ||
+		fail "the migrated plugin link does not resolve"
+	ok "install migrates dangling stale managed links without --force"
+
+	# Live stale links: the old layout still exists on disk. The link is
+	# replaced and the old layout's files are left untouched. Needs the
+	# privileges to create the absolute stale root; skipped without them. The
+	# root is unique to this run and removed only if this run created it.
+	if provision_stale_root "$STALE_PACKAGES/my-agent-setup-test-$$-$RANDOM"; then
+		live_home="$WORK/stale-live-home"
+		mkdir -p "$live_home/.agents/skills" "$live_home/.vibe/plugins" \
+			"$stale_root/skills/tdd" "$stale_root/vibe-plugin"
+		printf 'stale-layout\n' >"$stale_root/skills/tdd/SKILL.md"
+		printf '%s\n' '{"name": "stale-layout"}' >"$stale_root/vibe-plugin/plugin.json"
+		ln -s "$stale_root/skills/tdd" "$live_home/.agents/skills/tdd"
+		ln -s "$stale_root/vibe-plugin" "$live_home/.vibe/plugins/my-agent-vibe"
+		quiet env HOME="$live_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe ||
+			fail "install refused a live stale managed link"
+		[ "$(readlink "$live_home/.agents/skills/tdd")" = "$REPO/skills/tdd" ] ||
+			fail "the live stale skill link was not relinked to this checkout"
+		cmp -s "$live_home/.agents/skills/tdd/SKILL.md" "$REPO/skills/tdd/SKILL.md" ||
+			fail "the migrated skill link does not read this checkout's skill"
+		[ "$(readlink "$live_home/.vibe/plugins/my-agent-vibe")" = "$REPO/vibe-plugin" ] ||
+			fail "the live stale plugin link was not relinked to this checkout"
+		cmp -s "$live_home/.vibe/plugins/my-agent-vibe/plugin.json" "$REPO/vibe-plugin/plugin.json" ||
+			fail "the migrated plugin link does not read this checkout's plugin"
+		[ "$(cat "$stale_root/skills/tdd/SKILL.md")" = "stale-layout" ] ||
+			fail "migration removed the old layout's files"
+		ok "install migrates live stale managed links and leaves the old layout alone"
+		release_stale_root
+	else
+		printf 'note: could not create %s (no write access and no passwordless sudo); live stale-link case skipped\n' "$stale_root" >&2
+	fi
+
+	# Control: a foreign link at the same names keeps the normal refusal.
+	fr_home="$WORK/stale-foreign-home"
+	mkdir -p "$fr_home/.agents/skills" "$fr_home/.vibe/plugins" \
+		"$WORK/foreign-stale-tdd" "$WORK/foreign-stale-plugin"
+	printf 'mine\n' >"$WORK/foreign-stale-tdd/SKILL.md"
+	printf 'foreign\n' >"$WORK/foreign-stale-plugin/plugin.json"
+	ln -s "$WORK/foreign-stale-tdd" "$fr_home/.agents/skills/tdd"
+	ln -s "$WORK/foreign-stale-plugin" "$fr_home/.vibe/plugins/my-agent-vibe"
+	if env HOME="$fr_home" PATH="$vibe_bin:$PATH" "$INSTALL" --vibe >"$WORK/stale-fr.out" 2>&1; then
+		fail "install replaced a foreign link without --force"
+	fi
+	[ "$(cat "$WORK/foreign-stale-tdd/SKILL.md")" = "mine" ] ||
+		fail "the foreign skill link was modified"
+	[ "$(cat "$WORK/foreign-stale-plugin/plugin.json")" = "foreign" ] ||
+		fail "the foreign plugin link was modified"
+	grep -q 'use --force' "$WORK/stale-fr.out" ||
+		fail "the foreign refusal did not say how to proceed"
+	ok "a foreign link at the managed names is still refused without --force"
+	;;
+esac
 
 # The uninstall roundtrip: exactly what --vibe installed, foreign entries left alone.
 mkdir "$vdest/foreign-skill"
