@@ -60,7 +60,6 @@ import {
 	verificationFailedOpen,
 	type VerificationOutcome,
 } from "./verify.ts";
-import { evaluateWaveGate, type WaveState } from "./wave.ts";
 
 export const GATE_ENTRY_TYPE = "orchestrator-gate";
 export const GATE_LOOP_ENTRY_TYPE = "orchestrator-gate-loop";
@@ -73,7 +72,7 @@ const EDIT_TOOLS = new Set(["edit", "write"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const FAILURE_WINDOW = 200;
 
-export type GateConditionKind = "goal" | "todos" | "verification" | "failure" | "wave" | "attempt" | "unevaluated";
+export type GateConditionKind = "goal" | "todos" | "verification" | "failure" | "attempt" | "unevaluated";
 export type GateConditionStatus = "clear" | "attention" | "unknown";
 export type GateDecision = "report" | "continue";
 
@@ -232,8 +231,6 @@ export interface GateBlockPolicy {
 	alreadyBlocked: GateConditionKind[];
 	/** Evidence each already-blocked kind reported, from `state.blockedEvidence`. */
 	alreadyBlockedEvidence?: Partial<Record<GateConditionKind, string>>;
-	/** Optional flag overrides; `wave` defaults to `true`. */
-	block?: { wave?: boolean };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -287,7 +284,7 @@ export interface GateState {
 	blockedEvidence: Partial<Record<GateConditionKind, string>>;
 }
 
-const CONDITION_KINDS: readonly GateConditionKind[] = ["goal", "todos", "verification", "failure", "wave", "attempt", "unevaluated"];
+const CONDITION_KINDS: readonly GateConditionKind[] = ["goal", "todos", "verification", "failure", "attempt", "unevaluated"];
 
 function conditionKinds(value: unknown): GateConditionKind[] {
 	if (!Array.isArray(value)) return [];
@@ -735,8 +732,6 @@ export interface GateEvaluationInput {
 	waitForSubagents?: boolean;
 	/** Conditions the project allows to block, and those already spent. */
 	policy?: GateBlockPolicy;
-	/** Active or terminal wave state from the branch, if any. */
-	wave?: WaveState | null;
 	/** Why blocking was not attempted at all (a child session, an outcome pi will
 	 *  not continue after, a missing continuation). Reported, never silent. */
 	suppressed?: string | null;
@@ -828,18 +823,6 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
 		conditions.push({ kind: "failure", status: "clear", summary: "no repeated failure signature" });
 	}
 
-	const waveGate = evaluateWaveGate(input.wave ?? null);
-	if (waveGate) {
-		conditions.push({ kind: "wave", status: "attention", summary: waveGate.summary });
-		reasons.push({
-			code: "wave-active",
-			summary: waveGate.summary,
-			details: { folder: input.wave!.folder, unfinishedIds: waveGate.unfinishedIds },
-		});
-	} else {
-		conditions.push({ kind: "wave", status: "clear", summary: "no active wave with unfinished tickets" });
-	}
-
 	const policy: GateBlockPolicy = input.policy ?? { kinds: [], alreadyBlocked: [] };
 	const alreadyBlocked = unique(policy.alreadyBlocked);
 	const alreadyBlockedEvidence = policy.alreadyBlockedEvidence ?? {};
@@ -850,7 +833,6 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
 		// evidence and must re-run the command, while an unchanged state must not.
 		if (kind === "verification") return `${[...editedFiles].sort().join(",")}#${editResults}`;
 		if (kind === "failure") return failure?.signature ?? "";
-		if (kind === "wave") return waveGate?.evidence ?? "";
 		return "";
 	};
 	/**
@@ -861,11 +843,10 @@ export function evaluateGate(input: GateEvaluationInput): GateVerdict {
 	 * condition never has anything to "fix".
 	 */
 	const informationalOnce = (kind: GateConditionKind): boolean => kind === "verification" && verification?.status === "passed";
-	const waveBlockingEnabled = policy.block?.wave !== false;
 	const candidates = conditions.filter(
 		(condition) =>
 			condition.status === "attention" &&
-			(condition.kind === "wave" ? waveBlockingEnabled : policy.kinds.includes(condition.kind)) &&
+			policy.kinds.includes(condition.kind) &&
 			// Same evidence blocks again for a condition that must be resolved —
 			// that is what makes `orchestrator_override` necessary rather than
 			// decorative. A new edit, todo or failure also re-arms it via evidence.

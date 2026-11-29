@@ -6,7 +6,7 @@
 // validation error, printing only "Failed to load plugin agent: ...". The
 // first oracle host smoke (ticket 10, mistral-vibe 3.1.5) caught exactly that:
 // all four profiles were dropped because the port had omitted schema_version,
-// leaving the wave dispatcher with no roles. These tests pin the document
+// leaving the dispatcher with no roles. These tests pin the document
 // contract the CLI enforces — the key whitelist, required fields, types, and
 // length caps — plus this repo's own additions: the four roles ship, and each
 // pins its R7 ladder model.
@@ -45,13 +45,13 @@ const SAFETY_VALUES = new Set(["safe", "neutral", "destructive", "yolo"]);
 const MAX_TOOLS = 128;
 const MAX_INSTRUCTIONS = 65_536;
 
-// The R7 model ladder (docs/specs/2026-11-29-mistral-vibe-harness.md): each
+// The model ladder (docs/specs/2026-11-29-mistral-vibe-harness.md): each
 // role pins its active_model; the pinned ladder is the contract, not a default.
 const LADDER = {
 	"coder.toml": "mistral-medium-latest",
 	"explore.toml": "deepseek-v4-1-flash-1017",
-	"reviewer.toml": "zai-glm-5-3",
-	"security-reviewer.toml": "zai-glm-5-3",
+	"reviewer.toml": "mistral-large-latest",
+	"security-reviewer.toml": "mistral-large-latest",
 };
 
 /**
@@ -126,7 +126,7 @@ for (const file of readdirSync(AGENTS_DIR).sort()) {
 // The shipped role set
 // ---------------------------------------------------------------------------
 
-test("the four wave roles ship, and nothing else rides along", () => {
+test("the four role profiles ship, and nothing else rides along", () => {
 	assert.deepEqual([...profiles.keys()], Object.keys(LADDER));
 });
 
@@ -177,11 +177,11 @@ test("every profile satisfies the agent-document schema that once dropped them",
 });
 
 // ---------------------------------------------------------------------------
-// The R7 model ladder
+// The model ladder
 // ---------------------------------------------------------------------------
 
-test("each role pins its R7 ladder model", () => {
+test("each role pins its ladder model", () => {
 	for (const [file, model] of Object.entries(LADDER)) {
-		assert.equal(profiles.get(file)?.active_model, model, `${file}: the R7 ladder pins active_model`);
+		assert.equal(profiles.get(file)?.active_model, model, `${file}: the ladder pins active_model`);
 	}
 });

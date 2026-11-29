@@ -50,7 +50,7 @@ This repository ships one shared skill stack for the **`pi`** coding agent plus 
 
 On a host running `pi` from this checkout, install by local path (`pi install /path/to/my-agent-setup`), never `git:`, to avoid duplicate tool registration errors (`README.md`, "Isolated checkouts and linked worktrees"). Linked worktrees live under gitignored `.worktrees/` (`skills/worktree/`). Consult pi's API docs at `/usr/lib/node_modules/@earendil-works/pi-coding-agent/docs/`; do not modify pi itself.
 
-Orchestrator settlement gate, advisor, workspace lockScope, Pragmatic Orchestrator delegation (`/delegation`, `!direct`, role→model routing, parent guardrails), and pinned-container setup: `docs/harness/extensions.md` (this repo commits no `.pi/orchestrator.json`, so its settlement gate is report-only while Pragmatic Orchestrator delegation defaults to `enforce`). `/orchestrate <folder>` and `orchestrator_wave` enforce tiered wave dispatch and gates inside `.pi/extensions/orchestrator/`.
+Orchestrator settlement gate (`/gate`), loop breaker, advisor, workspace lockScope, `orchestrator_workspace` / `orchestrator_reserve` locks, the typed event bus, Pragmatic Orchestrator delegation (`/delegation`, `!direct`, role→model routing, parent guardrails), and pinned-container setup: `docs/harness/extensions.md` (this repo commits no `.pi/orchestrator.json`, so its settlement gate is report-only while Pragmatic Orchestrator delegation defaults to `enforce`).
 
 ## Coding skills
 
@@ -75,7 +75,7 @@ Load a skill when its trigger applies rather than waiting to be asked (provenanc
 
 Only the user starts the **8** user-invoked entry points (suggest when fitting; never start them yourself — `/skill:<name>` on `pi`): `/skill:handoff`, `/skill:implement`, `/skill:implement-spec`, `/skill:recall`, `/skill:teach`, `/skill:to-spec`, `/skill:to-tickets`, `/skill:verify-app`.
 
-Repo overrides over adapted skill bodies: commits follow `commit` (branch and base checks); worktrees use `.worktrees/` (`worktree`); reviews follow `## Reviews` below (`implement` and `prove-it-works` end at proof, never start a review); delegation in `enforce` mode overrides inline edit/test steps in adapted skills via `coder` / `/orchestrate` (`docs/harness/skills.md`).
+Repo overrides over adapted skill bodies: commits follow `commit` (branch and base checks); worktrees use `.worktrees/` (`worktree`); reviews follow `## Reviews` below (`implement` and `prove-it-works` end at proof, never start a review); delegation in `enforce` mode overrides inline edit/test steps in adapted skills via `coder` delegation (`docs/harness/skills.md`).
 
 ## Subagent tools
 
@@ -89,7 +89,7 @@ The seven management tools (`subagent_wait`, `subagent_status`, `subagent_answer
 
 ## Reviews
 
-Reviews follow one unified frontier pipeline: ad-hoc reviews run only when requested (`prove-it-works` never commissions a review)—`/review` dispatches an isolated `subagent({ role: "reviewer" })` (frontier inherited model, read-only tools) on `pi`. During waves, `orchestrator_wave` defaults `reviewer` to frontier inheritance + high thinking; in Pragmatic Orchestrator mode, multi-file/large edits (`>= 2` files or `>= 50` lines) arm an automatic `reviewer` gate. Details: `docs/harness/reviews.md`.
+Reviews follow one unified frontier pipeline: ad-hoc reviews run only when requested (`prove-it-works` never commissions a review)—`/review` dispatches an isolated `subagent({ role: "reviewer" })` (frontier inherited model, read-only tools) on `pi`. In Pragmatic Orchestrator mode, multi-file/large edits (`>= 2` files or `>= 50` lines) arm an automatic `reviewer` gate. Details: `docs/harness/reviews.md`.
 
 ## Rules and enforcement
 

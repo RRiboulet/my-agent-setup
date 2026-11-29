@@ -41,7 +41,7 @@ Both host worktrees and the devcontainer therefore keep the working tree's `.pi/
 bash scripts/install.sh --vibe   # skills + routing snippet + plugin + CLI (uv)
 ```
 
-Installs the full skill stack into `~/.agents/skills`, the routing snippet into `~/.vibe/AGENTS.md`, and the [`vibe-plugin/`](vibe-plugin/) orchestrator plugin (`/orchestrate` waves, role subagents, commit/verification gates) into `~/.vibe/plugins/`. The complete Vibe path — waves, gates, model ladder, containers, and the kit recipe: [`docs/harness/vibe.md`](docs/harness/vibe.md).
+Installs the full skill stack into `~/.agents/skills`, the routing snippet into `~/.vibe/AGENTS.md`, and the [`vibe-plugin/`](vibe-plugin/) orchestrator plugin (role subagents with pinned models, delegation guardrail scripts) into `~/.vibe/plugins/`. The complete Vibe path — install, delegation gates, model ladder, containers, and the kit recipe: [`docs/harness/vibe.md`](docs/harness/vibe.md).
 
 ### Other harnesses
 
@@ -60,7 +60,7 @@ in-your-own-words ──► grilling (if coupled decisions remain)
     /to-spec ──► /to-tickets
                       │
                       ▼
-       /implement  │  /implement-spec  │  /orchestrate (pi wave)
+       /implement  │  /implement-spec  │  coder subagents (/delegation on pi)
                       │
                       ▼
         review-change / interrogate (when requested or gated)
@@ -70,8 +70,8 @@ in-your-own-words ──► grilling (if coupled decisions remain)
 ```
 
 1. **Frame & design:** `in-your-own-words` plays back goal, scope, and assumptions; `grilling` interviews through coupled design trees; `architect`, `blast-radius`, and `idempotent-operations` check boundaries and convergence.
-2. **Spec & ticketize:** `/to-spec` captures test seams and acceptance criteria; `/to-tickets` breaks work into vertical-slice tickets with `blocked-by` YAML frontmatter shared by `pi`'s `/orchestrate` wave engine.
-3. **Execute:** `/implement` (single ticket or bounded task), `/implement-spec` (parallel worktree DAG runner), or `/orchestrate` (`pi` tiered wave dispatcher) build one verified vertical slice at a time with `tdd` or `diagnosing-bugs`.
+2. **Spec & ticketize:** `/to-spec` captures test seams and acceptance criteria; `/to-tickets` breaks work into vertical-slice tickets with `blocked-by` YAML frontmatter that `/implement` and `/implement-spec` work through.
+3. **Execute:** `/implement` (single ticket or bounded task) or `/implement-spec` (parallel worktree DAG runner) build one verified vertical slice at a time with `tdd` or `diagnosing-bugs`, delegating heavy edits and tests to `coder` subagents under `/delegation`.
 4. **Review & prove:** `review-change` and `interrogate` provide adversarial/spec review; `prove-it-works` exercises the real artifact, runs the quality gate, and verifies a revert turns the covering test red.
 5. **Maintain & continue:** `prevent-recurrence` turns repeated mistakes into enforced checks (`AGENTS.md` rule table); `retro` improves harness layers; `/handoff` and `/recall` bridge sessions; `/verify-app` maintains E2E app verification skills; `/teach` runs persistent learning workspaces.
 
@@ -87,7 +87,7 @@ in-your-own-words ──► grilling (if coupled decisions remain)
 | `docs/harness/` | Harness deep dives: [`vibe.md`](docs/harness/vibe.md) (the Vibe path), plus the `pi` internals: [`branches.md`](docs/harness/branches.md), [`extensions.md`](docs/harness/extensions.md), [`github-auth.md`](docs/harness/github-auth.md), [`pi-local-setup.md`](docs/harness/pi-local-setup.md), [`reviews.md`](docs/harness/reviews.md), [`skills.md`](docs/harness/skills.md), [`subagents.md`](docs/harness/subagents.md), [`testing.md`](docs/harness/testing.md), [`workflow-schema.md`](docs/harness/workflow-schema.md) |
 | `docs/specs/` | Architecture specs and ticket sets, including [`2026-11-26-orchestration-skills-extensions-alignment.md`](docs/specs/2026-11-26-orchestration-skills-extensions-alignment.md) |
 | [`skills/`](skills/) | 32 canonical Agent Skills (8 user-invoked, 24 model-invoked), shared by `pi` and Mistral Vibe |
-| [`vibe-plugin/`](vibe-plugin/) | Mistral Vibe plugin (Agent Plugins 1.0): `/orchestrate` wave skill, `coder`/`reviewer`/`security-reviewer`/`explore` profiles, commit/verification gates |
+| [`vibe-plugin/`](vibe-plugin/) | Mistral Vibe plugin (Agent Plugins 1.0): `coder`/`reviewer`/`security-reviewer`/`explore` role profiles with pinned models, delegation guardrail scripts |
 | `.pi/extensions/` | 11 `pi` extensions: `subagent`, `orchestrator`, `btw`, `repo-explorer`, `review`, `answer`, `continue`, `todos`, `mcp-catalogue`, `native-web-search`, `opencode-go-provider` |
 | [`.pi/settings.json`](.pi/settings.json) | Default `pi` tool config (`+tool_search`, `+codemode`, `codemode.mode: "on"`) |
 | [`instructions/AGENTS.md`](instructions/AGENTS.md) | Shared global instruction snippet injected by `scripts/install.sh --instructions` |

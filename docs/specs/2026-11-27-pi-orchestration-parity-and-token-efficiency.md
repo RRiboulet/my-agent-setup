@@ -1,5 +1,12 @@
 # Pi Orchestration Parity and Token Efficiency
 
+> **Historical note (2026-11-29):** the ticket-wave machinery (`/orchestrate`,
+> `orchestrator_wave`, `.vibe/wave.json`, wave gates) that this spec describes as
+> current behavior has since been removed — see
+> [2026-11-29-no-waves-pragmatic-orchestrator-only.md](2026-11-29-no-waves-pragmatic-orchestrator-only.md).
+> The body below is kept unchanged as the record of its date; "found in proof"
+> notes are historical.
+
 ## Objective
 
 Bring `pi` to full Pragmatic Orchestrator parity with GitHub Copilot CLI while

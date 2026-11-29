@@ -12,8 +12,8 @@ Turn an agreed piece of work into a verified change. The input is whatever the u
 
 - Read the referenced spec, ticket, or issue in full, including comments. State its title before starting. If the reference is ambiguous, ask.
 - For a ticket set, build the dependency graph and work the **frontier**: tickets whose blockers are all done.
-  - **pi**: use `/orchestrate` for multi-ticket sets, or delegate single-ticket code edits and tests to `subagent({ role: "coder", ... })` (in `.worktrees/` when isolated).
-  - **vibe**: use the plugin's `/orchestrate` for multi-ticket sets, or delegate single-ticket code edits and tests to a `coder` child via `start_session` (ask for `placement: "new_worktree"` when isolated).
+  - **pi**: under `/delegation` (enforce mode), route multi-ticket sets and single-ticket code edits/tests to `coder` subagents — `subagent({ role: "coder", ... })` (in `.worktrees/` when isolated) — or run the set with `/skill:implement-spec`.
+  - **vibe**: delegate single-ticket code edits and tests to a `coder` child via `start_session` (ask for `placement: "new_worktree"` when isolated); multi-ticket sets use `/implement-spec`.
 - Read the code the work touches and the repository's instructions and conventions.
 
 ## 2. Confirm the target
@@ -63,5 +63,5 @@ Load the `prove-it-works` skill: run the final gate after the last edit, check t
 ## 7. Finish
 
 - Commit only if the user asked, on the current branch, with a message that says what changed and why. Load the `commit` skill when present so branch, base, and commit-message rules are verified before staging. Never push, open a PR, or close tickets unless asked.
-- For a ticket set, mark the ticket done where its source records status (updating YAML frontmatter and body status, or via the `tickets` extension; Vibe has no `tickets` extension — update the ticket file's frontmatter and status lines directly), and name the next frontier tickets.
+- For a ticket set, mark the ticket done where its source records status (update the ticket file's YAML frontmatter and `**Status:**` line directly), and name the next frontier tickets.
 - If work stops before completion, suggest `/handoff`.

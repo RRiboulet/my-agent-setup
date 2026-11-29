@@ -2,7 +2,7 @@
 
 `my-agent-setup` supports the **`pi` coding agent** (the canonical harness) and **Mistral Vibe**. The canonical skills live in [`skills/`](../skills/) and are shared by both; `pi` extensions live in `.pi/extensions/` and the Vibe plugin in [`vibe-plugin/`](../vibe-plugin/). [`scripts/install.sh`](../scripts/install.sh) can also symlink the skill stack into other skill-directories (Codex, Claude Code, OpenCode, Cursor, Gemini CLI, or any `--target DIR`).
 
-> Checked against the harnesses' current behavior in this repository. Where upstream documentation disagrees with an implementation detail here, verify with the harness's live `--help` or `scripts/test.sh`. The complete Vibe path — install, waves, gates, model ladder, containers, kit recipe — is documented in [`harness/vibe.md`](harness/vibe.md).
+> Checked against the harnesses' current behavior in this repository. Where upstream documentation disagrees with an implementation detail here, verify with the harness's live `--help` or `scripts/test.sh`. The complete Vibe path — install, delegation gates, model ladder, containers, kit recipe — is documented in [`harness/vibe.md`](harness/vibe.md).
 
 ---
 
@@ -43,7 +43,7 @@ bash scripts/install.sh --vibe          # skills -> ~/.agents/skills, routing sn
 bash scripts/install.sh --vibe --uninstall   # removes exactly what it installed (CLI stays)
 ```
 
-- The plugin (`my-agent-vibe`) provides `/orchestrate`, the role profiles, and the commit/verification gates; `/plugins` lists it after a fresh session (or `/reload-plugins`).
+- The plugin (`my-agent-vibe`) provides the `/delegation` skill, the role profiles, and the delegation guardrail hooks; `/plugins` lists it (and `/skills` shows `delegation`) after a fresh session (or `/reload-plugins`).
 - `~/.vibe/config.toml` is never touched — model selection stays with the user; the Vibe Desktop app shares `~/.vibe` and inherits the setup.
 - The installer is idempotent (re-run refreshes the snippet block, keeps correct links); a foreign plugin entry is refused without `--force`. MCP servers are documented, not installed (`vibe mcp add figma …`, `vibe mcp add playwright …`).
 
@@ -60,12 +60,12 @@ All **32 skills** live in [`skills/`](../skills/): **8 user-invoked** (`disable-
 | # | Name | Invocation | Notes |
 |---|---|---|---|
 | 1 | `handoff` | User (`/skill:handoff`) | Saves under `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/handoffs/`. |
-| 2 | `implement` | User (`/skill:implement`) | Routes multi-ticket sets to `/orchestrate` and edits to `coder`. |
+| 2 | `implement` | User (`/skill:implement`) | Routes multi-ticket sets to `/skill:implement-spec` and edits to `coder`. |
 | 3 | `implement-spec` | User (`/skill:implement-spec`) | Parallel worktree DAG runner by ready frontier; worktree children use `bin/pi-agent-dir` / `bin/pi-wrapped`. |
 | 4 | `recall` | User (`/skill:recall`) | Scans `${PI_CODING_AGENT_DIR}/sessions/` + `orchestrator_workspace` peers. |
 | 5 | `teach` | User (`/skill:teach`) | Uses `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/learning/<slug>` (or explicit path). |
 | 6 | `to-spec` | User (`/skill:to-spec`) | Writes local spec markdown (`docs/specs/`) or named tracker. |
-| 7 | `to-tickets` | User (`/skill:to-tickets`) | Ticket YAML frontmatter is the shared contract for `pi`'s `/orchestrate` wave engine. |
+| 7 | `to-tickets` | User (`/skill:to-tickets`) | Ticket YAML frontmatter is the shared contract read by `/implement` and `/implement-spec`. |
 | 8 | `verify-app` | User (`/skill:verify-app`) | Writes `<repo-skills-dir>/verify-<app>/SKILL.md` (`skills/` or `.pi/skills/` on `pi`, or `.agents/skills/`). |
 | 9 | `add-model` | Model (`add-model`) | Edits `.pi/extensions/opencode-go-provider/models.json`. |
 | 10 | `architect` | Model (`architect`) | Pure design-shape check (trace touches, two shapes, deletion & single-owner tests); escalates tradeoffs to `grilling`. |
@@ -112,7 +112,7 @@ The rest work unchanged or with the annotated adjustments: `handoff`/`recall` re
 | Extension | Entry point | Purpose |
 |---|---|---|
 | `subagent` | `.pi/extensions/subagent/index.ts` | Non-blocking tmux-backed delegation, DAG `tasks[]` (`dependsOn`), `subagent_wait`/`status`/`cancel`/`interrupt`/`resume`/`clean`, `subagent_ask`/`answer` escalation, `report.md` artifacts |
-| `orchestrator` | `.pi/extensions/orchestrator/index.ts` | Tiered wave runner (`/orchestrate` + `orchestrator_wave`), Pragmatic Orchestrator delegation (`/delegation`, `!direct`), settlement gate (`/gate`), loop breaker, `advisor`, `orchestrator_workspace` / `orchestrator_reserve` locks, typed event bus |
+| `orchestrator` | `.pi/extensions/orchestrator/index.ts` | Pragmatic Orchestrator delegation (`/delegation`, `!direct`), settlement gate (`/gate`), loop breaker, `advisor`, `orchestrator_workspace` / `orchestrator_reserve` locks, typed event bus |
 | `btw` | `.pi/extensions/btw/index.ts` | `/btw` off-transcript side question in a tmux popup reusing the active prompt cache |
 | `repo-explorer` | `.pi/extensions/repo-explorer/index.ts` | `/explore` interactive branch tree browser & quick-open transcript printer |
 | `review` | `.pi/extensions/review.ts` | `/review` isolated `reviewer` subagent dispatch reading `REVIEW_GUIDELINES.md` |
@@ -125,20 +125,18 @@ The rest work unchanged or with the annotated adjustments: `handoff`/`recall` re
 
 ### Mistral Vibe plugin (`vibe-plugin/`, Agent Plugins 1.0)
 
-The orchestrator layer ported to Vibe's declarative surfaces — no code extensions; the plugin is skills + agent profiles + fail-open hooks, installed by linking into `~/.vibe/plugins/`:
+The orchestrator layer ported to Vibe's declarative surfaces — no code extensions; the plugin is agent profiles plus guardrail hook scripts, installed by linking into `~/.vibe/plugins/`:
 
 | Component | Path | Purpose |
 |---|---|---|
-| Manifest | `vibe-plugin/plugin.json` | Agent Plugins 1.0 manifest; the `ai.mistral.vibe` extension carries hooks and agents |
-| `/orchestrate` wave skill | `vibe-plugin/skills/orchestrate/SKILL.md` | Wave dispatcher (`start`/`status`/`abort`), driven by `.vibe/wave.json` |
-| Frontier calculator | `vibe-plugin/skills/orchestrate/scripts/frontier.mjs` | Ready-frontier computation over `blocked-by` DAGs; cycle/dangling detection |
-| Role profiles | `vibe-plugin/ai.mistral.vibe/agents/*.toml` | `coder`, `reviewer`, `security-reviewer`, `explore` — each pinned to the model ladder |
-| Commit gate | `vibe-plugin/ai.mistral.vibe/scripts/commit-gate.mjs` | `pre_tool`: while a wave is active, `git commit` requires a `ready_to_commit` ticket |
-| Verification gate | `vibe-plugin/ai.mistral.vibe/scripts/verify-gate.mjs` | `post_agent`: parks until children settle and tickets are terminal, then runs `verifyCommand` |
-| Hook wiring | `vibe-plugin/ai.mistral.vibe/hooks.toml` | Declarative registration of both gates (timeouts, match rules) |
-| Tests | `vibe-plugin/tests/*.test.mjs` | `node --test` suites: frontier, both gates, agent profiles |
+| Manifest | `vibe-plugin/plugin.json` | Agent Plugins 1.0 manifest (`my-agent-vibe` 0.3.0); the `ai.mistral.vibe` extension carries the skill, hooks, and agents |
+| `/delegation` skill | `vibe-plugin/skills/delegation/SKILL.md` | User-invocable (`user-invocable: true`): no args / `status` prints the effective mode (user `~/.vibe/orchestrator.json` + project `.vibe/orchestrator.json`, project wins), active reservations, loop-breaker settings; `enforce`/`warn`/`off` writes `delegation.mode` into the project file, preserving other keys |
+| Role profiles | `vibe-plugin/ai.mistral.vibe/agents/*.toml` | `coder` (`mistral-medium-latest`), `reviewer` / `security-reviewer` (`mistral-large-latest`), `explore` (`deepseek-v4-1-flash-1017`) — each pinned to a model; parent default `mistral-large-latest` |
+| Delegation hooks | `vibe-plugin/ai.mistral.vibe/scripts/*.mjs` + `lib/` | The 9 fail-open guardrail hooks: `parent-gate.mjs` (pre_tool parent guardrails) + read tracker, `orchestrator-context.mjs` (pre_agent), `delegation-direct.mjs` (`!direct`), `delegation-loop-breaker.mjs`, `delegation-reserve-lock.mjs`, `delegation-commit-gate.mjs` + edit tracker, `delegation-settle-verify.mjs` — keyed to `.vibe/orchestrator.json` (project over user) |
+| Hook wiring | `vibe-plugin/ai.mistral.vibe/hooks.toml` | Declarative registration of the 9 hooks (`pre_tool` / `pre_agent` / `post_agent`) |
+| Tests | `vibe-plugin/tests/*.test.mjs` | `node --test` suites: config schema, every hook, agent profiles, live smoke |
 
-Gate and wave semantics, the ticket contract, and the model ladder: [`harness/vibe.md`](harness/vibe.md).
+Delegation guardrail semantics, the config schema, and the model ladder: [`harness/vibe.md`](harness/vibe.md) and [`vibe-plugin/README.md`](../vibe-plugin/README.md).
 
 ---
 
@@ -156,11 +154,11 @@ The harness implements the **Pragmatic Orchestrator** split in-process: keep con
 | **Parent write & shell guard** | Denies `write`; caps `edit` at 1 already-`read` file and `<= 20` changed lines/turn; parent `bash`/`powershell` restricted to read-only allowlist (`ls`, `wc`, read-only `git status\|diff\|log\|show\|rev-parse\|branch\|merge-base\|describe\|fetch`, `gh auth status\|pr\|run\|issue\|release` piped to `head\|tail\|wc\|cat`) |
 | **Steer-to-unlock** | 2 `subagent_interrupt`/`subagent_resume` steers across `resumeOf` lineage unlock parent editing for that turn |
 | **Model routing enforcement** | `tool_call` blocks explicit `provider`/`model` alongside `role` in `enforce` mode (unless prompt names a model or `!direct`), and patches `provider`/`model`/`thinking`/`tools` in-place from `role` |
-| **Verification & review gates** | Tracks parent + child `activitySummary` edits; blocks `git commit`, `git push`, `gh pr create`, `gh pr merge`, and `agent_before_settle` (`settleAttemptCap: 2` or `orchestrator_override`, yielding to `ready_to_commit` waves) until tests pass and `reviewer`/`security-reviewer` succeeds for `>= 2` files or `>= 50` lines (`.md`/`.txt`/`.rst`/`.adoc` exempt) |
+| **Verification & review gates** | Tracks parent + child `activitySummary` edits; blocks `git commit`, `git push`, `gh pr create`, `gh pr merge`, and `agent_before_settle` (`settleAttemptCap: 2` or `orchestrator_override`) until tests pass and `reviewer`/`security-reviewer` succeeds for `>= 2` files or `>= 50` lines (`.md`/`.txt`/`.rst`/`.adoc` exempt) |
 | **Worker exemption** | Processes with `PI_ORCHESTRATOR_ROLE=worker` (`isDelegatedWorker === true`) are inert |
 | **Telemetry & extras** | `/gate`, settlement gate (`openTodos`, `repeatedFailure`, `verification.command`), loop breaker, `advisor`, `orchestrator_override`, `orchestrator_compact-snapshot` |
 
-For deep dives on the `pi` internals, see [`docs/harness/extensions.md`](harness/extensions.md), [`docs/harness/subagents.md`](harness/subagents.md), [`docs/harness/reviews.md`](harness/reviews.md), [`docs/harness/skills.md`](harness/skills.md), and [`docs/harness/workflow-schema.md`](harness/workflow-schema.md). For the complete Vibe path (install, waves, gates, model ladder, ssh+tmux, the devcontainer, and the kit recipe), see [`docs/harness/vibe.md`](harness/vibe.md).
+For deep dives on the `pi` internals, see [`docs/harness/extensions.md`](harness/extensions.md), [`docs/harness/subagents.md`](harness/subagents.md), [`docs/harness/reviews.md`](harness/reviews.md), [`docs/harness/skills.md`](harness/skills.md), and [`docs/harness/workflow-schema.md`](harness/workflow-schema.md). For the complete Vibe path (install, delegation gates, model ladder, ssh+tmux, the devcontainer, and the kit recipe), see [`docs/harness/vibe.md`](harness/vibe.md).
 
 ---
 
@@ -169,5 +167,4 @@ For deep dives on the `pi` internals, see [`docs/harness/extensions.md`](harness
 - **Project trust boundary:** project-local `.pi/settings.json`, `.pi/mcp.json`, and `.pi/orchestrator.json` (`verification.command`, `advisor`, `delegation` project overrides) are ignored silently until project trust is granted.
 - **Worktree duplicate-tool trap:** launching `pi` inside a linked `.worktrees/<slug>` with a package-installed `PI_CODING_AGENT_DIR` exits `1` on duplicate tool registration; always use `bin/pi-agent-dir` / `bin/pi-wrapped` or `.devcontainer/`. (Vibe has no code extensions to double-register, so the trap does not exist there.)
 - **`native-web-search` credentials:** requires `BRAVE_API_KEY`, OpenRouter, Anthropic, or OpenAI-Codex auth (`opencode-go` models cannot execute hosted web search).
-- **Vibe runs no `pi` extension code:** the 11 `.pi/extensions/` are `pi`-specific. On Vibe only the plugin's declarative surfaces exist (`/orchestrate` wave skill, four role profiles, two fail-open gates); the full settlement state machine (evidence re-arming, loop breaker, advisor second opinions, file locks) and the parent's hard delegation enforcement (edit caps, discovery budgets, steer-to-unlock) are deliberately not ported — Vibe's built-in 3-denies-per-turn budget is the `attemptCap` analog. Per-role model routing exists, but there is no per-turn turn classifier or ladder override chain.
-- **Vibe waves are in-session only:** there is no scripted `vibe -p` wave driver; `/orchestrate` runs inside the session with agent children and the gates reading `.vibe/wave.json`.
+- **Vibe runs no `pi` extension code:** the 11 `.pi/extensions/` are `pi`-specific. On Vibe only the plugin's declarative surfaces exist — the `/delegation` skill, four pinned role profiles, and nine fail-open guardrail hooks — and they port the deterministic delegation core: parent guardrails (write denial, per-turn edit caps, read-only shell allowlist, steer-to-unlock), the `!direct` single-turn bypass, loop breaker, reserve locks, the verify-marker commit gate, and settle verification. Deliberately not ported (no hook surface): the typed event bus, `advisor`, workspace presence/peer messaging, reviewer-completion detection (the Vibe commit gate is verify-marker only), pi's `/gate` settlement parking, and the parent's discovery budgets — Vibe's built-in 3-denies-per-turn budget is the `attemptCap` analog. Per-role model routing exists via the pinned profiles.

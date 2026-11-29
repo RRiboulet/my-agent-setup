@@ -247,7 +247,7 @@ test("classifyTurn classifies all 6 modes, strips !direct, and detects model men
 	assert.equal(qf.turnMode, "quick-fix");
 	assert.equal(qf.discoveryBudget, 4);
 
-	const qa = classifyTurn("Where is registerWaveRuntime called and how does it work?", cfg);
+	const qa = classifyTurn("Where is registerDelegationRuntime called and how does it work?", cfg);
 	assert.equal(qa.turnMode, "qa");
 	assert.equal(qa.discoveryBudget, 8);
 
@@ -573,15 +573,10 @@ test("RB-7: classifyCommitOrPrCommand and delegation-runtime gate gh pr merge th
 	assert.equal(classifyCommitOrPrCommand("gh pr merge 123; echo hi"), null);
 	assert.equal(classifyCommitOrPrCommand("gh pr merge $(whoami)"), null);
 
-	// evaluateCompletionGate respects waveReadyToCommit option
+	// evaluateCompletionGate reports pending post-edit gates
 	const state = createDelegationState();
 	recordFileMutation(state, DEFAULT_DELEGATION_CONFIG, "src/a.ts", 60, 100);
 	assert.deepEqual(evaluateCompletionGate(state, DEFAULT_DELEGATION_CONFIG).pending, ["tests", "code-review"]);
-	assert.deepEqual(evaluateCompletionGate(state, DEFAULT_DELEGATION_CONFIG, { waveReadyToCommit: true }).pending, []);
-	assert.deepEqual(
-		evaluateCompletionGate(state, DEFAULT_DELEGATION_CONFIG, { waveReadyToCommit: false }).pending,
-		["tests", "code-review"],
-	);
 
 	// Runtime integration: gh pr merge blocked when tests/review pending, allowed once verified
 	await withTempDir(async (cwd) => {
@@ -1049,7 +1044,7 @@ test("before_agent_start injects sections.delegation on user prompts without set
 		assert.match(sections[DELEGATION_SECTION]!, /explore/);
 		assert.match(sections[DELEGATION_SECTION]!, /coder/);
 		assert.match(sections[DELEGATION_SECTION]!, /reviewer/);
-		assert.match(sections[DELEGATION_SECTION]!, /Skill override:.*enforce.*\/orchestrate/);
+		assert.match(sections[DELEGATION_SECTION]!, /Skill override:.*enforce.*subagent/);
 	});
 });
 
@@ -1446,7 +1441,7 @@ test("Fix 5b: consuming orchestrator_override on a loop-breaker block does not s
 	});
 });
 
-test("Fix 5c: untrusted project with .pi/orchestrator.json and no wave/pending gate does NOT register orchestrator_override", async () => {
+test("Fix 5c: untrusted project with .pi/orchestrator.json and no pending gate does NOT register orchestrator_override", async () => {
 	await withTempDir(async (cwd) => {
 		await mkdir(path.join(cwd, ".pi"), { recursive: true });
 		await writeFile(
@@ -1645,12 +1640,12 @@ test("Fix 3 (review): evaluateSubagentCall allows role + explicit provider/model
 	assert.equal(blockedFalse.allowed, false);
 	assert.equal(blockedFalse.kind, "explicit-override");
 
-	const allowedWave = evaluateSubagentCall(state, cfg, coderInput, { allowExplicitModelOverride: true });
-	assert.equal(allowedWave.allowed, true);
-	assert.equal(allowedWave.patches.length, 1);
-	assert.equal(allowedWave.patches[0]?.thinking, "high");
-	assert.equal(allowedWave.patches[0]?.provider, undefined);
-	assert.equal(allowedWave.patches[0]?.model, undefined);
+	const allowedOverride = evaluateSubagentCall(state, cfg, coderInput, { allowExplicitModelOverride: true });
+	assert.equal(allowedOverride.allowed, true);
+	assert.equal(allowedOverride.patches.length, 1);
+	assert.equal(allowedOverride.patches[0]?.thinking, "high");
+	assert.equal(allowedOverride.patches[0]?.provider, undefined);
+	assert.equal(allowedOverride.patches[0]?.model, undefined);
 
 	// Role with tools default still patches missing tools while preserving explicit provider/model
 	const exploreInput: Record<string, unknown> = {
@@ -1663,41 +1658,6 @@ test("Fix 3 (review): evaluateSubagentCall allows role + explicit provider/model
 	assert.equal(allowedExplore.allowed, true);
 	assert.deepEqual(allowedExplore.patches[0]?.tools, ["read", "grep", "find", "ls"]);
 	assert.equal(allowedExplore.patches[0]?.thinking, "medium");
-});
-
-test("Fix 4 (review): evaluateCompletionGate validates waveReadyToCommitAt against later code and review edits", () => {
-	const cfg = DEFAULT_DELEGATION_CONFIG;
-	const state = createDelegationState();
-	recordFileMutation(state, cfg, "src/a.ts", 60, 100);
-	assert.equal(state.lastCodeEditAt, 100);
-	assert.equal(state.lastReviewEditAt, 100);
-
-	// Verified at t=200 >= 100 -> gate bypassed
-	assert.deepEqual(
-		evaluateCompletionGate(state, cfg, { waveReadyToCommit: true, waveReadyToCommitAt: 200 }).pending,
-		[],
-	);
-
-	// Null ready timestamp -> cannot bypass
-	assert.deepEqual(
-		evaluateCompletionGate(state, cfg, { waveReadyToCommit: true, waveReadyToCommitAt: null }).pending,
-		["tests", "code-review"],
-	);
-
-	// Subsequent code edit at t=250 > 200 -> tests & review gates re-armed
-	recordFileMutation(state, cfg, "src/b.ts", 5, 250);
-	assert.deepEqual(
-		evaluateCompletionGate(state, cfg, { waveReadyToCommit: true, waveReadyToCommitAt: 200 }).pending,
-		["tests", "code-review"],
-	);
-
-	// Subsequent review-only edit (e.g. .json) at t=300 > 250 -> still blocks when testsVerified was true
-	state.testsVerified = true;
-	recordFileMutation(state, cfg, "package.json", 5, 300);
-	assert.deepEqual(
-		evaluateCompletionGate(state, cfg, { waveReadyToCommit: true, waveReadyToCommitAt: 250 }).pending,
-		["code-review"],
-	);
 });
 
 // --- Ticket #02: Mandatory role, resilient fan-out patching, fork gating ---
@@ -1993,7 +1953,7 @@ test("Ticket 06 (RB-4): formatDelegationSection renders full Pragmatic Orchestra
 		debug: "Debug why the checkout test fails with a stack trace",
 		implement: "Implement role-based routing in the orchestrator",
 		"quick-fix": "Quick fix: fix typo in the header comment",
-		qa: "How does registerWaveRuntime work?",
+		qa: "How does the delegation runtime work?",
 	};
 
 	const modeDirectives = new Set<string>();
@@ -2022,7 +1982,7 @@ test("Ticket 06 (RB-4): formatDelegationSection renders full Pragmatic Orchestra
 		assert.match(section, /Parallelize/i);
 		assert.match(section, /Steer/i);
 		assert.match(section, /Verify before claiming done/i);
-		assert.match(section, /Skill override:.*enforce.*\/orchestrate/);
+		assert.match(section, /Skill override:.*enforce.*subagent/);
 
 		// Per-mode directive header + unique directive line
 		const expectedBudget = cfg.discoveryBudgets[expectedMode];

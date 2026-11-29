@@ -65,9 +65,6 @@ export interface DelegationRuntimeOptions {
 	parkForLiveRuns?: () => void;
 	consumeOverride?: () => boolean;
 	consumeSettleOverride?: () => boolean;
-	isWaveActive?: (ctx: ExtensionContext) => boolean;
-	isWaveReadyToCommit?: (ctx: ExtensionContext) => boolean;
-	waveReadyToCommitAt?: (ctx: ExtensionContext) => number | null;
 }
 
 export interface DelegationRuntimeHandle {
@@ -242,20 +239,6 @@ export function registerDelegationRuntime(
 		}
 	};
 
-	const waveCommitGateOptions = (
-		ctx: ExtensionContext,
-		kind: "commit" | "push" | "pr-create" | "pr-merge" | "settle",
-	) => {
-		if (kind !== "commit" && kind !== "settle") {
-			return { waveReadyToCommit: false, waveReadyToCommitAt: null };
-		}
-		const readyAt = options.waveReadyToCommitAt?.(ctx);
-		if (readyAt !== undefined) {
-			return { waveReadyToCommit: readyAt !== null, waveReadyToCommitAt: readyAt };
-		}
-		return { waveReadyToCommit: options.isWaveReadyToCommit?.(ctx) ?? false };
-	};
-
 	const resetSessionState = (ctx: ExtensionContext): void => {
 		state = createDelegationState();
 		if (latestSnapshotRuns.length > 0) {
@@ -423,7 +406,6 @@ export function registerDelegationRuntime(
 		if (toolName === "subagent") {
 			const evalResult = evaluateSubagentCall(state, config, event.input, {
 				canUseModel: makeCanUseModel(ctx.modelRegistry),
-				allowExplicitModelOverride: options.isWaveActive?.(ctx) ?? false,
 			});
 			if (!evalResult.allowed && config.mode === "enforce") {
 				return { block: true, reason: evalResult.reason };
@@ -465,7 +447,7 @@ export function registerDelegationRuntime(
 			const cmd = isRecord(event.input) && typeof event.input.command === "string" ? event.input.command : "";
 			const commitOrPrKind = classifyCommitOrPrCommand(cmd);
 			if (commitOrPrKind !== null) {
-				const gate = evaluateCompletionGate(state, config, waveCommitGateOptions(ctx, commitOrPrKind));
+				const gate = evaluateCompletionGate(state, config);
 				if (gate.pending.length > 0) {
 					if (config.mode === "enforce") {
 						if (options.consumeOverride?.()) return;
@@ -572,7 +554,7 @@ export function registerDelegationRuntime(
 
 			const liveIds = options.getLiveRunIds?.() ?? [];
 			const liveActive = liveIds.length > 0 || (options.hasLiveRuns?.() ?? false);
-			const gate = evaluateCompletionGate(state, config, waveCommitGateOptions(ctx, "settle"));
+			const gate = evaluateCompletionGate(state, config);
 
 			if (liveActive) {
 				if (options.isParked?.()) {
@@ -677,7 +659,7 @@ export function registerDelegationRuntime(
 
 			if (trimmed === "--json") {
 				const config = effectiveConfig(ctx);
-				const gate = evaluateCompletionGate(state, config, waveCommitGateOptions(ctx, "settle"));
+				const gate = evaluateCompletionGate(state, config);
 				const snapshot = {
 					mode: config.mode,
 					sessionModeOverride,
@@ -734,7 +716,7 @@ export function registerDelegationRuntime(
 				pi.sendMessage(
 					{
 						customType: DELEGATION_STATUS_MESSAGE_TYPE,
-						content: formatDelegationStatus(state, config, waveCommitGateOptions(ctx, "settle")),
+						content: formatDelegationStatus(state, config),
 						display: true,
 					},
 					{ triggerTurn: false },

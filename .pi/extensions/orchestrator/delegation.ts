@@ -2148,24 +2148,10 @@ export function clearDirtyState(state: DelegationState): void {
 	state.lastMainReview = null;
 }
 
-export interface CompletionGateOptions {
-	waveReadyToCommit?: boolean;
-	waveReadyToCommitAt?: number | null;
-}
-
 export function evaluateCompletionGate(
 	state: DelegationState,
 	_config: DelegationConfig,
-	options: CompletionGateOptions = {},
 ): { pending: Array<"tests" | "code-review">; reason: string } {
-	const waveBypassAllowed =
-		options.waveReadyToCommit === true &&
-		(options.waveReadyToCommitAt === undefined ||
-			(options.waveReadyToCommitAt !== null &&
-				options.waveReadyToCommitAt >= Math.max(state.lastCodeEditAt, state.lastReviewEditAt)));
-	if (waveBypassAllowed) {
-		return { pending: [], reason: "" };
-	}
 	const pending: Array<"tests" | "code-review"> = [];
 	if (state.testsRequired && !state.testsVerified) pending.push("tests");
 	if (state.reviewRequired && !state.reviewVerified) pending.push("code-review");
@@ -2247,16 +2233,15 @@ export function formatDelegationSection(state: DelegationState, config: Delegati
 		"3. Parallelize non-overlapping work (`tasks[]`); keep edits to overlapping files sequential.",
 		`4. Steer at most ${config.steerUnlockThreshold} times (\`subagent_answer\` / \`subagent_resume\` / \`subagent_interrupt\`) for same-task follow-ups before escalating; after ${config.steerUnlockThreshold} steers to the same stalled worker lineage in a turn, direct parent editing unlocks for that turn.`,
 		`5. Verify before claiming done: run real test/lint/build commands in \`coder\` after code edits, satisfy code review at ≥${config.reviewThresholdFiles} files or ≥${config.reviewThresholdLines} lines (either inspect the diff/files and call \`${RECORD_REVIEW_TOOL}\`, or run \`reviewer\`/\`security-reviewer\`/\`/review\`), and report honest statuses (\`passed\`, \`failed\`, \`not_run\`, \`unavailable\`).`,
-		`Skill override: in \`enforce\` mode, route adapted skills' inline edit/test/build steps through \`subagent({ role: "coder" })\` or \`/orchestrate\` (unless \`${config.directPrefix}\`). Escape hatches: \`${config.directPrefix}\` (single turn) or \`/delegation [enforce|warn|off]\`.`,
+		`Skill override: in \`enforce\` mode, route adapted skills' inline edit/test/build steps through \`subagent({ role: "coder" })\` (unless \`${config.directPrefix}\`). Escape hatches: \`${config.directPrefix}\` (single turn) or \`/delegation [enforce|warn|off]\`.`,
 	].join("\n");
 }
 
 export function formatDelegationStatus(
 	state: DelegationState,
 	config: DelegationConfig,
-	options: CompletionGateOptions = {},
 ): string {
-	const gate = evaluateCompletionGate(state, config, options);
+	const gate = evaluateCompletionGate(state, config);
 	const lastReviewNote = state.lastMainReview ? `, lastMainReview=${state.lastMainReview.verdict}` : "";
 	const lines = [
 		`Delegation mode: ${config.mode}`,

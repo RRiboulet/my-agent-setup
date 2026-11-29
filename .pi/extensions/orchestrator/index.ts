@@ -20,7 +20,7 @@
  *      authority, and a boundary proposal that a later handler invalidates is
  *      simply not there next time.
  *   2. Evaluates the conditions: open todos, edits with no
- *      verification, a repeated failure signature, active waves, and the remaining block budget.
+ *      verification, a repeated failure signature, and the remaining block budget.
  *   3. Runs the project's verification command when — and only when — it could
  *      change the decision.
  *   4. Records one `custom` entry with the verdict and, if it decided to block,
@@ -98,9 +98,7 @@ import { ORCHESTRATION_EVENTS, ORCHESTRATOR_CUSTOM_TYPES, publishOrchestrationEv
 import { buildCompactSnapshot } from "./compact-snapshot.ts";
 import { isWorkerRole, ORCHESTRATOR_ROLE, type OrchestratorRole } from "./role.ts";
 import { registerWorkspace, resolveWorkspaceToolExposure } from "./workspace-runtime.ts";
-import { registerWaveRuntime } from "./wave-runtime.ts";
 import { registerDelegationRuntime } from "./delegation-runtime.ts";
-import { reconstructWaveState, type WaveState } from "./wave.ts";
 import { readOpenTodos } from "./todo-state.ts";
 import { runVerification, type VerificationExec, type VerificationOutcome } from "./verify.ts";
 import {
@@ -170,8 +168,6 @@ export default function orchestratorExtension(
 	let lastLoopVerdict: LoopVerdict | null = null;
 	/** The last consultation recorded on this branch, for `/gate`. */
 	let lastAdvisor: AdvisorRecord | null = null;
-	/** The latest wave state reconstructed from the session branch. */
-	let waveState: WaveState | null = null;
 	/**
 	 * Settlement gate blocks recorded on this branch. Authoritative at the
 	 * settlement boundary, which re-derives it from the branch.
@@ -206,25 +202,6 @@ export default function orchestratorExtension(
 	// that blocks, so a reserved path must refuse the call before the loop
 	// breaker starts counting it.
 	registerWorkspace(pi);
-	const wave = registerWaveRuntime(pi, {
-		isDelegatedWorker: worker,
-		onWaveActivated: (ctx) => {
-			try {
-				const trusted = ctx.isProjectTrusted();
-				const config = trusted ? cachedConfigAt(ctx.cwd) : DEFAULT_GATE_CONFIG;
-				const waveGateActive = config.block.wave;
-				if (
-					(trusted && (gateConfigCanAct(config) || delegation.isEnforcing())) ||
-					waveGateActive ||
-					delegation.hasPendingGate()
-				) {
-					registerOverrideTool(true);
-				}
-			} catch {
-				// An unreadable config is reported at settlement.
-			}
-		},
-	});
 	const delegation = registerDelegationRuntime(pi, {
 		isDelegatedWorker: worker,
 		getProjectVerificationCommand: () => cachedConfig?.read.config.verification?.command ?? null,
@@ -234,7 +211,7 @@ export default function orchestratorExtension(
 		shouldParkOnLiveRuns: (ctx) => {
 			const trusted = ctx.isProjectTrusted();
 			const cfg = trusted ? cachedConfigAt(ctx.cwd) : DEFAULT_GATE_CONFIG;
-			return cfg.block.waitForSubagents || (cfg.block.wave && wave.isActive(ctx));
+			return cfg.block.waitForSubagents;
 		},
 		parkForLiveRuns: () => {
 			if (liveRuns.size > 0) parked = true;
@@ -244,9 +221,6 @@ export default function orchestratorExtension(
 			if (overrideConsumedInSettle) return true;
 			return consumePendingOverride();
 		},
-		isWaveActive: wave.isActive,
-		isWaveReadyToCommit: wave.isReadyToCommit,
-		waveReadyToCommitAt: wave.readyToCommitAt,
 	});
 	/** True from a parked settlement until the wake it earns. In-memory only: a
 	 *  reload rebuilds the live set, not the fact that a particular turn parked, so
@@ -414,7 +388,6 @@ export default function orchestratorExtension(
 		// this branch already paid for, and the budget and cooldown are derived
 		// from them.
 		lastAdvisor = readAdvisorState(branch).last;
-		waveState = reconstructWaveState(branch);
 		attempts = state.attempts;
 		loopAttempts = state.loopAttempts;
 		// One config read per session boundary: the loop breaker and the override
@@ -424,10 +397,8 @@ export default function orchestratorExtension(
 		cachedConfig = trusted
 			? { cwd: ctx.cwd, read: readGateConfig(ctx.cwd) }
 			: { cwd: ctx.cwd, read: { config: DEFAULT_GATE_CONFIG, source: "default" } };
-		const waveGateActive = waveState?.status === "active" && cachedConfig.read.config.block.wave;
 		const shouldRegisterOverride =
 			(trusted && (gateConfigCanAct(cachedConfig.read.config) || delegation.isEnforcing())) ||
-			waveGateActive ||
 			delegation.hasPendingGate();
 		if (shouldRegisterOverride) {
 			registerOverrideTool(true);
@@ -473,7 +444,6 @@ export default function orchestratorExtension(
 			const gate = reconstructGateState(branch);
 			const advisorState = readAdvisorState(branch);
 			const todos = await readOpenTodos(ctx.cwd);
-			waveState = reconstructWaveState(branch);
 
 			// The config supplies the advisor budget and, when the branch holds no
 			// verdict yet, the attempt cap. An unreadable config is not an error here:
@@ -509,7 +479,6 @@ export default function orchestratorExtension(
 							consumedKeys: advisorState.consumedKeys,
 						}
 					: null,
-				wave: waveState,
 			});
 			// Nothing to report: no empty message, which would only spend context on a
 			// sentence saying there is nothing to say.
@@ -681,15 +650,12 @@ export default function orchestratorExtension(
 			const trusted = ctx.isProjectTrusted();
 			try {
 				const config = trusted ? cachedConfigAt(ctx.cwd) : DEFAULT_GATE_CONFIG;
-				waveState = reconstructWaveState(ctx.sessionManager.getBranch());
-				const waveGateActive = waveState?.status === "active" && config.block.wave;
 				const shouldRegisterOverride =
 					(trusted && (gateConfigCanAct(config) || delegation.isEnforcing())) ||
-					waveGateActive ||
 					delegation.hasPendingGate();
 				if (
 					shouldRegisterOverride ||
-					(overrideToolRegistered && (trusted || waveState?.status === "active" || delegation.hasPendingGate()))
+					(overrideToolRegistered && (trusted || delegation.hasPendingGate()))
 				) {
 					registerOverrideTool(true);
 				}
@@ -718,34 +684,16 @@ export default function orchestratorExtension(
 		overrideConsumedInSettle = false;
 		const trusted = ctx.isProjectTrusted();
 		const branch = ctx.sessionManager.getBranch();
-		waveState = reconstructWaveState(branch);
-		const untrustedWaveOnly = !trusted && waveState?.status === "active";
 		// Fresh per boundary, not cached when trusted: a run may last minutes and a
 		// project may correct its config mid-session. Untrusted projects ignore
-		// repo config entirely and fall back to the safe wave-only defaults when a
-		// wave is active.
+		// repo config entirely and fall back to the defaults.
 		const configRead: GateConfigRead = trusted
 			? readGateConfig(ctx.cwd)
 			: { config: DEFAULT_GATE_CONFIG, source: "default" };
 		cachedConfig = { cwd: ctx.cwd, read: configRead };
-		const config: GateConfig = untrustedWaveOnly
-			? {
-					...DEFAULT_GATE_CONFIG,
-					block: {
-						openTodos: false,
-						repeatedFailure: false,
-						loops: false,
-						wave: true,
-						waitForSubagents: true,
-					},
-					verification: null,
-					advisor: null,
-				}
-			: configRead.config;
-		const waveGateActive = waveState?.status === "active" && config.block.wave;
+		const config: GateConfig = configRead.config;
 		const shouldRegisterOverride =
 			(trusted && (gateConfigCanAct(config) || delegation.isEnforcing())) ||
-			waveGateActive ||
 			delegation.hasPendingGate();
 		if (shouldRegisterOverride) registerOverrideTool(true);
 		const state = reconstructGateState(branch);
@@ -771,7 +719,7 @@ export default function orchestratorExtension(
 		if (child) {
 			suppressed =
 				"this is a delegated worker session (PI_ORCHESTRATOR_ROLE=worker, or the legacy PI_TMUX_SUBAGENT_CHILD=1): the gate reports and never blocks, because the parent owns the decision";
-		} else if (!trusted && !untrustedWaveOnly) {
+		} else if (!trusted) {
 			warnIfUntrustedConfigIgnored(ctx);
 			// The verification command comes from a committed project file. This
 			// extension ships as a user-level package, so it also loads in a checkout
@@ -781,9 +729,6 @@ export default function orchestratorExtension(
 				"this project is not trusted, so the gate neither runs the command in its config nor blocks the run";
 		} else if (outcome !== "completed") {
 			suppressed = `the run ended as "${outcome}"; pi suppresses continuations after an error or abort, so the gate reports only`;
-		}
-		if (untrustedWaveOnly) {
-			warnIfUntrustedConfigIgnored(ctx);
 		}
 		// Do NOT consult `event.context.canContinue` here. pi builds that snapshot
 		// from the drafts proposed BEFORE this handler runs, and on a normal
@@ -797,7 +742,6 @@ export default function orchestratorExtension(
 			kinds: [],
 			alreadyBlocked: state.blockedConditions,
 			alreadyBlockedEvidence: state.blockedEvidence,
-			block: { wave: config.block.wave },
 		};
 		if (!suppressed) {
 			if (config.block.openTodos) policy.kinds.push("todos");
@@ -827,7 +771,7 @@ export default function orchestratorExtension(
 		// the model to act on information it does not have yet. Its outcome would be
 		// discarded by the park, so the command is not run: the next settlement,
 		// after the run settles, runs it once and acts on the result.
-		const waitForSubagents = config.block.waitForSubagents || waveGateActive;
+		const waitForSubagents = config.block.waitForSubagents;
 		const parkingWhileLive = waitForSubagents && liveRuns.size > 0;
 		const shouldVerify =
 			spec !== null &&
@@ -871,7 +815,6 @@ export default function orchestratorExtension(
 			unevaluated,
 			liveRuns: liveRunIds,
 			waitForSubagents,
-			wave: waveState,
 		});
 		if (verdict.override) pendingOverride = null;
 		overrideConsumedInSettle = Boolean(verdict.override);

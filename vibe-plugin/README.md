@@ -1,134 +1,182 @@
 # my-agent-vibe
 
-The in-repo Vibe plugin: the orchestrator layer of this repository
-([my-agent-setup](https://github.com/RRiboulet/my-agent-setup)) ported to Mistral Vibe's
-declarative surfaces (skills, subagent profiles, hooks) instead of `pi` TypeScript
-extensions — the `/orchestrate` wave dispatcher, the role subagents, and the
-commit/verification gates. This directory is the source of truth; installing means
+The in-repo Vibe plugin: the Pragmatic Orchestrator layer of this repository
+([my-agent-setup](https://github.com/RRiboulet/my-agent-setup)) ported to Mistral
+Vibe's declarative surfaces (skills, subagent profiles, hooks) instead of `pi`
+TypeScript extensions — the `/delegation` skill, the role subagents, and the
+delegation guardrail hooks. This directory is the source of truth; installing means
 linking (or copying) it into `~/.vibe/plugins/`, and updating means `git pull`.
 
 ## Layout
 
 ```text
 vibe-plugin/
-├── plugin.json                     # Agent Plugins 1.0 manifest
-├── skills/orchestrate/             # /orchestrate wave skill
-│   ├── SKILL.md
-│   └── scripts/frontier.mjs        # blocked-by DAG: ready frontier, cycle/dangling detection
+├── plugin.json                     # Agent Plugins 1.0 manifest (my-agent-vibe 0.3.0)
+├── skills/delegation/
+│   └── SKILL.md                    # user-invocable /delegation: status | enforce | warn | off
 ├── ai.mistral.vibe/
-│   ├── hooks.toml                  # the two gates
+│   ├── hooks.toml                  # the 9 delegation hooks (table below)
 │   ├── scripts/
-│   │   ├── commit-gate.mjs         # pre_tool: git commit requires a ready_to_commit ticket
-│   │   └── verify-gate.mjs         # post_agent: run verifyCommand before settlement
+│   │   ├── parent-gate.mjs         # pre_tool parent guardrails + post_tool read tracker
+│   │   ├── orchestrator-context.mjs # pre_agent: standing delegation instructions in enforce
+│   │   ├── delegation-direct.mjs   # pre_agent: !direct prompt rewrite + one-shot marker
+│   │   ├── delegation-loop-breaker.mjs # pre_tool: 4th identical call in a 40-call window denied
+│   │   ├── delegation-reserve-lock.mjs # pre_tool: refuse writes on foreign-reserved paths
+│   │   ├── delegation-commit-gate.mjs  # pre_tool commit/push gate + post_tool edit tracker
+│   │   ├── delegation-settle-verify.mjs # post_agent: run verification.command at settle
+│   │   └── lib/                    # config.mjs (schema), hookio.mjs, state.mjs,
+│   │                               # shell.mjs (allowlist), editinfo.mjs
 │   └── agents/
-│       ├── coder.toml              # implementation worker
-│       ├── reviewer.toml           # read-only reviewer, verdict block
-│       ├── security-reviewer.toml  # read-only security audit
-│       └── explore.toml            # read-only explorer (cheap-tier slot)
-├── examples/tickets/               # demo ticket set (login feature, 4 tickets, DAG)
-├── tests/                          # node --test suites: frontier + both gates + agent profiles
+│       ├── coder.toml              # implementation worker (mistral-medium-latest)
+│       ├── reviewer.toml           # read-only reviewer, verdict block (mistral-large-latest)
+│       ├── security-reviewer.toml  # read-only security audit (mistral-large-latest)
+│       └── explore.toml            # read-only explorer (deepseek-v4-1-flash-1017)
+├── tests/                          # node --test suites: config + every hook + agent profiles + live smoke
 └── docs/skill-porting-notes.md     # which of the 32 repo skills need prose edits
 ```
 
-## Ticket contract
+## Configuration: `.vibe/orchestrator.json`
 
-Same machine contract as `/to-tickets`: one markdown file per ticket, YAML frontmatter with `status` (missing = `ready`) and `blocked-by: ["01"]` (ids are filename stems). Status flow used by the wave:
+Two files are read, later wins (project over user):
 
-```text
-ready → implementing → reviewing → ready_to_commit → done (commit: <sha>)
-                                      ↘ request_changes → back to coder
-any step can end blocked (with a reason)
-```
+1. user: `~/.vibe/orchestrator.json`
+2. project: `<project root>/.vibe/orchestrator.json` (requires a trusted folder)
 
-`done` (or `merged`) releases dependents; `ready_to_commit` does not.
-
-## Gates
-
-Both gates read `.vibe/wave.json` in the project root and **fail open** (missing state, parse errors, unreadable dirs → allow), like the pi gate they port.
-
-| Gate | Hook | Semantics |
-|---|---|---|
-| `wave-commit-gate` | `pre_tool` on `bash`/`git_bash`/`powershell`/`process_start` | While a wave is active, `git commit` is denied unless some ticket has status `ready_to_commit`. Applies to the main session and to children. |
-| `wave-verify-gate` | `post_agent` on the main session | The settlement gate. Parks while children are outstanding or any ticket is open. When a turn settles with every ticket terminal (`done`, `merged`, `blocked`), it runs `verifyCommand`; failure denies settlement and injects the output tail as retry feedback. |
-
-State file schema (written and kept accurate by the wave skill):
+The schema is shared with pi's `.pi/orchestrator.json`; the `reservations` and
+`loopBreaker` blocks are Vibe-only additions:
 
 ```json
-{ "active": true, "ticketsDir": "docs/tickets/<feature>", "verifyCommand": "npm test", "outstanding": 0, "startedAt": "2026-02-08T10:00:00Z" }
+{
+  "version": 1,
+  "delegation": {
+    "mode": "enforce | warn | off",
+    "directPrefix": "!direct",
+    "maxEditedFilesPerTurn": 1,
+    "maxEditLines": 20,
+    "steerUnlockThreshold": 2
+  },
+  "verification": { "command": "npm test", "timeoutMs": 300000, "maxOutputBytes": 16000 },
+  "workspace": { "lockScope": "worktree | repo", "reserveOverride": false },
+  "reservations": { "src/**": "holder-id" },
+  "loopBreaker": { "repeatLimit": 3, "window": 40, "maxBlocksPerTurn": 1 }
+}
 ```
 
-Vibe budgets `post_llm` + `post_agent` denials at **3 per turn** — the analog of the pi gate's `attemptCap: 3`.
+| Key | Shared with pi | Meaning |
+|---|---|---|
+| `delegation.mode` | yes | `"enforce"` (default when unconfigured), `"warn"`, or `"off"`. Enforced by the hooks. |
+| `delegation.directPrefix` | yes | Case-insensitive prompt prefix (`"!direct"`) that bypasses the parent guardrails for one turn. |
+| `delegation.maxEditedFilesPerTurn` | yes | Parent `edit` cap per turn (default 1). |
+| `delegation.maxEditLines` | yes | Parent `edit` cap on changed lines per turn (default 20). |
+| `delegation.steerUnlockThreshold` | yes | `agents.*` steers in a turn that unlock parent editing (default 2). |
+| `verification.command` (+ `timeoutMs`, `maxOutputBytes`) | yes | Command run at each settle by `delegation-settle-verify`; its success marker gates commits. |
+| `workspace.lockScope` | yes | `"worktree"` (default) or `"repo"` namespace for reserve-lock paths. |
+| `workspace.reserveOverride` | yes (as config) | `true` lets a session write over a foreign reservation — pi's `override` action has no Vibe tool surface, so the escape hatch lives in config. |
+| `reservations` | **Vibe-only** | Maps path globs to a holder id named when a foreign live session holds the claim. |
+| `loopBreaker` | **Vibe-only** | `{ repeatLimit: 3, window: 40, maxBlocksPerTurn: 1 }` — pi's loop-breaker thresholds; `repeatLimit: 0` disables. |
 
-## Role models (the R7 ladder)
+All keys are optional; a malformed file or value never throws — the default is
+used and a warning is recorded (same policy as pi's config reader). Object blocks
+merge key by key across the two layers; the project layer wins.
 
-The whole ladder runs on Mistral-hosted models for now; each profile pins `active_model`:
+## Hooks
+
+All nine hooks are non-strict scripts and **fail open**: a hook error (missing
+state, parse error, unreadable dir) allows the action instead of trapping the
+session. Scripts read the event payload as JSON on stdin and answer with a
+structured-response JSON on stdout. Wire protocol and registration:
+[`ai.mistral.vibe/hooks.toml`](ai.mistral.vibe/hooks.toml).
+
+| # | Hook | Type / match | Semantics |
+|---|---|---|---|
+| 1 | `delegation-parent-gate` | `pre_tool` on `write_file`/`edit`/shell/`process_start`/`agents.*` | The parent guardrails. In `enforce` (default): `write_file` denied; `edit` only on files read this session (tracked by hook 2), at most `maxEditedFilesPerTurn` files per turn and `maxEditLines` changed lines; shell tools limited to the read-only allowlist (`lib/shell.mjs`) plus `git add … && git commit …` bookkeeping; `process_start` denied. `steerUnlockThreshold` `agents.*` steers in a turn unlock editing for that turn; a `!direct` marker (hook 3) bypasses for that turn only. `warn` emits a `system_message` only; `off` passes. Subagents (`parent_session_id` set) are never gated. |
+| 2 | `delegation-read-tracker` | `post_tool` on `read_file` | Records files read this session in `PLUGIN_DATA`, feeding hook 1's edit rule. |
+| 3 | `delegation-direct` | `pre_agent` on main | Case-insensitive `!direct` (`delegation.directPrefix`) prefix on the prompt is stripped via a `prompt` rewrite and recorded as a one-shot marker (session+turn in `PLUGIN_DATA`) that hook 1 consumes once. Bypasses the parent guardrails only — never the reserve locks (6) or the commit gate (7). |
+| 4 | `delegation-context` | `pre_agent` on main | In `enforce`, appends standing orchestrator instructions (`additional_context`) to each prompt so the model dispatches subagents instead of burning turns on tools hook 1 denies. Silent in `warn`/`off`, for subagents, and on a `!direct` turn. |
+| 5 | `delegation-loop-breaker` | `pre_tool` on `*` | The (`repeatLimit`+1)-th identical tool call (same tool + canonical input) within the last `window` calls is denied, at most `maxBlocksPerTurn` denials per turn — pi's thresholds (3 within 40, 1 block/turn). Separate from the settle budget. |
+| 6 | `delegation-reserve-lock` | `pre_tool` on `write_file`/`edit` | Refuses a write/edit on a path matching a `reservations` glob held by another **live** session, naming the holder. Claims are heartbeat files (`res-<hash>.json`, TTL 15 min default, `MAV_LOCK_TTL_MS` override) under `<git rev-parse --git-common-dir>/vibe-locks/`; sessions sharing a root (main + its subagents) never conflict. `workspace.reserveOverride: true` is the escape hatch. |
+| 7 | `delegation-commit-gate` | `pre_tool` on shell tools | When `verification.command` is configured, `git commit` / `git push` / `gh pr create` / `gh pr merge` are denied unless a verify marker in `PLUGIN_DATA` (written by hook 9) is newer than the last recorded edit. Applies to every session. |
+| 8 | `delegation-edit-tracker` | `post_tool` on `write_file`/`edit` | Records the last edit time in `PLUGIN_DATA`, feeding hook 7. |
+| 9 | `delegation-settle-verify` | `post_agent` on main (timeout 300 s) | Runs `verification.command` in the project cwd at each settle; on success writes the timestamped verify marker, on failure denies with the output tail. Vibe's shared 3-denials-per-turn budget for `post_agent` is the `attemptCap` analog. |
+
+## Role models (the ladder)
+
+Each profile pins `active_model`; the parent/session default is seeded, never
+forced (`.devcontainer/seed-vibe.sh` and the user's `config.toml` set
+`mistral-large-latest` only when absent):
 
 | Role | Model |
 |---|---|
-| session/parent default | `zai-glm-5-3` |
-| `reviewer` | `zai-glm-5-3` |
-| `security-reviewer` | `zai-glm-5-3` |
+| session/parent default | `mistral-large-latest` |
 | `coder` | `mistral-medium-latest` |
 | `explore` | `deepseek-v4-1-flash-1017` |
+| `reviewer`, `security-reviewer` | `mistral-large-latest` |
 
-The opencode-go provider hookup is deferred (spec non-goal for now); when it lands,
-`explore`/`coder` switch `active_model` to their `[[providers]]` entry with no other wiring.
-
-For per-role *thinking levels*, Vibe's alias mechanism is the intended upgrade path:
-define the same model under a second `[[models]]` alias with its own level in
-`~/.vibe/config.toml`, and point the profile at it:
+Role→model routing on Vibe is done by these pinned profiles, not by patching spawns.
+For per-role *thinking levels*, Vibe's alias mechanism is the upgrade path: define
+the same model under a second `[[models]]` alias with its own level in
+`~/.vibe/config.toml` and point the profile at it:
 
 ```toml
-# reviewer on the same model at high thinking
+# ~/.vibe/config.toml — reviewer on the same model at high thinking
 [[models]]
-name = "zai-glm-5-3"
+name = "mistral-large-latest"
 provider = "your-provider"
 alias = "reviewer-strong"
 thinking = "high"
 ```
 
 ```toml
-# reviewer.toml
+# agents/reviewer.toml
 active_model = "reviewer-strong"
 ```
 
 ## Usage
 
 1. Install: link this directory into `~/.vibe/plugins/` (see below).
-2. Activate: start a new session (or `/reload-plugins`), then check `/plugins` lists `my-agent-vibe` and `/skills` shows `orchestrate`.
-3. Try the frontier calculator standalone, from the repo root:
-   `node vibe-plugin/skills/orchestrate/scripts/frontier.mjs --dir vibe-plugin/examples/tickets`
-4. Run a real wave: `/to-tickets` (from the shared skill library) to create tickets, then `/orchestrate <ticketsDir>`.
-   Invocation note: type `/orchestrate` and select the skill completion before adding prose — text appended after the command (`/orchestrate docs/tickets run now`) is sent as plain text unless the completion is selected. The model recovers by reading the skill itself, but the completion is the clean path.
+2. Activate: start a new session (or `/reload-plugins`), then check `/plugins`
+   lists `my-agent-vibe` and `/skills` shows `delegation`.
+3. Inspect or set the delegation mode with the user-invoked skill
+   ([`skills/delegation/SKILL.md`](skills/delegation/SKILL.md)):
 
-Role profiles are generally available too — `agents.list_configs` shows them (e.g. `my-agent-vibe:reviewer`); spawn one for any independent review, not just waves.
+   ```text
+   /delegation            # or /delegation status: effective mode (user + project
+                          # layers, project wins), active reservations, loop breaker
+   /delegation enforce    # write delegation.mode into the project
+   /delegation warn       # .vibe/orchestrator.json (created if missing,
+   /delegation off        # other keys preserved); hooks enforce from next turn
+   ```
 
-## Approvals during waves
+   Prefix a single prompt with `!direct` to bypass the parent guardrails for that
+   turn only.
+4. Delegate: spawn `my-agent-vibe:coder` for heavy edits and test runs,
+   `my-agent-vibe:explore` for read-only discovery, `my-agent-vibe:reviewer` /
+   `my-agent-vibe:security-reviewer` for independent reviews — each with a
+   self-contained brief. The profiles are generally available too;
+   `agents.list_configs` shows them (e.g. `my-agent-vibe:reviewer`).
 
-Children's `bash` calls follow the session approval policy: under `accept-edits` you are asked for commands outside your `[tools.bash]` allowlist. For long autonomous waves, cycle the approval policy (Shift+Tab → auto-approve) or run scripted waves from the shell with `vibe -p "..." --worktree <name> --output json --auto-approve`.
+## State locations
 
-## Optional: MCP servers (ports of `mcp/catalogue.json`)
-
-Both are disabled by default in the pi catalogue; add them when wanted:
-
-```bash
-vibe mcp add figma --url https://mcp.figma.com/mcp --transport streamable-http
-vibe mcp add playwright --transport stdio --command npx --arg=-y --arg=@playwright/mcp@latest --arg=--browser --arg=chromium --arg=--headless
-```
+- `PLUGIN_DATA` (provided to plugin hooks, writable): `$PLUGIN_DATA/state/<session>.json`
+  holds all session/turn-scoped state — files read this session, per-turn edit
+  counts and steer counts, `!direct` one-shot markers, the loop-breaker window,
+  edit timestamps and verify markers.
+- Git common dir: `git rev-parse --git-common-dir` + `/vibe-locks/` holds the
+  reserve-lock heartbeat files (`res-<hash>.json`), shared across worktrees of the
+  same repo.
 
 ## Self-test
 
 From the repo root:
 
 ```bash
-node vibe-plugin/skills/orchestrate/scripts/frontier.mjs --dir vibe-plugin/examples/tickets   # exit 0, ready: 01-login-schema
-printf '%s' '{"tool_input":{"command":"git commit -m x"}}' | node vibe-plugin/ai.mistral.vibe/scripts/commit-gate.mjs   # no wave state: silent allow
-node --test vibe-plugin/tests/*.test.mjs                                                     # the full suites: frontier + both gates + agent profiles
+node --test vibe-plugin/tests/*.test.mjs   # config + all 9 hooks + agent profiles + live smoke
 ```
 
-(With a `.vibe/wave.json` present and no `ready_to_commit` ticket, the same commit-gate payload prints a deny decision JSON.)
-
-The suites also run in this repo's CI (`node --test vibe-plugin/tests/*.test.mjs` is a step in `.github/workflows/checks.yml`).
+The suites also run in this repo's CI (`node --test vibe-plugin/tests/*.test.mjs`
+is a step in `.github/workflows/checks.yml`). A live smoke pipes real
+pre_tool/pre_agent/post_agent payloads into each hook script in a fixture project
+and asserts the deny/allow JSON (`tests/live-smoke.test.mjs`).
 
 ## Installing manually (fallback)
 
@@ -150,6 +198,15 @@ One asymmetry, deliberately: this plugin's own skill declares `user-invocable: t
 
 ## Deliberately left out (vs the pi orchestrator)
 
-- The full settlement state machine: evidence re-arming, separate `loopAttemptCap`, mid-run loop breaker, advisor second opinions, `workspace.lockScope` file locks. The two gates plus the built-in 3-deny/turn budget cover the common paths; grow it when a real failure mode demands it.
-- Parent hard delegation enforcement (per-turn edit caps, discovery budgets, steer-to-unlock): Vibe's parent leans on instructions plus your bash allowlist.
-- `PI_CODING_AGENT_DIR` per-checkout isolation: unnecessary — Vibe has no code extensions to double-register.
+- The typed event bus, `advisor` second opinions, and workspace presence/peer
+  messaging (`orchestrator_workspace`): in-process pi concepts with no hook
+  surface. Vibe's `/sessions` page already shows open sessions per folder; reserve
+  locks (hook 6) are the ported coordination piece.
+- Reviewer-completion detection: hooks cannot observe async subagent completion,
+  so the commit gate is verify-marker only; reviewers stay read-only and advisory.
+- pi's settlement-gate parking (`/gate`, `orchestrator_override`, evidence
+  re-arming) and the parent's discovery budgets: on Vibe the settle hook runs
+  `verification.command` (hook 9) and Vibe's built-in 3-denials-per-turn budget is
+  the `attemptCap` analog.
+- `PI_CODING_AGENT_DIR` per-checkout isolation: unnecessary — Vibe has no code
+  extensions to double-register.
