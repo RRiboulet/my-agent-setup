@@ -12,6 +12,12 @@
         // The volume is `my-agent-setup-pi-config` in docker-compose.yml; it is not
         // shared with any other container.
         "PI_CODING_AGENT_DIR": "/home/vscode/.pi/agent-my-agent-setup",
+        // Vibe's state lives on this container's second private volume too
+        // (`my-agent-setup-vibe-config` in docker-compose.yml), and it never
+        // holds credentials: Vibe reads provider keys from the process
+        // environment, so MISTRAL_API_KEY below - not any file - is the only
+        // auth there is in here. VIBE_HOME points the CLI at the volume.
+        "VIBE_HOME": "/home/vscode/.vibe",
         // Credentials arrive per container from the host environment. They are
         // read by pi, its provider extensions and gh. `devc` sources
         // ~/.config/devc/env before `devcontainer up` when that file exists, so

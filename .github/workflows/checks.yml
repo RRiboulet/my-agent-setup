@@ -87,6 +87,13 @@ jobs:
       - name: Devcontainer resolve/version kit tests
         run: sh .devcontainer/resolve-agent-versions.test.sh
 
+      # The postCreate Vibe seeding kit: the real install.sh --vibe against a
+      # fake repo and HOME with a stub CLI, pinning the volume-seeding
+      # idempotency postCreate relies on - byte-identical re-runs, a model pin
+      # never clobbered, trust merged rather than overwritten.
+      - name: Devcontainer postCreate Vibe seeding kit tests
+        run: sh .devcontainer/seed-vibe.test.sh
+
       - name: Subagent and tool tests
         run: node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 

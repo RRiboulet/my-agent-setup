@@ -116,6 +116,7 @@ Table format and checker contract: `skills/prevent-recurrence/references/rule-ta
 python3 scripts/validate.py                               # skill portability, links, and manifests
 bash scripts/test.sh                                      # installer + validator self-tests
 sh .devcontainer/resolve-agent-versions.test.sh          # devcontainer resolve/version kit (offline: fake registries)
+sh .devcontainer/seed-vibe.test.sh                        # postCreate Vibe seeding kit (offline: fake repo and HOME)
 bash .pi/extensions/subagent/test/setup-deps.sh              # once: link pi's packages
 node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 (cd .pi/extensions/opencode-go-provider && node --test)  # provider package tests (separate tree)
