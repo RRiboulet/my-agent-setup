@@ -6,6 +6,8 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v2.2.0 — 2026-11-29
+
 Added:
 
 - **The Vibe plugin ships in the repository (`vibe-plugin/`), with its test
