@@ -6,6 +6,25 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Changed:
+
+- **The devcontainer and CI install the recorded latest pi release instead of
+  the hardcoded 1.6.1 pin (`.devcontainer/Dockerfile`,
+  `.devcontainer/devcontainer.json`, `.github/workflows/checks.yml`).**
+  devcontainer.json's new initializeCommand runs the resolve/version kit
+  (`.devcontainer/resolve-agent-versions.sh`, ticket 05) before the build; the
+  Dockerfile copies the version+resolved pair and installs the recorded
+  release, asserting `pi --version` matches the record; CI resolves and
+  installs the same record and runs the kit's offline sh suite
+  (`sh .devcontainer/resolve-agent-versions.test.sh`, wired into AGENTS.md's
+  Tests block in the same position). The `btw` mirror is refreshed against
+  pi 1.7.0 in the same change: attribution is unconditional since 1.7.0
+  (`isInstallTelemetryEnabled` and its `PI_TELEMETRY` override are gone, and
+  `x-opencode-client` now comes from the attribution identity), so the side
+  request sends the OpenRouter / NVIDIA attribution headers unconditionally
+  and the drift gate pins the new reality (`.pi/extensions/btw/request.ts`,
+  `CACHE.md`, `.pi/extensions/subagent/test/btw-request.test.ts`).
+
 ## v2.1.2 — 2026-11-27
 
 Fixed:
