@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["02", "03", "04", "07"]
 ---
 
 # 11: The harness docs describe the Vibe path completely
 
 **Blocked by:** 02, 03, 04, 07 — docs follow implemented reality, not the plan
-**Status:** ready
+**Status:** done
 
 ## What to build
 
