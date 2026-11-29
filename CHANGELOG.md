@@ -6,9 +6,11 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v2.2.1 — 2026-11-29
+
 Added:
 
-- **A version-policy gate for the resolve/version kit
+- **A version-policy gate for the resolve/version kit (#250)
   (`.devcontainer/assert-agent-version-record.sh` +
   `assert-agent-version-record.test.sh`, `.devcontainer/Dockerfile`,
   `.devcontainer/postCreate.sh`, `AGENTS.md`,
@@ -25,7 +27,7 @@ Added:
 
 Fixed:
 
-- **The Vibe ladder's frontier roles go back to `zai-glm-5-3`
+- **The Vibe ladder's frontier roles go back to `zai-glm-5-3` (#250)
   (`vibe-plugin/ai.mistral.vibe/agents/reviewer.toml`,
   `security-reviewer.toml`, `.devcontainer/seed-vibe.sh`,
   `vibe-plugin/tests/agent-profiles.test.mjs`, `vibe-plugin/README.md`,
@@ -39,12 +41,12 @@ Fixed:
   offline seeder suite pins the restored default.
 
 - **The §6 kit recipe's stale claim that no release tag carries
-  `vibe-plugin/` is corrected (`docs/harness/vibe.md`).** `v2.2.0` ships the
+  `vibe-plugin/` is corrected (#250, `docs/harness/vibe.md`).** `v2.2.0` ships the
   plugin, so the default newest-tag resolution for `my-agent-setup.version`
   is the correct pin as-is.
 
 - **Stale managed links from prior install layouts are migrated instead of
-  refused (`scripts/install.sh`, `scripts/test.sh`,
+  refused (#250, `scripts/install.sh`, `scripts/test.sh`,
   `.devcontainer/seed-vibe.test.sh`, `docs/harness/vibe.md`).** Layouts
   before the checkout-based one linked the Vibe plugin and the skills
   through absolute roots — `/agent-setup-vibe`, `/opt/agent-setup-vibe`,
@@ -57,8 +59,8 @@ Fixed:
   dangling, and foreign-link cases in `scripts/test.sh` and an end-to-end
   stale-plugin case in `seed-vibe.test.sh`.
 
-- **The self-tests clean up only the stale roots they created
-  (`scripts/test.sh`, `.devcontainer/seed-vibe.test.sh`).** The live
+- **The self-tests clean up only the stale roots they created (#250,
+  `scripts/test.sh`, `.devcontainer/seed-vibe.test.sh`).** The live
   stale-link case reused — and on exit removed — a fixed
   `/opt/pi-packages/my-agent-setup-stale-test` path, so a directory that
   already existed there (a real package, another run's leftover) was
@@ -72,7 +74,7 @@ Fixed:
   on Windows/Git Bash like the other symlink-dependent cases.
 
 - **The self-test's stale-root provisioning no longer has a
-  check-then-create race (`scripts/test.sh`).** `provision_stale_root`
+  check-then-create race (#250, `scripts/test.sh`).** `provision_stale_root`
   tested `[ -e ]` and then ran `mkdir -p`, so a competitor — a concurrent
   run, a leftover — that created the root inside that window made
   `mkdir -p` succeed on the competitor's directory, the run marked it
