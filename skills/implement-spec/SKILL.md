@@ -1,6 +1,6 @@
 ---
 name: implement-spec
-description: "User-invoked /implement-spec (pi: /skill:implement-spec): execute a multi-ticket spec in parallel worktrees by ready frontier."
+description: "User-invoked /implement-spec (pi: /skill:implement-spec): execute a multi-ticket spec in parallel worktrees by ready frontier. (vibe: /implement-spec)"
 disable-model-invocation: true
 ---
 
@@ -28,7 +28,7 @@ Execute a dependency-ordered set of tickets against an integration branch using 
 
 ## 4. Dispatch frontier workers
 
-For each parallelizable frontier ticket, create an isolated git worktree branched from the current integration branch tip and dispatch one worker sub-agent with a self-contained brief containing:
+For each parallelizable frontier ticket, create an isolated git worktree branched from the current integration branch tip and dispatch one worker sub-agent (Vibe: `start_session` with `placement: "new_worktree"` does both in one call) with a self-contained brief containing:
 
 - Spec path, ticket path, acceptance criteria, and the worktree path/branch.
 - Explicit instructions to load the `tdd` skill for new behavior (or `diagnosing-bugs` for fixes) and `blast-radius` when crossing boundaries.

@@ -76,7 +76,7 @@ This must ALWAYS be printed right after a session was started and once again at 
 
 ## Socket convention
 
-- Agents MUST place tmux sockets under `PI_TMUX_SOCKET_DIR` (defaults to `${TMPDIR:-/tmp}/pi-tmux-sockets`) and use `tmux -S "$SOCKET"` so we can enumerate/clean them. Create the dir first: `mkdir -p "${PI_TMUX_SOCKET_DIR:-${TMPDIR:-/tmp}/pi-tmux-sockets}"`.
+- Agents MUST place tmux sockets under `PI_TMUX_SOCKET_DIR` (defaults to `${TMPDIR:-/tmp}/pi-tmux-sockets`) and use `tmux -S "$SOCKET"` so we can enumerate/clean them. Create the dir first: `mkdir -p "${PI_TMUX_SOCKET_DIR:-${TMPDIR:-/tmp}/pi-tmux-sockets}"`. (Vibe: unchanged — the skill's own scripts define and honor this variable.)
 - Default socket path to use unless you must isolate further: `SOCKET="${PI_TMUX_SOCKET_DIR:-${TMPDIR:-/tmp}/pi-tmux-sockets}/pi.sock"`.
 - **Use `-S` (a socket *path*), never `-L` (a socket *name* under tmux's own directory).** The two address different servers: a `-L` call looks at `<tmux tmpdir>/tmux-<uid>/<name>` and will not see a session created with `-S`. Upstream mixed the two in a few examples; every command here uses `-S`.
 
@@ -95,6 +95,8 @@ This must ALWAYS be printed right after a session was started and once again at 
 - Names on the skill socket are `pi-<slug>` (`pi-python`, `pi-lldb`). `pi-agent-` is reserved for subagents; treat it as a name space this skill does not use.
 - To inspect or steer a *subagent* session, use the extension's own tools (`subagent_status`, the attach command it prints), not this skill.
 
+(Vibe: no subagent extension — child sessions run in-process with no tmux socket, so the `pi-agent-*` reservation does not apply.)
+
 ### Relationship to the btw extension
 
 `.pi/extensions/btw/` shows a side answer in a Markdown-rendering viewer that runs in one tmux session per main pi session, named `btw-<session-id>`, on a socket at **`<pi agent dir>/tmux-btw-<session-id>.sock`** (`getAgentDir()`, usually `~/.pi/agent`). One socket per main session is deliberate: the popup's root-table Escape binding is global to its server, and a teardown must not reach another session's panel. So:
@@ -102,6 +104,8 @@ This must ALWAYS be printed right after a session was started and once again at 
 - Do **not** create sessions on a `tmux-btw-*.sock` socket, and do **not** `kill-server` or `kill-session` a `btw-*` session — the extension owns its lifetime and reaps it by the owner pid it recorded.
 - `btw-` is reserved, like `pi-agent-`; this skill's own names stay `pi-<slug>`.
 - To reach a panel, use `/btw` (the popup) or the attach command the extension prints. `find-sessions.sh --all` scans only `PI_TMUX_SOCKET_DIR`, so it never shows a btw or subagent session.
+
+(Vibe: no btw extension — the `btw-*` reservation does not apply.)
 
 ## Targeting panes and naming
 
