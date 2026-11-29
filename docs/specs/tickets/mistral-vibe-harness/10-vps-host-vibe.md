@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["04"]
 ---
 
 # 10: The oracle host runs Vibe in tmux like pi today
 
 **Blocked by:** 04 (installer)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
