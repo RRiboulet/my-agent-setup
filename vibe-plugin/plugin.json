@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "my-agent-vibe",
+  "version": "0.2.0",
+  "description": "Vibe port of the my-agent-setup orchestrator: /orchestrate wave skill, role subagents (explore, coder, reviewer, security-reviewer), and commit/verification gates driven by .vibe/wave.json.",
+  "author": { "name": "Ronan Riboulet" },
+  "license": "MIT",
+  "keywords": ["orchestration", "subagents", "gates", "waves", "tickets"],
+  "extensions": {
+    "ai.mistral.vibe": {
+      "schemaVersion": 1,
+      "displayName": "My Agent Vibe",
+      "toolNamespace": "mav"
+    }
+  }
+}

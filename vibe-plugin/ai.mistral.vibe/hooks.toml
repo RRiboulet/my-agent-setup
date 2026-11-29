@@ -1,0 +1,19 @@
+# Gates for /orchestrate waves. Both read .vibe/wave.json in the project root
+# and fail open when no wave is active or when anything cannot be evaluated
+# (same policy as the pi orchestrator gate they port).
+
+[[hooks]]
+name = "wave-commit-gate"
+type = "pre_tool"
+match = 're:(file_system\.)?(bash|git_bash|powershell|process_start)'
+command = 'node "$PLUGIN_ROOT/ai.mistral.vibe/scripts/commit-gate.mjs"'
+description = "While an orchestrate wave is active, deny git commit unless a ticket has status ready_to_commit."
+timeout = 30.0
+
+[[hooks]]
+name = "wave-verify-gate"
+type = "post_agent"
+match = "main"
+command = 'node "$PLUGIN_ROOT/ai.mistral.vibe/scripts/verify-gate.mjs"'
+description = "When an orchestrate wave settles with no children outstanding and every ticket terminal, run its verification command; a failure denies settlement with the output tail as retry feedback."
+timeout = 300.0

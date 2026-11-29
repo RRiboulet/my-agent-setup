@@ -83,6 +83,9 @@ jobs:
       - name: Provider tests
         run: cd .pi/extensions/opencode-go-provider && node --test
 
+      - name: Vibe plugin tests
+        run: node --test vibe-plugin/tests/*.test.mjs
+
       - name: Rule-table checker tests
         run: node --test skills/prevent-recurrence/scripts/test/*.test.mjs
 
