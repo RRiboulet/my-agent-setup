@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["01"]
 ---
 
 # 05: R4 — settlement parks on live subagent runs by default instead of burning attempts (pi)
 
 **Blocked by:** 01
-**Status:** ready
+**Status:** done
 
 ## What to build
 
