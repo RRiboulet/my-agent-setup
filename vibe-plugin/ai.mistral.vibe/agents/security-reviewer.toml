@@ -1,3 +1,4 @@
+schema_version = 1
 agent_type = "subagent"
 display_name = "Security reviewer"
 description = "Security and vulnerability audit of a ticket implementation or diff. Spawn for auth, secrets, concurrency, redaction, or data-migration changes, or to stress-test a diff. Read-only: the dispatch message carries the diff scope."

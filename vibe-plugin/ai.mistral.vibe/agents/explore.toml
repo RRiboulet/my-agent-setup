@@ -1,3 +1,4 @@
+schema_version = 1
 agent_type = "subagent"
 display_name = "Explorer"
 description = "Fast read-only codebase exploration and discovery. Spawn to answer where/how questions, locate code, or map a subsystem before implementation."

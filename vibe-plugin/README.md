@@ -26,7 +26,7 @@ vibe-plugin/
 │       ├── security-reviewer.toml  # read-only security audit
 │       └── explore.toml            # read-only explorer (cheap-tier slot)
 ├── examples/tickets/               # demo ticket set (login feature, 4 tickets, DAG)
-├── tests/                          # node --test suites: frontier + both gates
+├── tests/                          # node --test suites: frontier + both gates + agent profiles
 └── docs/skill-porting-notes.md     # which of the 32 repo skills need prose edits
 ```
 
@@ -122,7 +122,7 @@ From the repo root:
 ```bash
 node vibe-plugin/skills/orchestrate/scripts/frontier.mjs --dir vibe-plugin/examples/tickets   # exit 0, ready: 01-login-schema
 printf '%s' '{"tool_input":{"command":"git commit -m x"}}' | node vibe-plugin/ai.mistral.vibe/scripts/commit-gate.mjs   # no wave state: silent allow
-node --test vibe-plugin/tests/*.test.mjs                                                     # the full suites: frontier + both gates
+node --test vibe-plugin/tests/*.test.mjs                                                     # the full suites: frontier + both gates + agent profiles
 ```
 
 (With a `.vibe/wave.json` present and no `ready_to_commit` ticket, the same commit-gate payload prints a deny decision JSON.)
