@@ -18,10 +18,20 @@ pupkeep's `.devcontainer` and its tests. Not: this repo, not the production cont
 
 ## Acceptance criteria
 
-- [ ] Rebuild succeeds; both pi and Vibe run inside with their volumes
-- [ ] Version records match what the container reports for both CLIs
-- [ ] pupkeep's existing tests stay green
+- [x] Rebuild succeeds; both pi and Vibe run inside with their volumes
+- [x] Version records match what the container reports for both CLIs
+- [x] pupkeep's existing tests stay green
 
 ## Validation
 
 `devc` rebuild, dual in-container smoke, and the repo's checks; covers R3, R4, R5 in pupkeep.
+
+## Evidence
+
+- Real-volume `devc rebuild pupkeep` green against my-agent-setup v2.2.1, then again green against v2.2.2 (canonical PRs #250, #252; releases v2.2.1/v2.2.2).
+- Container reports pi 1.7.0 and mistral-vibe 3.1.5, matching `.devcontainer/pi-cli.resolved` and `.devcontainer/mistral-vibe.resolved` (latest-resolution records).
+- Plugin, skills, and postCreate Vibe seeding verified inside the container; the shared-agent-state flow keeps serving pi untouched.
+- pupkeep's checks green in-container: `npm test`, 1004 passing.
+- Upgrade path proven by `.devcontainer/test-vibe-upgrade.sh`.
+- PR: branch `agent-kit-vibe` in `RRiboulet/pupkeep` (commit `0b25b61`); no PR number assigned yet.
+- Mechanism note: pupkeep keeps the shared-pi-state flow as-is — no restore step was needed.
