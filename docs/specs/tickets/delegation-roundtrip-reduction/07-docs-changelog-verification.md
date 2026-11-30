@@ -6,7 +6,7 @@ blocked-by: ["02", "03", "04", "05", "06"]
 # 07: Docs, changelog, and full cross-harness verification for the delegation rework
 
 **Blocked by:** 02, 03, 04, 05, 06
-**Status:** ready
+**Status:** done
 
 ## What to build
 

@@ -82,7 +82,13 @@ edges before the two implementations drift.
   in pi's `DelegationConfig` (`.pi/orchestrator.json` "delegation" section, global
   `orchestrator-delegation.json`, env override) and Vibe's
   `.vibe/orchestrator.json` / `~/.vibe/orchestrator.json` — pi is the reference,
-  Vibe defaults give pi parity.
+  Vibe defaults give pi parity. *(Ticket-09 amendment, 2026-11-30: as shipped
+  this holds for the behavior-shared keys only — on pi `block.waitForSubagents`
+  lives solely in the top-level `block` of `.pi/orchestrator.json` (gate
+  config, project file) after ticket 08/F4 removed the delegation-side mirror,
+  so it never reaches `DelegationConfig` or the env layer; on Vibe
+  `discoveryReclassifyRefill` and `block.waitForSubagents` are
+  accepted-but-inert at `false` where pi defaults both to `true`.)*
 - Backward compatibility: configs without the new keys get the new defaults; no
   migration, and `readDelegationConfig` must still return `warnings: []` on a
   default setup (see `docs/harness/pi-local-setup.md`).
