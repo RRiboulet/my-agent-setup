@@ -6,6 +6,19 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Changed:
+
+- **The release workflow now publishes a GitHub Release from the tag.** Step 4 of
+  the release workflow in `AGENTS.md` now runs `gh release create vX.Y.Z --title
+  "vX.Y.Z" --notes-file <notes>` right after the tag is pushed, where `<notes>` is
+  a temp file holding the tag's own `CHANGELOG.md` section — the block from the
+  `## vX.Y.Z — <date>` heading to the next `## ` heading, heading excluded. The
+  release matches the existing v2.2.1/v2.2.2 format: name = bare tag, body = that
+  section's content, not a draft, not a prerelease. Docs-only change: `AGENTS.md`
+  release workflow step 4, the local-adaptation line in
+  `skills/update-changelog/SKILL.md`, and the release rows in
+  `docs/harness/workflow-schema.md`.
+
 ## v2.3.0 — 2026-11-30
 
 Changed:

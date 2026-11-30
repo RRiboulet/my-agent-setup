@@ -132,8 +132,8 @@ actually here:
 - Entries explain **why**, at length. A `Fixed:` bullet here routinely runs ten
   lines and names the failure it prevents. That is deliberate: this is a
   personal repo where the reasoning is the point.
-- `AGENTS.md` is the release procedure — changelog, commit, tag, push. This
-  skill only covers the first of those steps.
+- `AGENTS.md` is the release procedure — changelog, commit, tag, release, push.
+  This skill only covers the first of those steps.
 
 - The significance filter above ("ignore internal refactoring, minor
   documentation updates") does **not** apply here, and following it would lose

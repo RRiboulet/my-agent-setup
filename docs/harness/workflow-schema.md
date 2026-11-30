@@ -21,7 +21,7 @@ Use three layers:
 |---|---|---|
 | **Skills** | How should the agent reason about this step? | `in-your-own-words`, `architect`, `tdd`, `prove-it-works` |
 | **Extensions** | What state, capability, coordination, or gate is available? | `todo`, `subagent`, `/delegation`, `/review` |
-| **Delivery** | Where does verified work land? | feature branch, PR into `dev`, release PR into `main`, tag |
+| **Delivery** | Where does verified work land? | feature branch, PR into `dev`, release PR into `main`, tag + GitHub Release |
 
 A skill is a reusable procedure. An extension is a runtime capability. A Git
 branch, PR, or tag is a delivery boundary. Do not use one layer to imitate another:
@@ -155,7 +155,7 @@ artifact exists and is checkable, not because work "feels done."
 | **Prove** | `prove-it-works`; real-artifact exercise; repository quality gate; revert check | Verification report | Every acceptance criterion has evidence or an honest `not_run` |
 | **Review** | Only on request (or auto-gated at `>= 2` files / `>= 50` lines): `/review` or `subagent({ role: "reviewer" })` | One review result | Requested findings are addressed and re-proven |
 | **Land** | `commit`; `github`; branch-base check; CI | Commit and/or PR | Requested delivery action is complete and checks are known |
-| **Release** | `update-changelog`; release PR; merge; tag; fast-forward `dev` | Release PR, tag, synchronized branches | `main` and `dev` agree and the tag points at the release merge |
+| **Release** | `update-changelog`; release PR; merge; tag; `gh release create`; fast-forward `dev` | Release PR, tag, GitHub Release, synchronized branches | `main` and `dev` agree and the tag points at the release merge |
 
 Two transitions are deliberately strict:
 
@@ -372,7 +372,7 @@ completion polling. A child's blocking decision question goes through
 | Settlement | Session attempts to finish | Gate verdict allows settlement | `.pi/orchestrator.json` when trusted |
 | Independent review | User requests one (or auto-gated) | One `reviewer` result | `/review` or `subagent({ role: "reviewer" })` |
 | CI | PR pushed | Required checks pass | GitHub |
-| Release | `dev` to `main` | Release PR merged, tag pushed, `dev` fast-forwarded | `AGENTS.md` release workflow |
+| Release | `dev` to `main` | Release PR merged, tag pushed, GitHub Release published, `dev` fast-forwarded | `AGENTS.md` release workflow |
 
 A configured settlement gate can block on open todos, repeated failures, loop
 evidence, or its verification command. This repository commits no
@@ -409,7 +409,8 @@ that same reviewer.
 
 Use `update-changelog` and the release workflow in `AGENTS.md`: release PR from
 `dev` to `main`, non-squash merge without `--delete-branch`, annotated tag on the
-merge commit, then fast-forward `dev` to `main`.
+merge commit, `gh release create` on that tag (notes = the tag's own CHANGELOG
+section), then fast-forward `dev` to `main`.
 
 ## 11. Worked examples
 
