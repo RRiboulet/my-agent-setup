@@ -6,6 +6,8 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v2.2.2 — 2026-11-30
+
 Fixed:
 
 - **Nested stale managed links are migrated too (#252, `scripts/install.sh`,
