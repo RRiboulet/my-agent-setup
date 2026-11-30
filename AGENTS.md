@@ -34,7 +34,11 @@ Release workflow (`dev` → `main`; tags cut from `main` only):
 1. On `dev`, update `CHANGELOG.md` (`## Unreleased` → `## vX.Y.Z — <today>`, fresh `## Unreleased` above; per `skills/update-changelog/`, checked by `.pi/extensions/subagent/test/changelog-structure.test.ts`). A release that starts a new major also deletes the older major's sections in that same commit: the file holds `## Unreleased` and the newest major only, and every older release stays reachable through its tag (`git show vX.Y.Z:CHANGELOG.md`).
 2. Commit, push `dev`, and open PR `dev` → `main`. Never squash a release.
 3. `gh pr merge <n> --merge` — do not pass `--delete-branch` because `dev` is the head branch and must survive.
-4. Tag the merge commit on `main` and push: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`.
+4. Tag the merge commit on `main` and push: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`. Then
+   publish the GitHub Release on that tag: `gh release create vX.Y.Z --title "vX.Y.Z" --notes-file <notes>`,
+   where `<notes>` is a temp file holding the tag's own `CHANGELOG.md` section (from the `## vX.Y.Z — <date>`
+   heading to the next `## ` heading, heading excluded) — name = bare tag, body = that section, matching
+   v2.2.1/v2.2.2 (not a draft, not a prerelease).
 5. Fast-forward `dev` to `main` so `git describe --tags` sees the new tag: `git checkout dev && git merge --ff-only main && git push origin dev`.
 
 Versions are git tags. The `pi` manifest in `package.json` makes this repo installable as `pi install git:github.com/RRiboulet/my-agent-setup`.
