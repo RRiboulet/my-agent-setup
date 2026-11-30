@@ -33,5 +33,5 @@ pupkeep's `.devcontainer` and its tests. Not: this repo, not the production cont
 - Plugin, skills, and postCreate Vibe seeding verified inside the container; the shared-agent-state flow keeps serving pi untouched.
 - pupkeep's checks green in-container: `npm test`, 1004 passing.
 - Upgrade path proven by `.devcontainer/test-vibe-upgrade.sh`.
-- PR: branch `agent-kit-vibe` in `RRiboulet/pupkeep` (commit `0b25b61`); no PR number assigned yet.
+- PR: #100 (`agent-kit-vibe` -> `main` in `RRiboulet/pupkeep`, commit `0b25b61`).
 - Mechanism note: pupkeep keeps the shared-pi-state flow as-is — no restore step was needed.

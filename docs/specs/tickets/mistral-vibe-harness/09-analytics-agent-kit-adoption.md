@@ -35,4 +35,4 @@ analytics-agent's `.devcontainer` and its tests. Not: this repo, not the postgre
 - Project's own specifics intact: postgres service, its ports, and the Python toolchain untouched; all offline test suites green, `ruff` green, `pytest` 530 passed / 1 skipped.
 - Shared pi state restored and verified: shared auth/models links readable.
 - Mechanism difference vs pupkeep (08): pupkeep keeps its shared-pi-state flow in place; analytics-agent restored the shared state after the rebuild.
-- PR: branch `agent-kit-vibe` in `RRiboulet/analytics-agent` (commit `fac7cab`); no PR number assigned yet.
+- PR: #18 (`agent-kit-vibe` -> `dev` in `RRiboulet/analytics-agent`, commit `fac7cab`).
