@@ -234,7 +234,15 @@ is_our_copy() {
 # is_stale_managed_link <link> <managed-subpath>
 # Exit 0 when <link> is a symlink whose recorded target is exactly
 # <stale-root>/<managed-subpath> for one of the roots above - "skills/<name>"
-# for a skill link, "vibe-plugin" for the plugin. Only the target string is
+# for a skill link, "vibe-plugin" for the plugin. One earlier layout nested
+# the checkout one level deeper inside the /opt vibe root
+# (/opt/agent-setup-vibe/my-agent-setup/...), so an exact alternative
+# my-agent-setup/<managed-subpath> is accepted too - and only for that root,
+# the layout that actually nested the checkout: the same my-agent-setup
+# level under /agent-setup-vibe or /opt/pi-packages/my-agent-setup-* is not
+# an old layout's link. The nested name must match exactly, so a look-alike
+# directory (my-agent-setup-evil) and anything deeper than one level before
+# the managed subpath are not stale-managed. Only the target string is
 # examined, so a live and a dangling stale link behave the same, and a link
 # into one of these roots that does not have the managed shape (or points
 # anywhere else at all) is not stale-managed.
@@ -243,20 +251,23 @@ is_stale_managed_link() {
 	local target rest
 	target="$(readlink "$1")" && [ -n "$target" ] || return 1
 	case "$target" in
-		/agent-setup-vibe/*) rest="${target#/agent-setup-vibe/}" ;;
-		/opt/agent-setup-vibe/*) rest="${target#/opt/agent-setup-vibe/}" ;;
+		# The nested checkout existed only inside the /opt vibe root.
+		/opt/agent-setup-vibe/*)
+			rest="${target#/opt/agent-setup-vibe/}"
+			[ "$rest" = "$2" ] || [ "$rest" = "my-agent-setup/$2" ]
+			;;
+		/agent-setup-vibe/*) [ "${target#/agent-setup-vibe/}" = "$2" ] ;;
 		/opt/pi-packages/my-agent-setup-*)
 			rest="${target#/opt/pi-packages/}"
 			case "$rest" in
 				# The package directory is a single path component, so
 				# my-agent-setup-<id>/<subpath> - not anything deeper.
-				my-agent-setup-*/*) rest="${rest#*/}" ;;
+				my-agent-setup-*/*) [ "${rest#*/}" = "$2" ] ;;
 				*) return 1 ;;
 			esac
 			;;
 		*) return 1 ;;
 	esac
-	[ "$rest" = "$2" ]
 }
 
 backup_root="${XDG_STATE_HOME:-$HOME/.local/state}/agent-skills/backups/$(date +%Y%m%d-%H%M%S)"
