@@ -6,6 +6,8 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v2.3.0 — 2026-11-30
+
 Changed:
 
 - **R1 — soft first offense per rule per turn, on both harnesses.** Spec:
@@ -95,6 +97,26 @@ Changed:
   documented in `vibe-plugin/README.md`). F5 amended spec AC5: the R5
   fail-open degradation notice is best-effort once per guardrail per session
   under normal state operation and may repeat if the state layer itself fails
+  open.
+
+- **Ticket 09 second-review fixes** (spec as above; findings:
+  `docs/specs/tickets/delegation-roundtrip-reduction/09-second-review-findings.md`,
+  PR #254). A second independent review of the wave rejected it on one HIGH
+  finding plus three documentation amendments, all fixed here: F1 (HIGH) moved
+  the wave's changelog entries out of the already-released
+  `## v2.2.1 — 2026-11-29` section into `## Unreleased`, where
+  `skills/update-changelog` puts unreleased work, leaving v2.2.1
+  byte-identical to its tag; F2 synced ticket 07's body status to `done` to
+  match its frontmatter and the sibling tickets; F3 amended the spec
+  Constraints to the shipped reality — on pi `block.waitForSubagents` lives
+  only in the top-level `block` (the gate config) after ticket 08/F4 removed
+  the delegation-side mirror, and on Vibe `discoveryReclassifyRefill` and
+  `block.waitForSubagents` are accepted-but-inert at `false` (pi defaults them
+  `true`); F4 amended ticket 01's AC with the accepted deviation that pi's env
+  layer (`PI_ORCHESTRATOR_DELEGATION`) carries `mode` only, the new keys being
+  accepted at the global and project layers. Docs-only, no behavior change —
+  the correctness edge cases the review deliberately left open (the unbounded
+  warned edit, the failed-edit refund, Vibe's `delegation.block` warning) stay
   open.
 
 ## v2.2.2 — 2026-11-30
