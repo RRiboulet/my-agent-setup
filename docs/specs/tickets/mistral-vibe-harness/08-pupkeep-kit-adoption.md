@@ -28,10 +28,10 @@ pupkeep's `.devcontainer` and its tests. Not: this repo, not the production cont
 
 ## Evidence
 
-- Real-volume `devc rebuild pupkeep` green against my-agent-setup v2.2.1, then again green against v2.2.2 (canonical PRs #250, #252; releases v2.2.1/v2.2.2).
+- Real-volume `devc rebuild pupkeep` green against my-agent-setup v2.2.1, then again green against v2.2.2 (canonical PRs #250, #252; releases v2.2.1/v2.2.2). Rebuild logs: `/tmp/pupkeep-vibe-final/rebuild.log` (v2.2.1) and `/tmp/pupkeep-vibe-final/rebuild-v2.2.2.log` (v2.2.2, verified green against both releases).
 - Container reports pi 1.7.0 and mistral-vibe 3.1.5, matching `.devcontainer/pi-cli.resolved` and `.devcontainer/mistral-vibe.resolved` (latest-resolution records).
 - Plugin, skills, and postCreate Vibe seeding verified inside the container; the shared-agent-state flow keeps serving pi untouched.
-- pupkeep's checks green in-container: `npm test`, 1004 passing.
-- Upgrade path proven by `.devcontainer/test-vibe-upgrade.sh`.
+- pupkeep's checks green in-container: `npm test` at head `9752a85` against my-agent-setup v2.2.2 (Chromium installed in-container) = 1005 tests, 1005 passed, 0 skipped, 0 failed. An earlier host-side run without Chromium = 1004 tests, 996 passed, 8 skipped, 0 failed. Log: `/tmp/pupkeep-vibe-final/npm-test-v2.2.2.log`.
+- Upgrade path proven by `.devcontainer/test-vibe-upgrade.sh`. In-container upgrade log: `/tmp/pupkeep-vibe-final/test-vibe-upgrade-v2.2.2.log`.
 - PR: #100 (`agent-kit-vibe` -> `main` in `RRiboulet/pupkeep`, commit `0b25b61`).
 - Mechanism note: pupkeep keeps the shared-pi-state flow as-is — no restore step was needed.

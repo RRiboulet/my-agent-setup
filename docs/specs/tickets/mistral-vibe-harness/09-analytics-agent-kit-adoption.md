@@ -29,10 +29,10 @@ analytics-agent's `.devcontainer` and its tests. Not: this repo, not the postgre
 ## Evidence
 
 - Branch rebased onto `dev` before validation.
-- Real-volume `devc rebuild analytics-agent` green against my-agent-setup v2.2.2 (release v2.2.2; canonical PRs #250, #252).
+- Real-volume `devc rebuild analytics-agent` green against my-agent-setup v2.2.2 (release v2.2.2; canonical PRs #250, #252). Rebuild log with the v2.2.2 auto-migration: `/tmp/analytics-agent-vibe-final/rebuild-v2.2.2.log`.
 - The pre-existing dangling managed link `/opt/agent-setup-vibe/my-agent-setup` was migrated automatically during postCreate — no `--force` needed (the nested-stale-link migration from #252).
 - Container reports pi 1.7.0 and mistral-vibe 3.1.5, matching the latest-resolution records.
-- Project's own specifics intact: postgres service, its ports, and the Python toolchain untouched; all offline test suites green, `ruff` green, `pytest` 530 passed / 1 skipped.
+- Project's own specifics intact: postgres service, its ports, and the Python toolchain untouched. Real logs from the in-container runs (no live MCP server): `pytest` 530 passed / 1 skipped (`/tmp/analytics-agent-vibe-final/pytest.log`), `ruff check` green (`/tmp/analytics-agent-vibe-final/ruff-check.log`), `ruff format --check` clean (`/tmp/analytics-agent-vibe-final/ruff-format.log`).
 - Shared pi state restored and verified: shared auth/models links readable.
 - Mechanism difference vs pupkeep (08): pupkeep keeps its shared-pi-state flow in place; analytics-agent restored the shared state after the rebuild.
 - PR: #18 (`agent-kit-vibe` -> `dev` in `RRiboulet/analytics-agent`, commit `fac7cab`).
