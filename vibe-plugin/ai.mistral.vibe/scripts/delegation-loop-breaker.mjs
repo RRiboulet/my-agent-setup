@@ -5,10 +5,14 @@
 // — pi's loop-breaker thresholds (3 within 40, 1 block/turn). The window and
 // the per-turn block count live in PLUGIN_DATA keyed by session/turn; the
 // breaker is separate from the settle budget. `loopBreaker.repeatLimit: 0`
-// disables it. Fails open on any error.
+// disables it. Fails open on any error, which is recorded as a once-per-session
+// degradation notice naming this guardrail (spec R5).
 import { loadConfig } from "./lib/config.mjs";
-import { allow, cwdOf, deny, isSubagent, readStdinJson } from "./lib/hookio.mjs";
-import { withSessionState } from "./lib/state.mjs";
+import { allow, cwdOf, deny, isSubagent, note, readStdinJson } from "./lib/hookio.mjs";
+import { guardedSessionState, recordDegradation } from "./lib/state.mjs";
+
+/** Guardrail id for the R5 fail-open degradation notice. */
+const GUARDRAIL = "loop-breaker";
 
 /** Stable stringify (sorted keys) so equal inputs hash to equal signatures. */
 function canonical(value) {
@@ -25,7 +29,9 @@ if (!payload) allow();
 try {
 	main(payload);
 } catch {
-	// fail open
+	// fail open — but record and surface the degradation once per session (R5)
+	const notice = recordDegradation(String(payload.session_id ?? "unknown"), payload.turn_id ?? null, GUARDRAIL);
+	if (notice) note(notice);
 }
 allow();
 
@@ -42,7 +48,7 @@ function main(payload) {
 	const tool = String(payload.tool_name ?? "");
 	const signature = `${tool} ${canonical(payload.tool_input ?? null)}`;
 
-	const { result: decision } = withSessionState(sessionId, turnId, (state, turn) => {
+	const { result: decision, notice } = guardedSessionState(sessionId, turnId, GUARDRAIL, (state, turn) => {
 		const calls = Array.isArray(state.loopCalls) ? state.loopCalls : [];
 		const identical = calls.filter((entry) => entry === signature).length + 1; // including this call
 		// Record the call either way; the window is a sliding budget.
@@ -60,6 +66,8 @@ function main(payload) {
 		}
 		return { action: "allow" };
 	});
+
+	if (notice) note(notice); // R5: once per session; the call still proceeds
 
 	if (decision && decision.action === "deny") deny(decision.reason);
 }

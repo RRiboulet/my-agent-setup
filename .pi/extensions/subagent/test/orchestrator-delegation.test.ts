@@ -40,6 +40,8 @@ import {
 	resetTurnState,
 	type TurnMode,
 } from "../../orchestrator/delegation.ts";
+import { DEFAULT_CONFIG as VIBE_DEFAULT_CONFIG } from "../../../../vibe-plugin/ai.mistral.vibe/scripts/lib/config.mjs";
+import { DEFAULT_GATE_CONFIG, readGateConfig } from "../../orchestrator/config.ts";
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import { GATE_OVERRIDE_TOOL } from "../../orchestrator/gate.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
@@ -60,6 +62,17 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
+}
+
+/** Pin the pre-R1 hard-deny-on-first-offense behavior for tests whose subject
+ *  is not the soft-first path (state persistence, steer lineage, path
+ *  resolution, tool hiding): they keep exercising the deny branch as before. */
+async function pinHardFirstOffense(cwd: string): Promise<void> {
+	await mkdir(path.join(cwd, ".pi"), { recursive: true });
+	await writeFile(
+		path.join(cwd, ".pi", "orchestrator.json"),
+		JSON.stringify({ version: 1, delegation: { softFirstOffense: false } }),
+	);
 }
 
 async function startOrchestrator(
@@ -225,6 +238,173 @@ test("readDelegationConfig supports explicit config path env and survives malfor
 	});
 });
 
+test("readDelegationConfig layers the roundtrip-reduction knobs (softFirstOffense, maxEditedFilesPerTurn, discoveryReclassifyRefill); `block` is NOT a delegation key — the gate config's top-level block is the single effective path (ticket 08 / F4)", async () => {
+	await withTempDir(async (root) => {
+		const agentDir = path.join(root, "agent");
+		const projectDir = path.join(root, "project");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(path.join(projectDir, ".pi"), { recursive: true });
+
+		// Defaults: ticket 02 flipped softFirstOffense to true (spec R1), ticket 03
+		// raised maxEditedFilesPerTurn to 2 (spec R2), ticket 04 flipped
+		// discoveryReclassifyRefill to true (spec R3); the default setup warns about
+		// nothing and the delegation config no longer carries a `block` key (F4).
+		const baseline = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(baseline.config.softFirstOffense, true);
+		assert.equal(baseline.config.discoveryReclassifyRefill, true);
+		assert.equal(baseline.config.maxEditedFilesPerTurn, 2);
+		assert.equal("block" in baseline.config, false, "the delegation config has no block key (F4)");
+		assert.deepEqual(baseline.warnings, []);
+		// The gate config owns the effective block.waitForSubagents (spec R4,
+		// default true); it reads the same project file's top-level block.
+		assert.equal(readGateConfig(projectDir).config.block.waitForSubagents, true);
+		assert.equal(DEFAULT_GATE_CONFIG.block.waitForSubagents, true);
+
+		// Global layer: the whole file is the delegation layer, so the new keys
+		// are flat. A `block` in a delegation layer is inert and now rejected with
+		// a warning instead of silently accepted.
+		await writeFile(
+			path.join(agentDir, DELEGATION_CONFIG_BASENAME),
+			JSON.stringify({
+				softFirstOffense: true,
+				discoveryReclassifyRefill: true,
+				maxEditedFilesPerTurn: 3,
+				block: { waitForSubagents: true },
+			}),
+		);
+		const withGlobal = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(withGlobal.config.softFirstOffense, true);
+		assert.equal(withGlobal.config.discoveryReclassifyRefill, true);
+		assert.equal(withGlobal.config.maxEditedFilesPerTurn, 3);
+		assert.equal("block" in withGlobal.config, false, "a block in the global delegation layer is not merged");
+		assert.match(withGlobal.warnings.join(" "), /block is not a delegation key/);
+
+		// Project layer: `delegation` section for the delegation keys; the project
+		// file's top-level `block` belongs to the gate config, not to readDelegationConfig.
+		await writeFile(
+			path.join(projectDir, ".pi", "orchestrator.json"),
+			JSON.stringify({
+				version: 1,
+				delegation: { softFirstOffense: false, maxEditedFilesPerTurn: 2, block: { waitForSubagents: false } },
+				block: { waitForSubagents: false },
+			}),
+		);
+		const untrusted = readDelegationConfig(projectDir, { trusted: false, agentDir, env: {} });
+		assert.equal(untrusted.config.softFirstOffense, true, "untrusted project layer is ignored");
+		assert.equal("block" in untrusted.config, false);
+
+		const trusted = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(trusted.config.softFirstOffense, false, "project wins over global");
+		assert.equal(trusted.config.maxEditedFilesPerTurn, 2, "project wins over global");
+		assert.equal(trusted.config.discoveryReclassifyRefill, true, "global fills the gaps");
+		assert.equal("block" in trusted.config, false, "top-level project block is not merged into the delegation config (F4)");
+		assert.match(
+			trusted.warnings.join(" "),
+			/delegation\.block|block is not a delegation key/,
+			"a block under the delegation section warns as inert",
+		);
+		// ...while the gate config picks the same file's top-level block up (project wins).
+		assert.equal(
+			readGateConfig(projectDir).config.block.waitForSubagents,
+			false,
+			"the project top-level block is the gate config's effective path",
+		);
+
+		// Env override still lands last (mode).
+		const envOverridden = readDelegationConfig(projectDir, {
+			trusted: true,
+			agentDir,
+			env: { [DELEGATION_ENV]: "off" },
+		});
+		assert.equal(envOverridden.config.mode, "off");
+		assert.equal(envOverridden.config.softFirstOffense, false, "env layer does not touch the new keys");
+	});
+});
+
+test("readDelegationConfig warns (never throws) on invalid roundtrip-reduction knob values; an inert delegation-side `block` is rejected with a warning (ticket 08 / F4)", async () => {
+	await withTempDir(async (root) => {
+		const agentDir = path.join(root, "agent");
+		const projectDir = path.join(root, "project");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(path.join(projectDir, ".pi"), { recursive: true });
+
+		await writeFile(
+			path.join(projectDir, ".pi", "orchestrator.json"),
+			JSON.stringify({
+				version: 1,
+				delegation: {
+					softFirstOffense: "yes",
+					discoveryReclassifyRefill: 1,
+					maxEditedFilesPerTurn: 0,
+					block: { waitForSubagents: "yes" },
+				},
+				block: { waitForSubagents: "yes" },
+			}),
+		);
+		const res = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(res.config.softFirstOffense, true, "invalid value falls back to the (now soft) default");
+		assert.equal(res.config.discoveryReclassifyRefill, true, "invalid value falls back to the (now refilling) default");
+		assert.equal(res.config.maxEditedFilesPerTurn, 2, "invalid value falls back to the (ticket 03) default");
+		assert.equal("block" in res.config, false, "no block key on the delegation config (F4)");
+		const joined = res.warnings.join(" ");
+		assert.match(joined, /softFirstOffense must be a boolean/);
+		assert.match(joined, /discoveryReclassifyRefill must be a boolean/);
+		assert.match(joined, /maxEditedFilesPerTurn must be a positive integer/);
+		assert.match(joined, /block is not a delegation key/, "a block under delegation warns as inert, not as a value error");
+		assert.doesNotMatch(joined, /block\.waitForSubagents must be a boolean/, "the top-level block is the gate's key, not read here");
+		// The gate config reads the same top-level block and applies its own validation.
+		const gate = readGateConfig(projectDir);
+		assert.equal(gate.config.block.waitForSubagents, true, "invalid gate block value falls back to the R4 default true");
+		assert.match(gate.warning ?? "", /block\.waitForSubagents must be a boolean/);
+
+		// The same invalid values in the global layer warn the same way.
+		await rm(path.join(projectDir, ".pi", "orchestrator.json"));
+		await writeFile(
+			path.join(agentDir, DELEGATION_CONFIG_BASENAME),
+			JSON.stringify({ softFirstOffense: 1, block: { waitForSubagents: null } }),
+		);
+		const globalInvalid = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(globalInvalid.config.softFirstOffense, true, "invalid value falls back to the (now soft) default");
+		assert.equal("block" in globalInvalid.config, false);
+		assert.match(globalInvalid.warnings.join(" "), /softFirstOffense must be a boolean/);
+		assert.match(globalInvalid.warnings.join(" "), /block is not a delegation key/);
+	});
+});
+
+test("pi and Vibe delegation configs expose identical roundtrip-reduction key names (defaults identical except pi-only discoveryReclassifyRefill; pi's waitForSubagents lives on the gate config, Vibe keeps its inert parity key)", () => {
+	const pi = DEFAULT_DELEGATION_CONFIG;
+	// Key names exist on both sides under the same names.
+	assert.ok("softFirstOffense" in VIBE_DEFAULT_CONFIG);
+	assert.ok("maxEditedFilesPerTurn" in VIBE_DEFAULT_CONFIG);
+	assert.ok("discoveryReclassifyRefill" in VIBE_DEFAULT_CONFIG);
+	assert.ok("block" in VIBE_DEFAULT_CONFIG && "waitForSubagents" in VIBE_DEFAULT_CONFIG.block);
+	// Defaults match key for key; ticket 02 flipped softFirstOffense to true and
+	// ticket 03 raised maxEditedFilesPerTurn to 2 on both sides.
+	assert.equal(pi.softFirstOffense, VIBE_DEFAULT_CONFIG.softFirstOffense);
+	assert.equal(pi.maxEditedFilesPerTurn, VIBE_DEFAULT_CONFIG.maxEditedFilesPerTurn);
+	// discoveryReclassifyRefill is pi-only (Vibe has no discovery budgets, so it
+	// only accepts the key for schema parity): ticket 04 flipped pi's default to
+	// true (spec R3) while Vibe keeps its behavior-preserving default false.
+	assert.equal(pi.discoveryReclassifyRefill, true);
+	assert.equal(VIBE_DEFAULT_CONFIG.discoveryReclassifyRefill, false);
+	// block.waitForSubagents (ticket 08 / F4): pi's delegation config no longer
+	// carries a block at all — the effective key is the top-level `block` of
+	// `.pi/orchestrator.json`, owned by the gate config (default true since
+	// ticket 05, spec R4). Vibe has no subagent-run tracking, so it keeps its
+	// inert parity key at false (documented pi-only behavior).
+	assert.equal("block" in pi, false);
+	assert.equal(DEFAULT_GATE_CONFIG.block.waitForSubagents, true);
+	assert.equal(VIBE_DEFAULT_CONFIG.block.waitForSubagents, false);
+	assert.deepEqual(
+		{
+			softFirstOffense: pi.softFirstOffense,
+			maxEditedFilesPerTurn: pi.maxEditedFilesPerTurn,
+			discoveryReclassifyRefill: pi.discoveryReclassifyRefill,
+		},
+		{ softFirstOffense: true, maxEditedFilesPerTurn: 2, discoveryReclassifyRefill: true },
+	);
+});
+
 // --- 2. Turn classifier ----------------------------------------------------
 
 test("classifyTurn classifies all 6 modes, strips !direct, and detects model mentions", () => {
@@ -268,29 +448,39 @@ test("classifyTurn classifies all 6 modes, strips !direct, and detects model men
 
 // --- 3. Discovery budget enforcement ---------------------------------------
 
-test("discovery budget enforces per-mode caps, respects warn/off/!direct, and resets on next prompt", async () => {
+test("discovery budget enforces per-mode caps with a per-turn soft first offense (R1), respects warn/off/!direct, and resets on next prompt", async () => {
 	await withTempDir(async (cwd) => {
 		const host = await startOrchestrator(cwd);
 
-		// Security mode cap = 2
+		// Security mode cap = 2: the first overflow warns and proceeds, the second blocks
 		await runPrompt(host, "Check for security vulnerabilities in auth");
 		assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: "a.ts" } }), undefined);
 		assert.equal(await host.fire("tool_call", { toolName: "grep", input: { pattern: "token" } }), undefined);
-		const third = (await host.fire("tool_call", { toolName: "find", input: { pattern: "*.ts" } })) as
+		const third = await host.fire("tool_call", { toolName: "find", input: { pattern: "*.ts" } });
+		assert.equal(third, undefined, "first budget overflow in the turn is soft-allowed (R1)");
+		assert.ok(
+			host.notifications.some(
+				(n) => n.type === "warning" && /Discovery budget exceeded/.test(n.message) && /explore/i.test(n.message),
+			),
+			"the steering warning names the explore role",
+		);
+		const fourth = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
 			| { block?: boolean; reason?: string }
 			| undefined;
-		assert.equal(third?.block, true);
-		assert.match(third?.reason ?? "", /explore/i);
+		assert.equal(fourth?.block, true, "second overflow in the same turn hard-denies");
+		assert.match(fourth?.reason ?? "", /explore/i);
 
-		// New prompt resets discovery counter (QA mode cap = 8)
+		// New prompt resets discovery counter AND the warn-once state (QA mode cap = 8)
 		await runPrompt(host, "How does auth work in this codebase?");
 		for (let i = 0; i < 8; i += 1) {
 			assert.equal(await host.fire("tool_call", { toolName: "ls", input: { path: "." } }), undefined);
 		}
-		const ninth = (await host.fire("tool_call", { toolName: "read", input: { path: "b.ts" } })) as
+		const ninth = await host.fire("tool_call", { toolName: "read", input: { path: "b.ts" } });
+		assert.equal(ninth, undefined, "the new turn warns again on its first overflow");
+		const tenth = (await host.fire("tool_call", { toolName: "read", input: { path: "c.ts" } })) as
 			| { block?: boolean }
 			| undefined;
-		assert.equal(ninth?.block, true);
+		assert.equal(tenth?.block, true);
 
 		// !direct bypasses discovery cap
 		await runPrompt(host, "!direct Check for security vulnerabilities");
@@ -298,7 +488,7 @@ test("discovery budget enforces per-mode caps, respects warn/off/!direct, and re
 			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `f${i}.ts` } }), undefined);
 		}
 
-		// warn mode notifies instead of blocking
+		// warn mode notifies instead of blocking (no warn-once outside enforce)
 		await host.runCommand("delegation", "warn");
 		await runPrompt(host, "Audit security");
 		assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: "1.ts" } }), undefined);
@@ -306,6 +496,12 @@ test("discovery budget enforces per-mode caps, respects warn/off/!direct, and re
 		const warned = await host.fire("tool_call", { toolName: "read", input: { path: "3.ts" } });
 		assert.equal(warned, undefined);
 		assert.ok(host.notifications.some((n) => n.type === "warning" && /Discovery budget/i.test(n.message)));
+		const warnedAgain = await host.fire("tool_call", { toolName: "read", input: { path: "4.ts" } });
+		assert.equal(warnedAgain, undefined, "warn mode never blocks");
+		assert.ok(
+			host.notifications.filter((n) => n.type === "warning" && /Discovery budget/i.test(n.message)).length >= 2,
+			"warn mode notifies on every overflow, not once",
+		);
 
 		// off mode neither blocks nor warns
 		host.notifications.length = 0;
@@ -334,23 +530,39 @@ test("countChangedLines trims identical leading and trailing context lines", () 
 	assert.equal(legacyInfo.changedLines, 1);
 });
 
-test("parent write caps deny write, unread edit, >20 lines, 2nd file in same turn, and unlock on 2 steers", async () => {
+test("parent write caps: R1 soft first offense per rule per turn, then hard deny; 2 steers still unlock editing", async () => {
 	await withTempDir(async (cwd) => {
 		const host = await startOrchestrator(cwd);
 		await runPrompt(host, "Implement a fix");
 
-		// write denied
-		const writeRes = (await host.fire("tool_call", {
+		// write: first violation warns + proceeds, second hard-denies with the same reason
+		let writeRes = await host.fire("tool_call", {
 			toolName: "write",
 			input: { path: "src/new.ts", content: "export const x = 1;\n" },
+		});
+		assert.equal(writeRes, undefined, "first write is soft-allowed");
+		assert.ok(
+			host.notifications.some((n) => n.type === "warning" && /cannot invoke `write`/.test(n.message) && /coder/.test(n.message)),
+		);
+		host.notifications.length = 0;
+		writeRes = (await host.fire("tool_call", {
+			toolName: "write",
+			input: { path: "src/new2.ts", content: "export const y = 2;\n" },
 		})) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(writeRes?.block, true);
 		assert.match(writeRes?.reason ?? "", /coder/);
 
-		// unread edit denied
-		const unreadRes = (await host.fire("tool_call", {
+		// unread edit: first warns + proceeds, second hard-denies
+		let unreadRes = await host.fire("tool_call", {
 			toolName: "edit",
 			input: { path: "src/a.ts", oldText: "a", newText: "b" },
+		});
+		assert.equal(unreadRes, undefined);
+		assert.ok(host.notifications.some((n) => /unread/i.test(n.message)));
+		host.notifications.length = 0;
+		unreadRes = (await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/other.ts", oldText: "a", newText: "b" },
 		})) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(unreadRes?.block, true);
 		assert.match(unreadRes?.reason ?? "", /unread/i);
@@ -361,16 +573,8 @@ test("parent write caps deny write, unread edit, >20 lines, 2nd file in same tur
 		await host.fire("tool_call", { toolName: "read", input: { path: "src/b.ts" } });
 		await host.fire("tool_result", { toolName: "read", input: { path: "src/b.ts" }, isError: false, content: [] });
 
-		// >20 changed lines denied
-		const bigOld = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
-		const bigNew = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
-		const bigEdit = (await host.fire("tool_call", {
-			toolName: "edit",
-			input: { path: "src/a.ts", oldText: bigOld, newText: bigNew },
-		})) as { block?: boolean } | undefined;
-		assert.equal(bigEdit?.block, true);
-
-		// 2-line change inside 30-line context block ALLOWED
+		// 2-line change inside a 30-line context block ALLOWED without a warning
+		// (changed-line trimming counts 2, not 32; the turn's line total is still low)
 		const ctxPre = Array.from({ length: 15 }, (_, i) => `ctx pre ${i}`).join("\n");
 		const ctxPost = Array.from({ length: 15 }, (_, i) => `ctx post ${i}`).join("\n");
 		const smallEdit = await host.fire("tool_call", {
@@ -381,13 +585,66 @@ test("parent write caps deny write, unread edit, >20 lines, 2nd file in same tur
 			},
 		});
 		assert.equal(smallEdit, undefined);
+		assert.equal(host.notifications.length, 0, "within caps: no warning");
 
-		// 2nd file in same turn denied (even before tool_result of 1st edit — parallel calls caught!)
-		const secondFile = (await host.fire("tool_call", {
+		// >20 changed lines in one edit: first warns + proceeds, second hard-denies
+		const bigOld = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
+		const bigNew = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
+		const bigEdit = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/a.ts", oldText: bigOld, newText: bigNew },
+		});
+		assert.equal(bigEdit, undefined, "first over-line edit is soft-allowed");
+		assert.ok(host.notifications.some((n) => /21 lines \(cap: 20\)/.test(n.message)));
+		host.notifications.length = 0;
+		const bigEdit2 = (await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/b.ts", oldText: bigOld, newText: bigNew },
+		})) as { block?: boolean } | undefined;
+		assert.equal(bigEdit2?.block, true);
+		// F1 (ticket 08): the turn's line total is now over the cap and the
+		// edit-lines warn-once is spent, so any further edit hard-denies (coder).
+		const overflowEdit = (await host.fire("tool_call", {
 			toolName: "edit",
 			input: { path: "src/b.ts", oldText: "x", newText: "y" },
-		})) as { block?: boolean } | undefined;
-		assert.equal(secondFile?.block, true);
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(overflowEdit?.block, true, "further overflow of the per-turn line total hard-denies");
+		assert.match(overflowEdit?.reason ?? "", /coder/);
+
+		// Next prompt resets the per-turn counters (files AND line total); the
+		// file-cap rule then gets its own warn-once in the fresh turn.
+		await runPrompt(host, "Implement another fix");
+		host.notifications.length = 0;
+		// R2 (ticket 03): 2 files within the line budget stay in the parent, silently.
+		const firstFile = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/a.ts", oldText: "x", newText: "y" },
+		});
+		assert.equal(firstFile, undefined);
+		const secondFile = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/b.ts", oldText: "x", newText: "y" },
+		});
+		assert.equal(secondFile, undefined, "2nd file within the caps: silent");
+		assert.equal(host.notifications.length, 0, "within both budgets: no warning");
+		// The 3rd distinct file is the file-cap first offense: warns + proceeds (R1), a 4th hard-denies.
+		await host.fire("tool_call", { toolName: "read", input: { path: "src/c.ts" } });
+		await host.fire("tool_result", { toolName: "read", input: { path: "src/c.ts" }, isError: false, content: [] });
+		await host.fire("tool_call", { toolName: "read", input: { path: "src/d.ts" } });
+		await host.fire("tool_result", { toolName: "read", input: { path: "src/d.ts" }, isError: false, content: [] });
+		const thirdFile = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/c.ts", oldText: "x", newText: "y" },
+		});
+		assert.equal(thirdFile, undefined, "file-cap first offense warns + proceeds");
+		assert.ok(host.notifications.some((n) => /at most 2 file/.test(n.message)));
+		host.notifications.length = 0;
+		const fourthFile = (await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/d.ts", oldText: "x", newText: "y" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(fourthFile?.block, true);
+		assert.match(fourthFile?.reason ?? "", /at most 2 file/);
 
 		// 2 steers for same known run id unlock parent editing for rest of turn
 		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
@@ -409,6 +666,498 @@ test("parent write caps deny write, unread edit, >20 lines, 2nd file in same tur
 			input: { path: "src/new.ts", content: "export const x = 1;\n" },
 		});
 		assert.equal(unlockedWrite, undefined);
+	});
+});
+
+// --- 4b. R1: soft first offense per rule per turn (ticket drr/02) ------------
+
+const R1_BIG_OLD = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
+const R1_BIG_NEW = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
+
+test("R1 pure: evaluateParentWrite allows the first same-rule violation once with a warning, then denies with the same reason; rules are independent; state resets per turn", () => {
+	const config = { ...DEFAULT_DELEGATION_CONFIG, softFirstOffense: true };
+	assert.equal(DEFAULT_DELEGATION_CONFIG.mode, "enforce");
+	assert.equal(DEFAULT_DELEGATION_CONFIG.softFirstOffense, true, "ticket 02 flips the default to soft-first");
+
+	// write rule: warn once, then deny
+	let state = createDelegationState();
+	let r = evaluateParentWrite(state, config, "write", { path: "/repo/w.ts", content: "x\n" });
+	assert.equal(r.allowed, true);
+	assert.match(r.warning ?? "", /cannot invoke `write` directly/);
+	assert.match(r.warning ?? "", /coder/);
+	assert.equal(r.reason, undefined);
+	r = evaluateParentWrite(state, config, "write", { path: "/repo/w2.ts", content: "x\n" });
+	assert.equal(r.allowed, false);
+	assert.match(r.reason ?? "", /cannot invoke `write` directly/);
+	assert.equal(r.warning, undefined);
+
+	// unread-file rule: warn once, then deny
+	state = createDelegationState();
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: "a", newText: "b" }, "/repo");
+	assert.equal(r.allowed, true);
+	assert.match(r.warning ?? "", /unread file/);
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/b.ts", oldText: "a", newText: "b" }, "/repo");
+	assert.equal(r.allowed, false);
+	assert.match(r.reason ?? "", /unread file/);
+
+	// edit-line cap: warn once, then deny
+	state = createDelegationState();
+	state.viewedFiles.add("/repo/a.ts");
+	state.viewedFiles.add("/repo/b.ts");
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(r.allowed, true);
+	assert.match(r.warning ?? "", /21 lines \(cap: 20\)/);
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/b.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(r.allowed, false);
+	assert.match(r.reason ?? "", /21 lines \(cap: 20\)/);
+
+	// edit-file cap (ticket 03 default maxEditedFilesPerTurn = 2): 2 files allowed
+	// silently, the 3rd warns once (R1), the 4th denies
+	state = createDelegationState();
+	state.viewedFiles.add("/repo/a.ts");
+	state.viewedFiles.add("/repo/b.ts");
+	state.viewedFiles.add("/repo/c.ts");
+	state.viewedFiles.add("/repo/d.ts");
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: "a", newText: "b" }, "/repo");
+	assert.equal(r.allowed, true);
+	assert.equal(r.warning, undefined, "within caps: no warning");
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/b.ts", oldText: "x", newText: "y" }, "/repo");
+	assert.equal(r.allowed, true);
+	assert.equal(r.warning, undefined, "2nd file within the default cap of 2: still no warning");
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/c.ts", oldText: "x", newText: "y" }, "/repo");
+	assert.equal(r.allowed, true);
+	assert.match(r.warning ?? "", /at most 2 file/);
+	r = evaluateParentWrite(state, config, "edit", { path: "/repo/d.ts", oldText: "x", newText: "y" }, "/repo");
+	assert.equal(r.allowed, false);
+	assert.match(r.reason ?? "", /at most 2 file/);
+
+	// per-rule independence in ONE turn: one warned write AND one warned unread
+	// edit AND one warned over-file-cap edit AND one warned over-line edit.
+	// (The file-cap offense is taken while the per-turn line total is still low:
+	// F1/ticket 08 makes maxEditLines a per-turn TOTAL, so once the line budget
+	// is blown every further edit hard-denies under the edit-lines rule.)
+	state = createDelegationState();
+	state.viewedFiles.add("/repo/a.ts");
+	state.viewedFiles.add("/repo/b.ts");
+	state.viewedFiles.add("/repo/c.ts");
+	assert.equal(evaluateParentWrite(state, config, "write", { path: "/repo/w.ts", content: "x\n" }).allowed, true);
+	assert.equal(
+		evaluateParentWrite(state, config, "edit", { path: "/repo/unread.ts", oldText: "a", newText: "b" }, "/repo").allowed,
+		true,
+	);
+	// a.ts is the 3rd distinct file (w.ts and unread.ts reserved their paths): file-cap first offense warns
+	assert.equal(
+		evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: "x", newText: "y" }, "/repo").allowed,
+		true,
+	);
+	// b.ts with a 21-line edit: single-edit line-cap first offense warns
+	assert.equal(
+		evaluateParentWrite(state, config, "edit", { path: "/repo/b.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo")
+			.allowed,
+		true,
+	);
+	// every rule has now warned once in this turn: the same rules deny
+	assert.equal(evaluateParentWrite(state, config, "write", { path: "/repo/w2.ts", content: "x\n" }).allowed, false);
+	assert.equal(
+		evaluateParentWrite(state, config, "edit", { path: "/repo/unread2.ts", oldText: "a", newText: "b" }, "/repo").allowed,
+		false,
+	);
+	assert.equal(
+		evaluateParentWrite(state, config, "edit", { path: "/repo/c.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo")
+			.allowed,
+		false,
+	);
+	// c.ts small edit also denies: the per-turn line total (24) is already over the
+	// cap and the edit-lines warn-once is spent (file-cap would deny it too)
+	assert.equal(
+		evaluateParentWrite(state, config, "edit", { path: "/repo/c.ts", oldText: "x", newText: "y" }, "/repo").allowed,
+		false,
+	);
+
+	// warn-once state is per turn: a new prompt resets it
+	resetTurnState(state, classifyTurn("Implement something else", config));
+	r = evaluateParentWrite(state, config, "write", { path: "/repo/w3.ts", content: "x\n" });
+	assert.equal(r.allowed, true);
+	assert.match(r.warning ?? "", /cannot invoke `write` directly/);
+
+	// softFirstOffense: false keeps the hard deny on the first offense
+	const hardConfig = { ...DEFAULT_DELEGATION_CONFIG, softFirstOffense: false };
+	state = createDelegationState();
+	r = evaluateParentWrite(state, hardConfig, "write", { path: "/repo/w.ts", content: "x\n" });
+	assert.equal(r.allowed, false);
+	assert.match(r.reason ?? "", /cannot invoke `write` directly/);
+	assert.equal(r.warning, undefined);
+
+	// warn mode is unchanged: violation still returns allowed=false + reason (the
+	// runtime notifies); soft-first never engages outside enforce
+	const warnConfig = { ...DEFAULT_DELEGATION_CONFIG, mode: "warn" as const, softFirstOffense: true };
+	state = createDelegationState();
+	r = evaluateParentWrite(state, warnConfig, "write", { path: "/repo/w.ts", content: "x\n" });
+	assert.equal(r.allowed, false);
+	assert.match(r.reason ?? "", /cannot invoke `write` directly/);
+	assert.equal(r.warning, undefined);
+});
+
+test("R2 pure (ticket drr/03): the edit cap is a combined budget — default 2 files within maxEditLines; the 3rd file or the line overflow routes to coder; configured caps other than 2 are honored; unread-file rule unchanged", () => {
+	const edit = (state: ReturnType<typeof createDelegationState>, cfg: typeof DEFAULT_DELEGATION_CONFIG, p: string) =>
+		evaluateParentWrite(state, cfg, "edit", { path: p, oldText: "x", newText: "y" }, "/repo");
+	const viewed = (...paths: string[]) => {
+		const s = createDelegationState();
+		for (const p of paths) s.viewedFiles.add(p);
+		return s;
+	};
+
+	// The new default: up to 2 files per turn AND up to 20 changed lines per edit.
+	assert.equal(DEFAULT_DELEGATION_CONFIG.maxEditedFilesPerTurn, 2, "ticket 03 raises the default file cap 1 -> 2");
+	assert.equal(DEFAULT_DELEGATION_CONFIG.maxEditLines, 20);
+
+	// 2 files in one turn (well within 20 changed lines) stay in the parent, silently.
+	let state = viewed("/repo/a.ts", "/repo/b.ts", "/repo/c.ts", "/repo/d.ts");
+	assert.equal(edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/a.ts").allowed, true);
+	const second = edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/b.ts");
+	assert.equal(second.allowed, true, "a two-file small fix stays in the parent");
+	assert.equal(second.warning, undefined, "within both budgets: no warning");
+	// 3rd file: R1 warn-once + steer to coder, then a 4th hard-denies
+	const third = edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/c.ts");
+	assert.equal(third.allowed, true, "R1: the over-cap 3rd file warns once and proceeds");
+	assert.match(third.warning ?? "", /at most 2 file\(s\) per turn/);
+	assert.match(third.warning ?? "", /coder/);
+	const fourth = edit(state, DEFAULT_DELEGATION_CONFIG, "/repo/d.ts");
+	assert.equal(fourth.allowed, false);
+	assert.match(fourth.reason ?? "", /at most 2 file\(s\) per turn/);
+	assert.match(fourth.reason ?? "", /coder/);
+
+	// Line overflow of a single edit still routes to coder, independent of the file count.
+	state = viewed("/repo/a.ts", "/repo/b.ts");
+	const big1 = evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/a.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(big1.allowed, true);
+	assert.match(big1.warning ?? "", /21 lines \(cap: 20\)/);
+	const big2 = evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/b.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(big2.allowed, false);
+	assert.match(big2.reason ?? "", /21 lines \(cap: 20\)/);
+	assert.match(big2.reason ?? "", /coder/);
+
+	// Configured maxEditedFilesPerTurn: 3 is honored (3 files ok, the 4th warns).
+	const cfg3 = { ...DEFAULT_DELEGATION_CONFIG, maxEditedFilesPerTurn: 3 };
+	state = viewed("/repo/a.ts", "/repo/b.ts", "/repo/c.ts", "/repo/d.ts");
+	for (const p of ["/repo/a.ts", "/repo/b.ts", "/repo/c.ts"]) assert.equal(edit(state, cfg3, p).allowed, true);
+	const over3 = edit(state, cfg3, "/repo/d.ts");
+	assert.equal(over3.allowed, true, "R1 warn-once on the 4th file");
+	assert.match(over3.warning ?? "", /at most 3 file\(s\) per turn/);
+
+	// Configured maxEditedFilesPerTurn: 1 is honored (the 2nd file warns).
+	const cfg1 = { ...DEFAULT_DELEGATION_CONFIG, maxEditedFilesPerTurn: 1 };
+	state = viewed("/repo/a.ts", "/repo/b.ts");
+	assert.equal(edit(state, cfg1, "/repo/a.ts").allowed, true);
+	const over1 = edit(state, cfg1, "/repo/b.ts");
+	assert.equal(over1.allowed, true, "R1 warn-once on the 2nd file");
+	assert.match(over1.warning ?? "", /at most 1 file\(s\) per turn/);
+
+	// Unread-file rule unchanged: an edit still requires a session read (warn-once, then deny).
+	state = createDelegationState();
+	const unread1 = evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/nope.ts", oldText: "a", newText: "b" }, "/repo");
+	assert.equal(unread1.allowed, true);
+	assert.match(unread1.warning ?? "", /unread file/);
+	assert.equal(
+		evaluateParentWrite(state, DEFAULT_DELEGATION_CONFIG, "edit", { path: "/repo/nope2.ts", oldText: "a", newText: "b" }, "/repo").allowed,
+		false,
+	);
+});
+
+// --- Ticket 08 / F1: maxEditLines is a per-turn TOTAL across the edited files -
+
+const F1_LINES_15_OLD = Array.from({ length: 15 }, (_, i) => `old ${i}`).join("\n");
+const F1_LINES_15_NEW = Array.from({ length: 15 }, (_, i) => `new ${i}`).join("\n");
+
+test("F1 pure (ticket 08): maxEditLines is a per-turn total across the edited files — two 15-line edits: the 2nd is the R1 line-cap warn-once, further overflow hard-denies to coder; resets per turn; the single-edit cap still applies", () => {
+	const config = DEFAULT_DELEGATION_CONFIG;
+	const viewed = (...paths: string[]) => {
+		const s = createDelegationState();
+		for (const p of paths) s.viewedFiles.add(p);
+		return s;
+	};
+	const edit15 = (state: ReturnType<typeof createDelegationState>, p: string) =>
+		evaluateParentWrite(state, config, "edit", { path: p, oldText: F1_LINES_15_OLD, newText: F1_LINES_15_NEW }, "/repo");
+
+	// Two 15-line edits on two read files in one turn: 15 + 15 = 30 > 20 total.
+	let state = viewed("/repo/a.ts", "/repo/b.ts", "/repo/c.ts");
+	const first = edit15(state, "/repo/a.ts");
+	assert.equal(first.allowed, true);
+	assert.equal(first.warning, undefined, "the first 15-line edit is within the 20-line per-turn total");
+	const second = edit15(state, "/repo/b.ts");
+	assert.equal(second.allowed, true, "R1: the cumulative line-cap first offense warns once and proceeds");
+	assert.match(second.warning ?? "", /30/);
+	assert.match(second.warning ?? "", /cap: 20/);
+	assert.match(second.warning ?? "", /total/);
+	assert.match(second.warning ?? "", /coder/);
+	assert.equal(second.reason, undefined);
+	// Further overflow hard-denies with the coder routing reason — even a 1-line
+	// edit on a third file, and even a re-edit of an already-touched file.
+	const third = evaluateParentWrite(state, config, "edit", { path: "/repo/c.ts", oldText: "x", newText: "y" }, "/repo");
+	assert.equal(third.allowed, false);
+	assert.match(third.reason ?? "", /31/);
+	assert.match(third.reason ?? "", /coder/);
+	assert.equal(third.warning, undefined);
+	const reedit = evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: "x", newText: "y" }, "/repo");
+	assert.equal(reedit.allowed, false, "the turn total is already over the cap: any further edit hard-denies");
+	assert.match(reedit.reason ?? "", /coder/);
+
+	// The accumulator resets per user prompt.
+	resetTurnState(state, classifyTurn("Implement another fix", config));
+	const fresh = edit15(state, "/repo/c.ts");
+	assert.equal(fresh.allowed, true);
+	assert.equal(fresh.warning, undefined, "a fresh turn starts with a clean 20-line total");
+
+	// maxEditLines still bounds each single edit (21 lines in one edit).
+	state = viewed("/repo/a.ts");
+	const big1 = evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(big1.allowed, true);
+	assert.match(big1.warning ?? "", /21 lines \(cap: 20\)/);
+	const big2 = evaluateParentWrite(state, config, "edit", { path: "/repo/a.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW }, "/repo");
+	assert.equal(big2.allowed, false);
+	assert.match(big2.reason ?? "", /21 lines \(cap: 20\)/);
+	assert.match(big2.reason ?? "", /coder/);
+
+	// softFirstOffense: false hard-denies the first cumulative overflow.
+	const hardConfig = { ...DEFAULT_DELEGATION_CONFIG, softFirstOffense: false };
+	state = viewed("/repo/a.ts", "/repo/b.ts");
+	assert.equal(
+		evaluateParentWrite(state, hardConfig, "edit", { path: "/repo/a.ts", oldText: F1_LINES_15_OLD, newText: F1_LINES_15_NEW }, "/repo").allowed,
+		true,
+	);
+	const hardOver = evaluateParentWrite(state, hardConfig, "edit", { path: "/repo/b.ts", oldText: F1_LINES_15_OLD, newText: F1_LINES_15_NEW }, "/repo");
+	assert.equal(hardOver.allowed, false, "soft off: the cumulative overflow denies on the first offense");
+	assert.match(hardOver.reason ?? "", /30/);
+	assert.match(hardOver.reason ?? "", /coder/);
+	assert.equal(hardOver.warning, undefined);
+});
+
+test("R1 pure: evaluateDiscovery allows the first budget overflow once with a warning, then denies; resets per turn; soft off denies immediately", () => {
+	const config = { ...DEFAULT_DELEGATION_CONFIG, softFirstOffense: true };
+	let state = createDelegationState();
+	state.turnMode = "security";
+	state.discoveryBudget = 2;
+	assert.equal(evaluateDiscovery(state, config, "read").allowed, true);
+	assert.equal(evaluateDiscovery(state, config, "grep").allowed, true);
+	const over = evaluateDiscovery(state, config, "find");
+	assert.equal(over.allowed, true, "first overflow is soft-allowed");
+	assert.match(over.warning ?? "", /Discovery budget exceeded/);
+	assert.match(over.warning ?? "", /explore/);
+	assert.equal(over.reason, undefined);
+	const overAgain = evaluateDiscovery(state, config, "ls");
+	assert.equal(overAgain.allowed, false);
+	assert.match(overAgain.reason ?? "", /Discovery budget exceeded/);
+	assert.equal(overAgain.warning, undefined);
+	// non-discovery tools are untouched
+	assert.equal(evaluateDiscovery(state, config, "bash").allowed, true);
+
+	// per-turn reset
+	resetTurnState(state, classifyTurn("How does auth work?", config));
+	assert.equal(state.discoveryBudget, 8);
+	for (let i = 0; i < 8; i += 1) assert.equal(evaluateDiscovery(state, config, "read").allowed, true);
+	assert.equal(evaluateDiscovery(state, config, "read").allowed, true, "first overflow warns again in the new turn");
+	assert.equal(evaluateDiscovery(state, config, "read").allowed, false);
+
+	// softFirstOffense: false denies the first overflow
+	const hardConfig = { ...DEFAULT_DELEGATION_CONFIG, softFirstOffense: false };
+	state = createDelegationState();
+	state.turnMode = "security";
+	state.discoveryBudget = 2;
+	evaluateDiscovery(state, hardConfig, "read");
+	evaluateDiscovery(state, hardConfig, "read");
+	const first = evaluateDiscovery(state, hardConfig, "read");
+	assert.equal(first.allowed, false);
+	assert.match(first.reason ?? "", /Discovery budget exceeded/);
+	assert.equal(first.warning, undefined);
+});
+
+test("R1 runtime: first same-rule parent violation in a turn notifies a steering warning and proceeds; the second blocks with the verbatim reason; per-rule independence holds", async () => {
+	await withTempDir(async (cwd) => {
+		const host = await startOrchestrator(cwd);
+		await runPrompt(host, "Implement a fix");
+
+		// write: first proceeds with a warning naming coder, second blocks
+		let res = await host.fire("tool_call", { toolName: "write", input: { path: "src/new.ts", content: "x\n" } });
+		assert.equal(res, undefined, "first write is allowed");
+		assert.ok(
+			host.notifications.some(
+				(n) => n.type === "warning" && /cannot invoke `write` directly/.test(n.message) && /coder/.test(n.message),
+			),
+			"steering warning names the role to delegate to",
+		);
+		host.notifications.length = 0;
+		res = (await host.fire("tool_call", { toolName: "write", input: { path: "src/new2.ts", content: "x\n" } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(res?.block, true);
+		assert.match(res?.reason ?? "", /cannot invoke `write` directly/);
+		assert.equal(host.notifications.length, 0, "the hard deny itself does not notify");
+
+		// unread edit: first warns + proceeds, second blocks (different rule, own warn-once)
+		res = await host.fire("tool_call", { toolName: "edit", input: { path: "src/unread.ts", oldText: "a", newText: "b" } });
+		assert.equal(res, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /unread file/.test(n.message)));
+		host.notifications.length = 0;
+		res = (await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/unread2.ts", oldText: "a", newText: "b" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(res?.block, true);
+		assert.match(res?.reason ?? "", /unread file/);
+
+		// discovery overflow (implement budget 4): 5th discovery call warns + proceeds, 6th blocks
+		await host.fire("tool_call", { toolName: "read", input: { path: "src/a.ts" } });
+		await host.fire("tool_result", { toolName: "read", input: { path: "src/a.ts" }, isError: false, content: [] });
+		await host.fire("tool_call", { toolName: "read", input: { path: "src/b.ts" } });
+		await host.fire("tool_result", { toolName: "read", input: { path: "src/b.ts" }, isError: false, content: [] });
+		await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } });
+		await host.fire("tool_call", { toolName: "find", input: { pattern: "*.ts" } });
+		host.notifications.length = 0;
+		res = await host.fire("tool_call", { toolName: "ls", input: { path: "." } });
+		assert.equal(res, undefined, "first discovery overflow proceeds");
+		assert.ok(
+			host.notifications.some((n) => n.type === "warning" && /Discovery budget exceeded/.test(n.message) && /explore/.test(n.message)),
+		);
+		res = (await host.fire("tool_call", { toolName: "read", input: { path: "src/c.ts" } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(res?.block, true);
+		assert.match(res?.reason ?? "", /Discovery budget exceeded/);
+
+		// over-line-cap edit gets its warn-once in this turn; the second denies
+		host.notifications.length = 0;
+		res = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/a.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW },
+		});
+		assert.equal(res, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /21 lines \(cap: 20\)/.test(n.message)));
+		res = (await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/b.ts", oldText: R1_BIG_OLD, newText: R1_BIG_NEW },
+		})) as { block?: boolean } | undefined;
+		assert.equal(res?.block, true, "second over-line edit denies");
+		// F1 (ticket 08): the turn's line total is now over the cap and the
+		// edit-lines warn-once is spent, so a further small edit hard-denies too
+		res = (await host.fire("tool_call", { toolName: "edit", input: { path: "src/b.ts", oldText: "x", newText: "y" } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(res?.block, true, "further overflow of the per-turn line total hard-denies");
+		assert.match(res?.reason ?? "", /coder/);
+
+		// next user prompt resets the warn-once state AND the per-turn line total;
+		// in the fresh turn the file-cap rule gets its own warn-once
+		await runPrompt(host, "Implement another fix");
+		host.notifications.length = 0;
+		res = await host.fire("tool_call", { toolName: "edit", input: { path: "src/a.ts", oldText: "x", newText: "y" } });
+		assert.equal(res, undefined, "fresh turn: 1st file within both budgets, silent");
+		res = await host.fire("tool_call", { toolName: "edit", input: { path: "src/b.ts", oldText: "x", newText: "y" } });
+		assert.equal(res, undefined, "fresh turn: 2nd file within both budgets, silent");
+		assert.equal(host.notifications.length, 0);
+		await host.fire("tool_call", { toolName: "read", input: { path: "src/c.ts" } });
+		await host.fire("tool_result", { toolName: "read", input: { path: "src/c.ts" }, isError: false, content: [] });
+		res = await host.fire("tool_call", { toolName: "edit", input: { path: "src/c.ts", oldText: "x", newText: "y" } });
+		assert.equal(res, undefined, "file-cap first offense warns + proceeds");
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /at most 2 file/.test(n.message)));
+		host.notifications.length = 0;
+		res = (await host.fire("tool_call", { toolName: "edit", input: { path: "src/a.ts", oldText: "x", newText: "y" } })) as
+			| { block?: boolean }
+			| undefined;
+		// src/a.ts already in editedFilesThisTurn and the line total is low -> within caps, allowed
+		assert.equal(res, undefined);
+
+		// the warn-once state resets again on the next prompt: first write warns again
+		await runPrompt(host, "Implement yet another fix");
+		host.notifications.length = 0;
+		res = await host.fire("tool_call", { toolName: "write", input: { path: "src/new3.ts", content: "x\n" } });
+		assert.equal(res, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cannot invoke `write`/.test(n.message)));
+		res = (await host.fire("tool_call", { toolName: "write", input: { path: "src/new4.ts", content: "x\n" } })) as
+			| { block?: boolean }
+			| undefined;
+		assert.equal(res?.block, true);
+	});
+});
+
+test("F1 runtime (ticket 08): the per-turn total line budget — the 2nd 15-line edit warns + proceeds, further overflow blocks with the coder reason, and the next prompt resets the accumulator", async () => {
+	await withTempDir(async (cwd) => {
+		const host = await startOrchestrator(cwd);
+		await runPrompt(host, "Implement a fix");
+
+		// Read the files first so the unread-file rule does not fire (discovery budget 4 covers 3 reads).
+		for (const f of ["src/a.ts", "src/b.ts", "src/c.ts"]) {
+			await host.fire("tool_call", { toolName: "read", input: { path: f } });
+			await host.fire("tool_result", { toolName: "read", input: { path: f }, isError: false, content: [] });
+		}
+
+		let res = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/a.ts", oldText: F1_LINES_15_OLD, newText: F1_LINES_15_NEW },
+		});
+		assert.equal(res, undefined, "the first 15-line edit is allowed silently");
+		host.notifications.length = 0;
+
+		res = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/b.ts", oldText: F1_LINES_15_OLD, newText: F1_LINES_15_NEW },
+		});
+		assert.equal(res, undefined, "R1: the cumulative overflow (30 > 20) warns and proceeds");
+		assert.ok(
+			host.notifications.some(
+				(n) => n.type === "warning" && /30/.test(n.message) && /cap: 20/.test(n.message) && /coder/.test(n.message),
+			),
+			"the steering warning names the turn total and the coder role",
+		);
+		host.notifications.length = 0;
+
+		res = (await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/c.ts", oldText: "x", newText: "y" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(res?.block, true, "further overflow hard-denies");
+		assert.match(res?.reason ?? "", /coder/);
+		assert.equal(host.notifications.length, 0, "the hard deny itself does not notify");
+
+		// The next user prompt resets the accumulator.
+		await runPrompt(host, "Implement another fix");
+		res = await host.fire("tool_call", {
+			toolName: "edit",
+			input: { path: "src/c.ts", oldText: F1_LINES_15_OLD, newText: F1_LINES_15_NEW },
+		});
+		assert.equal(res, undefined, "a fresh turn starts with a clean 20-line total");
+	});
+});
+
+test("R1 runtime: softFirstOffense: false in project config restores the hard deny on the first offense", async () => {
+	await withTempDir(async (cwd) => {
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, delegation: { softFirstOffense: false } }),
+		);
+		const host = await startOrchestrator(cwd);
+		await runPrompt(host, "Implement a fix");
+		const res = (await host.fire("tool_call", {
+			toolName: "write",
+			input: { path: "src/new.ts", content: "x\n" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(res?.block, true, "hard deny on the first offense");
+		assert.match(res?.reason ?? "", /cannot invoke `write` directly/);
+		assert.equal(host.notifications.length, 0);
+	});
+});
+
+test("R1 runtime: warn mode with softFirstOffense on still notifies on every offense and never blocks", async () => {
+	await withTempDir(async (cwd) => {
+		const host = await startOrchestrator(cwd);
+		await host.runCommand("delegation", "warn");
+		await runPrompt(host, "Audit auth for security vulnerabilities");
+		for (let i = 0; i < 4; i += 1) {
+			const res = await host.fire("tool_call", { toolName: "read", input: { path: `w${i}.ts` } });
+			assert.equal(res, undefined, "warn mode never blocks");
+		}
+		const warnings = host.notifications.filter((n) => n.type === "warning" && /Discovery budget/i.test(n.message));
+		assert.equal(warnings.length, 2, "every overflow past the security budget of 2 notifies (no warn-once in warn mode)");
 	});
 });
 
@@ -1118,6 +1867,13 @@ test("pure delegation helpers verify commands and gate state accurately", () => 
 
 test("Fix 1: discovery budget, maxEditedFilesPerTurn, and escalationUnlocked persist across assistant turn_start roundtrips and reset only on next user prompt", async () => {
 	await withTempDir(async (cwd) => {
+		// Pin the pre-R2 1-file cap: this test's subject is state persistence across
+		// turn_start, not the cap default (the R2 default of 2 has its own matrix).
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, delegation: { softFirstOffense: false, maxEditedFilesPerTurn: 1 } }),
+		);
 		const host = await startOrchestrator(cwd);
 		// Security mode: discoveryBudget = 2
 		await runPrompt(host, "Audit auth for security issues");
@@ -1281,6 +2037,7 @@ test("Fix 2b: verification.command passing on agent_before_settle satisfies dele
 
 test("Fix 4: recordSteer tracks resumeOf lineage, includes subagent_answer, and rejects unknown run IDs", async () => {
 	await withTempDir(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startOrchestrator(cwd);
 		await runPrompt(host, "Implement fix");
 		await host.fire("tool_call", { toolName: "read", input: { path: "src/a.ts" } });
@@ -1457,6 +2214,13 @@ test("Fix 5c: untrusted project with .pi/orchestrator.json and no pending gate d
 
 test("Fix 6: relative read and absolute edit for the same file resolve against cwd and count as 1 file", async () => {
 	await withTempDir(async (cwd) => {
+		// Pin the pre-R2 1-file cap: this test's subject is path normalization, not
+		// the cap default (the R2 default of 2 has its own matrix).
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, delegation: { softFirstOffense: false, maxEditedFilesPerTurn: 1 } }),
+		);
 		const host = await startOrchestrator(cwd);
 		await runPrompt(host, "Fix one file");
 

@@ -4,8 +4,10 @@
 // PLUGIN_DATA keyed by session/turn.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { ENFORCE, allowed, denied, fixture, hook } from "./helpers.mjs";
+import { ENFORCE, allowed, denied, fixture, hook, runHook, script } from "./helpers.mjs";
 
 const BREAKER = "delegation-loop-breaker.mjs";
 const call = (n, extra = {}) => ({
@@ -73,4 +75,47 @@ test("state is per session: another session has its own window", () => {
 	const fx = fixture("sessions", { config: ENFORCE });
 	for (let i = 1; i <= 3; i += 1) hook(fx, BREAKER, call(i));
 	allowed(hook(fx, BREAKER, call(1, { session_id: "sess-other" })), "a different session is not affected");
+});
+
+// --- R5: fail-open visibility ---------------------------------------------------
+
+test("a hook internal error fails open AND emits exactly one session-level degradation notice naming the guardrail", () => {
+	const fx = fixture("failopen", { config: ENFORCE });
+	// A pathologically deep tool_input overflows the breaker's canonical()
+	// signature stringify (RangeError) inside main(): the hook fails open.
+	// The payload is built as a raw string because JSON.stringify cannot
+	// serialize this depth in the test process itself.
+	const deep = "[".repeat(10_000) + '"x"' + "]".repeat(10_000);
+	const payload = (turnId) =>
+		JSON.stringify({
+			hook_event_name: "pre_tool",
+			session_id: "sess-main",
+			parent_session_id: null,
+			turn_id: turnId,
+			cwd: fx.cwd,
+			tool_name: "file_system.bash",
+			tool_input: null,
+		}).replace('"tool_input":null', `"tool_input":${deep}`);
+	const run = (turnId) => runHook(script(BREAKER), payload(turnId), { PLUGIN_DATA: fx.data, HOME: fx.home, __cwd: fx.cwd });
+
+	// The call fails open — exit 0, no deny decision, the tool still runs — and
+	// the first error surfaces one notice naming the degraded guardrail.
+	const first = run("turn-1");
+	assert.equal(first.status, 0, "fail-open: exit 0");
+	assert.equal(first.json.decision, undefined, "fail-open: no deny decision, the call proceeds");
+	assert.match(first.json.system_message, /fail-open/);
+	assert.match(first.json.system_message, /loop breaker/, "the notice names the degraded guardrail");
+
+	// The degradation is recorded in the PLUGIN_DATA session state…
+	const state = JSON.parse(readFileSync(join(fx.data, "state", "sess-main.json"), "utf8"));
+	assert.ok(state.degradations["loop-breaker"], "recorded in the session state");
+
+	// …so a second error — even on a later turn, the record is session-level —
+	// still fails open but emits no second notice.
+	const second = run("turn-2");
+	assert.equal(second.status, 0);
+	assert.equal(second.stdout, "", "exactly one notice: the second error is silent");
+
+	// A healthy run produces no notice.
+	allowed(hook(fx, BREAKER, call(1)), "a healthy call is silent");
 });
