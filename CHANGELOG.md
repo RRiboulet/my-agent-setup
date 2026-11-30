@@ -6,6 +6,27 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v2.2.2 — 2026-11-30
+
+Fixed:
+
+- **Nested stale managed links are migrated too (#252, `scripts/install.sh`,
+  `scripts/test.sh`, `docs/harness/vibe.md`).** One earlier layout nested the
+  checkout one level deeper inside the vibe root, so a link through
+  `/opt/agent-setup-vibe/my-agent-setup/...` (skill or plugin, live or
+  dangling) carries one extra directory component before the managed subpath
+  and was refused without `--force` even though this installer had made it.
+  The stale-link allowlist now also accepts that exact nested shape — for
+  the `/opt/agent-setup-vibe` root only, the layout that actually nested the
+  checkout; the same `my-agent-setup` level under `/agent-setup-vibe` or
+  `/opt/pi-packages/my-agent-setup-*` is not an old layout's link. A
+  look-alike name (`my-agent-setup-evil`) and anything deeper than that one
+  nested level still keep the foreign-entry refusal. Pinned red-first by
+  dangling, live, and negative-control cases in `scripts/test.sh`, which now
+  also assert that a refused install leaves both original links untouched,
+  and that provisioning a taken nested leaf never chowns the vibe root nor
+  writes into the leaf.
+
 ## v2.2.1 — 2026-11-29
 
 Added:
