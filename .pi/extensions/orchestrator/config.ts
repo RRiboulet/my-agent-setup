@@ -21,7 +21,8 @@
  *   * `block.loops` enables the tool-call loop breaker, which is off by default
  *     because it acts on every tool call rather than once per run;
  *   * `block.waitForSubagents` parks a would-be block while a delegated run is
- *     live, so the parent is not woken into a race it cannot win. Off by default,
+ *     live, so the parent is not woken into a race it cannot win. On by default
+ *     (spec R4; an explicit `false` restores the old block-up-to-cap behavior),
  *     and deliberately not a blocking check of its own: parking needs another
  *     condition to be meaningful;
  *   * `advisor` configures one bounded second opinion from a stronger model when
@@ -132,7 +133,8 @@ export interface GateBlockConfig {
 	loops: boolean;
 	/** Park a would-be block while a delegated run is live, instead of spending
 	 *  an attempt on a turn with nothing new to act on. The parent is woken once
-	 *  when the last run settles. */
+	 *  when the last run settles. `true` by default (spec R4); an explicit
+	 *  `false` keeps the old blocking behavior. */
 	waitForSubagents: boolean;
 }
 
@@ -199,7 +201,7 @@ export const DEFAULT_GATE_CONFIG: GateConfig = {
 	version: GATE_CONFIG_VERSION,
 	attemptCap: DEFAULT_ATTEMPT_CAP,
 	loopAttemptCap: DEFAULT_LOOP_ATTEMPT_CAP,
-	block: { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: false },
+	block: { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: true },
 	verification: null,
 	advisor: null,
 	workspace: { lockScope: "worktree" },

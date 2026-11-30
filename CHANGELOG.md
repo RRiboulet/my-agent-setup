@@ -6,6 +6,97 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Changed:
+
+- **R1 — soft first offense per rule per turn, on both harnesses.** Spec:
+  `docs/specs/2026-11-29-delegation-roundtrip-reduction.md` (ticket 02); pi:
+  `.pi/extensions/orchestrator/delegation.ts` / `delegation-runtime.ts`, Vibe:
+  `vibe-plugin/ai.mistral.vibe/scripts/parent-gate.mjs`. In `enforce` mode the
+  first violation of a given parent rule in a turn — direct `write`, edit of an
+  unread file, the edit-line cap, the edit-file cap, or (pi) the discovery
+  budget — is now allowed once with a steering warning naming the role to
+  delegate to, instead of costing a denied roundtrip whose only lesson is
+  "delegate"; the second same-rule violation in the same turn hard-denies with
+  the same role-routing reason as before. The new `softFirstOffense: true`
+  default ships in both config loaders (`false` restores the hard deny on the
+  first offense); `warn`, `off`, and `!direct` turns are unchanged.
+
+- **R2 — the parent edit cap is now 2 files within a per-turn 20-line total, on
+  both harnesses.** Spec as above (tickets 03 and 08); same files as R1.
+  `maxEditedFilesPerTurn` defaults 1 → 2 and the cap is a combined budget: up
+  to 2 files per turn *and* up to `maxEditLines: 20` changed lines as a
+  **per-turn total across those files** — a cumulative accumulator reset per
+  user prompt, enforced together with the distinct-file count (ticket 08; before
+  it, only each single edit was line-checked) — so a two-file 10-line fix stays
+  in the parent while a third file or the line-total overflow still delegates
+  to `coder`. `maxEditLines` still bounds each single edit as well, and the line
+  budget itself was not the blunt part, so its value is unchanged.
+
+- **R3 — the pi discovery budget refills once per turn on reclassification
+  (pi-only).** Spec as above (ticket 04);
+  `.pi/extensions/orchestrator/delegation-runtime.ts`. When the turn is
+  reclassified mid-turn (e.g. `implement` → `debug`), the discovery count now
+  resets once per turn to the new mode's budget (`discoveryReclassifyRefill:
+  true`, the new pi default) instead of burning out mid-task; after the refill
+  is spent, exceeding the budget still blocks and routes discovery to
+  `explore`. Vibe has no discovery budgets, so its loader accepts the key for
+  schema parity and leaves it inert at `false`.
+
+- **R4 — pi settlement parks on live subagent runs by default (pi-only).**
+  Spec as above (ticket 05); `.pi/extensions/orchestrator/gate.ts` +
+  `delegation-runtime.ts`. With live delegated runs at `agent_before_settle`,
+  `block.waitForSubagents` now defaults to `true`: the gate parks cleanly
+  without spending a `settleAttemptCap` attempt and wakes the parent
+  (`orchestrator-resume`) when the last live run settles, instead of burning up
+  to 2 attempts while the child is still running. An explicit
+  `waitForSubagents: false` preserves the old blocking behavior. Vibe has no
+  subagent-run tracking, so the shared-schema key is accepted there for parity
+  and inert at `false`.
+
+- **R5 — a failing Vibe guardrail hook now says so, once per session
+  (Vibe-only).** Spec as above (ticket 06);
+  `vibe-plugin/ai.mistral.vibe/scripts/lib/state.mjs`. All nine hooks were
+  already fail-open — a broken hook must never trap the session — but the
+  failure was silent, so enforcement could degrade without anyone noticing. A
+  guardrail hook error (parent gate, loop breaker, reserve lock, commit gate,
+  settle verify) now records one session-level degradation notice in
+  `PLUGIN_DATA` and surfaces it as a `system_message` naming the degraded
+  guardrail; the gated action still proceeds, so fail-open safety is unchanged.
+  pi's settlement gate keeps failing open silently — the notice is Vibe-only.
+
+- **Docs and examples track the shipped defaults** (ticket 07):
+  `docs/harness/extensions.md`, `docs/harness/vibe.md`,
+  `docs/harness/subagents.md`, `vibe-plugin/README.md`, and
+  `.pi/extensions/orchestrator/orchestrator.example.json` now state the new
+  defaults (`softFirstOffense: true`, `maxEditedFilesPerTurn: 2`,
+  `discoveryReclassifyRefill: true`, `block.waitForSubagents: true`) and the
+  parity notes: discovery budgets and settle-parking are pi-only
+  (`discoveryReclassifyRefill` / `block.waitForSubagents` accepted-but-inert on
+  Vibe at `false`), the fail-open degradation notice is Vibe-only, and the
+  pi/Vibe defaults diff over every behavior-shared key is empty.
+
+- **Ticket 08 final-review fixes** (spec as above; findings:
+  `docs/specs/tickets/delegation-roundtrip-reduction/08-review-findings.md`).
+  F1 shipped the R2 per-turn line total for real on both harnesses: pi
+  `delegation.ts` tracks `editedLinesThisTurn` (reset in `resetTurnCounters`,
+  checked in `evaluateParentWrite` together with the file count) and Vibe
+  `parent-gate.mjs` tracks `turn.editedLines` in the per-turn state — both
+  layered under R1's warn-once, so the first line-cap offense of a turn warns +
+  steers and the second hard-denies routing to `coder`, while `maxEditLines`
+  still bounds each single edit. F2 aligned the injected pi delegation section
+  to the cumulative wording without growing it. F3 updated the plugin
+  `delegation` SKILL.md schema example and defaults to the shipped keys
+  (`maxEditedFilesPerTurn: 2`, `softFirstOffense: true`,
+  `discoveryReclassifyRefill: false`, `block.waitForSubagents: false`). F4
+  removed pi's inert `DelegationBlockConfig`: the top-level `block` of
+  `.pi/orchestrator.json`, owned by the gate config, is now the single
+  effective path, and a `block` key inside a delegation layer is rejected with
+  a warning instead of silently accepted (Vibe keeps its inert parity key,
+  documented in `vibe-plugin/README.md`). F5 amended spec AC5: the R5
+  fail-open degradation notice is best-effort once per guardrail per session
+  under normal state operation and may repeat if the state layer itself fails
+  open.
+
 ## v2.2.2 — 2026-11-30
 
 Fixed:

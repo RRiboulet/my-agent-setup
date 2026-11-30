@@ -551,3 +551,103 @@ test("workspace tools transitioning direct to codemode call setActiveTools to re
 	assert.deepEqual(activeTools, ["read", "bash", "edit", "write", "codemode"]);
 	await runtime.shutdown();
 });
+
+// --- R1 steer-unlock interplay (ticket drr/02) -------------------------------
+//
+// The 2-steer unlock (escalationUnlocked) must keep working on top of the
+// per-rule warn-once accounting: a soft first offense warns but does NOT
+// unlock, the unlock bypasses the caps without consuming warn-once, and both
+// reset on the next user prompt.
+
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+
+import { DELEGATION_CONFIG_ENV, DELEGATION_ENV } from "../../orchestrator/delegation.ts";
+import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
+import orchestratorExtension from "../../orchestrator/index.ts";
+import { createFakeHost, type FakeHost } from "./fake-pi.ts";
+import { withEnv } from "./helpers.ts";
+
+async function withSteeringR1Dir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+	const dir = await mkdtemp(path.join(tmpdir(), "orchestrator-steering-r1-"));
+	try {
+		return await withEnv(
+			{
+				PI_CODING_AGENT_DIR: path.join(dir, ".test-agent-dir"),
+				[DELEGATION_CONFIG_ENV]: undefined,
+				[DELEGATION_ENV]: undefined,
+			},
+			() => fn(dir),
+		);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+async function startSteeringR1Host(cwd: string): Promise<FakeHost> {
+	const host = createFakeHost({
+		sessionId: "steering-r1-test",
+		cwd,
+		trusted: true,
+		model: { provider: "anthropic", id: "claude-opus-4-6" },
+	});
+	orchestratorExtension(host.pi, { role: "parent" });
+	await host.fire("session_start", {});
+	return host;
+}
+
+async function steeringR1Prompt(host: FakeHost, prompt: string): Promise<void> {
+	await host.fire("before_agent_start", {
+		type: "before_agent_start",
+		messageType: "user",
+		prompt,
+		systemPrompt: "base system prompt",
+		systemPromptOptions: { sections: {} },
+	});
+	await host.fire("turn_start", { turnIndex: 0 });
+}
+
+test("R1 steer-unlock interplay: a soft first offense warns but does not unlock; 2 steers unlock on top of warn-once; both reset on the next prompt", async () => {
+	await withSteeringR1Dir(async (cwd) => {
+		const host = await startSteeringR1Host(cwd);
+		await steeringR1Prompt(host, "Implement a fix");
+
+		// First write: soft warn + allowed; no unlock notification
+		let res = await host.fire("tool_call", { toolName: "write", input: { path: "src/a.ts", content: "x\n" } });
+		assert.equal(res, undefined, "first write proceeds with a warning");
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cannot invoke `write`/.test(n.message)));
+		assert.ok(!host.notifications.some((n) => /unlocked/i.test(n.message)), "a soft offense does not unlock");
+
+		// Second write in the same turn: hard deny
+		res = (await host.fire("tool_call", { toolName: "write", input: { path: "src/b.ts", content: "x\n" } })) as
+			| { block?: boolean }
+			| undefined;
+		assert.equal(res?.block, true);
+
+		// Two steers to a known run unlock parent editing for the turn
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, { runId: "run-r1", status: "running", at: Date.now() });
+		await host.fire("tool_call", { toolName: "subagent_interrupt", input: { id: "run-r1" } });
+		await host.fire("tool_call", { toolName: "subagent_resume", input: { id: "run-r1", task: "again" } });
+		assert.ok(host.notifications.some((n) => /unlocked/i.test(n.message)), "2 steers unlock");
+
+		// Unlocked: write proceeds silently — the unlock bypasses the rules
+		// without consuming or needing the warn-once state
+		host.notifications.length = 0;
+		res = await host.fire("tool_call", { toolName: "write", input: { path: "src/c.ts", content: "x\n" } });
+		assert.equal(res, undefined);
+		assert.equal(host.notifications.length, 0, "unlocked write is silent");
+
+		// Next user prompt: unlock gone AND warn-once reset -> first write
+		// warns again, second denies
+		await steeringR1Prompt(host, "Implement another fix");
+		host.notifications.length = 0;
+		res = await host.fire("tool_call", { toolName: "write", input: { path: "src/d.ts", content: "x\n" } });
+		assert.equal(res, undefined, "new turn: first write warns again");
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cannot invoke `write`/.test(n.message)));
+		res = (await host.fire("tool_call", { toolName: "write", input: { path: "src/e.ts", content: "x\n" } })) as
+			| { block?: boolean }
+			| undefined;
+		assert.equal(res?.block, true, "new turn: second write denies");
+	});
+});

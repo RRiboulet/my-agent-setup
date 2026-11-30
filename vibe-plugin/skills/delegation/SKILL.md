@@ -41,10 +41,13 @@ Both use the same schema as pi's `.pi/orchestrator.json`, plus the Vibe-only
   "delegation": {
     "mode": "enforce | warn | off",
     "directPrefix": "!direct",
-    "maxEditedFilesPerTurn": 1,
+    "maxEditedFilesPerTurn": 2,
     "maxEditLines": 20,
-    "steerUnlockThreshold": 2
+    "steerUnlockThreshold": 2,
+    "softFirstOffense": true,
+    "discoveryReclassifyRefill": false
   },
+  "block": { "waitForSubagents": false },
   "verification": { "command": "npm test", "timeoutMs": 300000, "maxOutputBytes": 16000 },
   "workspace": { "lockScope": "worktree | repo", "reserveOverride": false },
   "reservations": { "src/**": "holder-id" },
@@ -53,8 +56,10 @@ Both use the same schema as pi's `.pi/orchestrator.json`, plus the Vibe-only
 ```
 
 All keys are optional. Defaults when unconfigured (pi parity): `mode: "enforce"`,
-`directPrefix: "!direct"`, `maxEditedFilesPerTurn: 1`, `maxEditLines: 20`,
-`steerUnlockThreshold: 2`, `lockScope: "worktree"`, `reserveOverride: false`,
+`directPrefix: "!direct"`, `maxEditedFilesPerTurn: 2`, `maxEditLines: 20` (a
+per-turn total across the edited files, not per edit), `steerUnlockThreshold: 2`,
+`softFirstOffense: true`, `discoveryReclassifyRefill: false`,
+`block.waitForSubagents: false`, `lockScope: "worktree"`, `reserveOverride: false`,
 `loopBreaker: { repeatLimit: 3, window: 40, maxBlocksPerTurn: 1 }`, no
 `verification.command`, no reservations. Object blocks merge key by key across
 layers; a malformed file or value never throws — the default is used and the
@@ -71,7 +76,8 @@ reader records a warning.
    - the effective `delegation.mode`, and which layer files were read (paths), so
      it is visible that the project layer wins over the user layer;
    - the other effective delegation settings (`directPrefix`,
-     `maxEditedFilesPerTurn`, `maxEditLines`, `steerUnlockThreshold`);
+     `maxEditedFilesPerTurn`, `maxEditLines`, `steerUnlockThreshold`,
+     `softFirstOffense`, `discoveryReclassifyRefill`);
    - the active `reservations` (glob → holder id) — note that a claim is *live*
      only while its heartbeat file under
      `<git rev-parse --git-common-dir>/vibe-locks/` is within its TTL;
@@ -108,7 +114,7 @@ Subagents are never gated in the first place.
 
 | Hook | Type | Semantics |
 |---|---|---|
-| `delegation-parent-gate` | `pre_tool` on write/edit/shell/`agents.*` | `enforce`: `write_file` denied; `edit` only on files read this session, ≤ `maxEditedFilesPerTurn` file/turn and ≤ `maxEditLines` changed lines; shell limited to the read-only allowlist plus `git add … && git commit …` bookkeeping; `process_start` denied; `steerUnlockThreshold` `agents.*` steers unlock editing for the turn. `warn`: `system_message` only. `off`: pass. Subagents (`parent_session_id` set) never gated. |
+| `delegation-parent-gate` | `pre_tool` on write/edit/shell/`agents.*` | `enforce`: `write_file` denied; `edit` only on files read this session, ≤ `maxEditLines` changed lines in total across up to `maxEditedFilesPerTurn` files per turn; shell limited to the read-only allowlist plus `git add … && git commit …` bookkeeping; `process_start` denied; `steerUnlockThreshold` `agents.*` steers unlock editing for the turn. `warn`: `system_message` only. `off`: pass. Subagents (`parent_session_id` set) never gated. |
 | `delegation-read-tracker` | `post_tool` on `read_file` | Records files read this session (feeds the edit rule). |
 | `delegation-direct` | `pre_agent` on main | Strips the `!direct` prefix, writes the one-shot bypass marker. |
 | `delegation-context` | `pre_agent` on main | In `enforce`, appends standing orchestrator instructions so the model dispatches subagents instead of retrying denied tools. |

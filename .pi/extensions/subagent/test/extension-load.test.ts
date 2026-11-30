@@ -124,6 +124,7 @@ const MODULES: Record<string, string[]> = {
 		"classifyTurn",
 		"createDelegationState",
 		"resetTurnState",
+		"reclassifyTurn",
 		"countChangedLines",
 		"extractEditInfo",
 		"evaluateDiscovery",

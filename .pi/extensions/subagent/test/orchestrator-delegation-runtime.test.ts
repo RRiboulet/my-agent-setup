@@ -10,7 +10,7 @@ import {
 	DELEGATION_SECTION,
 	RECORD_REVIEW_TOOL,
 } from "../../orchestrator/delegation.ts";
-import { DELEGATION_WRITE_ENTRY } from "../../orchestrator/delegation-runtime.ts";
+import { DELEGATION_STATUS_MESSAGE_TYPE, DELEGATION_WRITE_ENTRY } from "../../orchestrator/delegation-runtime.ts";
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import { GATE_ENTRY_TYPE, GATE_OVERRIDE_TOOL, type GateVerdict } from "../../orchestrator/gate.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
@@ -31,6 +31,17 @@ async function withIsolatedRuntimeEnv<T>(fn: (cwd: string) => Promise<T>): Promi
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}
+}
+
+/** Pin the pre-R1 hard-deny-on-first-offense behavior for tests whose subject
+ *  is not the soft-first path (steer counting, write-tool hiding, parking): they
+ *  keep exercising the deny branch exactly as before. */
+async function pinHardFirstOffense(cwd: string): Promise<void> {
+	await mkdir(path.join(cwd, ".pi"), { recursive: true });
+	await writeFile(
+		path.join(cwd, ".pi", "orchestrator.json"),
+		JSON.stringify({ version: 1, delegation: { softFirstOffense: false } }),
+	);
 }
 
 async function startRuntimeHost(
@@ -133,12 +144,18 @@ test("RB-7: nested codemode read records viewedFiles for subsequent nested and d
 			"tool_result",
 			nestedCall("cm-1", 1, "read", { path: "src/missing.ts" }, { isError: true, content: [] }),
 		);
-		const unreadNestedEdit = (await host.fire(
+		const unreadNestedEdit = await host.fire(
 			"tool_call",
 			nestedCall("cm-1", 2, "edit", { path: "src/missing.ts", oldText: "a", newText: "b" }),
+		);
+		assert.equal(unreadNestedEdit, undefined, "first unread edit is soft-allowed with a warning (R1)");
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /unread/i.test(n.message)));
+		const unreadNestedEdit2 = (await host.fire(
+			"tool_call",
+			nestedCall("cm-1", 3, "edit", { path: "src/missing2.ts", oldText: "a", newText: "b" }),
 		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(unreadNestedEdit?.block, true);
-		assert.match(unreadNestedEdit?.reason ?? "", /unread/i);
+		assert.equal(unreadNestedEdit2?.block, true, "second unread edit in the turn hard-denies");
+		assert.match(unreadNestedEdit2?.reason ?? "", /unread/i);
 
 		// Successful nested read records viewedFiles -> subsequent nested edit succeeds
 		assert.equal(
@@ -179,16 +196,22 @@ test("RB-7: nested codemode discovery tools decrement shared per-turn discovery 
 		assert.equal(await host.fire("tool_call", nestedCall("cm-d1", 1, "read", { path: "a.ts" })), undefined);
 		assert.equal(await host.fire("tool_call", nestedCall("cm-d1", 2, "grep", { pattern: "secret" })), undefined);
 
+		// First overflow in the turn is soft-allowed with a warning (R1); every
+		// further overflow hard-denies — nested calls share the top-level state.
+		const firstOverflow = await host.fire("tool_call", nestedCall("cm-d1", 3, "find", { pattern: "*.ts" }));
+		assert.equal(firstOverflow, undefined, "first over-budget nested call warns + proceeds (R1)");
+		assert.ok(
+			host.notifications.some((n) => n.type === "warning" && /Discovery budget exceeded/i.test(n.message)),
+		);
 		for (const [idx, [toolName, input]] of (
 			[
-				["find", { pattern: "*.ts" }],
 				["ls", { path: "." }],
 				["read", { path: "b.ts" }],
 			] as const
 		).entries()) {
 			const denied = (await host.fire(
 				"tool_call",
-				nestedCall("cm-d1", idx + 3, toolName, input),
+				nestedCall("cm-d1", idx + 4, toolName, input),
 			)) as { block?: boolean; reason?: string } | undefined;
 			assert.equal(denied?.block, true, `expected nested ${toolName} to be blocked after budget exhausted`);
 			assert.match(denied?.reason ?? "", /Discovery budget exceeded/i);
@@ -214,50 +237,76 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 		assert.equal(await host.fire("tool_call", nestedCall("cm-w", 2, "read", { path: "src/two.ts" })), undefined);
 		await host.fire("tool_result", nestedCall("cm-w", 2, "read", { path: "src/two.ts" }, { isError: false, content: [] }));
 
-		// Nested write blocked
-		const nestedWrite = (await host.fire(
+		// Nested write: first offense soft-warns + proceeds (R1), second hard-denies
+		const nestedWrite = await host.fire(
 			"tool_call",
 			nestedCall("cm-w", 3, "write", { path: "src/new.ts", content: "export const x = 1;\n" }),
-		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(nestedWrite?.block, true);
-		assert.match(nestedWrite?.reason ?? "", /coder/);
-
-		// Nested over-cap edit (>20 lines) blocked
-		const bigOld = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
-		const bigNew = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
-		const bigNestedEdit = (await host.fire(
+		);
+		assert.equal(nestedWrite, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cannot invoke `write`/.test(n.message) && /coder/.test(n.message)));
+		const nestedWrite2 = (await host.fire(
 			"tool_call",
-			nestedCall("cm-w", 4, "edit", { path: "src/one.ts", oldText: bigOld, newText: bigNew }),
+			nestedCall("cm-w", 4, "write", { path: "src/new2.ts", content: "export const y = 2;\n" }),
 		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(bigNestedEdit?.block, true);
-		assert.match(bigNestedEdit?.reason ?? "", /cap: 20/);
+		assert.equal(nestedWrite2?.block, true);
+		assert.match(nestedWrite2?.reason ?? "", /coder/);
 
+		// Nested over-cap edit (>20 lines) is exercised LAST in this turn: F1
+		// (ticket 08) makes maxEditLines a per-turn total, so once the warned
+		// 21-line edit lands, every further edit would hard-deny.
 		// Surgical nested edit on src/one.ts allowed and marks tests required on tool_result
 		assert.equal(
-			await host.fire("tool_call", nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: "a", newText: "b" })),
+			await host.fire("tool_call", nestedCall("cm-w", 7, "edit", { path: "src/one.ts", oldText: "a", newText: "b" })),
 			undefined,
 		);
 		await host.fire(
 			"tool_result",
-			nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: "a", newText: "b" }, { isError: false, content: [] }),
+			nestedCall("cm-w", 7, "edit", { path: "src/one.ts", oldText: "a", newText: "b" }, { isError: false, content: [] }),
 		);
 
-		// Second-file nested edit blocked
-		const secondNestedEdit = (await host.fire(
+		// Second-file nested edit: file-cap first offense soft-warns + proceeds, a third file hard-denies
+		const secondNestedEdit = await host.fire(
 			"tool_call",
-			nestedCall("cm-w", 6, "edit", { path: "src/two.ts", oldText: "x", newText: "y" }),
+			nestedCall("cm-w", 8, "edit", { path: "src/two.ts", oldText: "x", newText: "y" }),
+		);
+		assert.equal(secondNestedEdit, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /at most 2 file/i.test(n.message)));
+		assert.equal(await host.fire("tool_call", nestedCall("cm-w", 9, "read", { path: "src/three.ts" })), undefined);
+		await host.fire(
+			"tool_result",
+			nestedCall("cm-w", 9, "read", { path: "src/three.ts" }, { isError: false, content: [] }),
+		);
+		const thirdNestedEdit = (await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 10, "edit", { path: "src/three.ts", oldText: "x", newText: "y" }),
 		)) as { block?: boolean; reason?: string } | undefined;
-		assert.equal(secondNestedEdit?.block, true);
-		assert.match(secondNestedEdit?.reason ?? "", /at most 1 file/i);
+		assert.equal(thirdNestedEdit?.block, true);
+		assert.match(thirdNestedEdit?.reason ?? "", /at most 2 file/i);
+
+		// Nested over-cap edit (>20 lines): first soft-warns + proceeds, second hard-denies
+		const bigOld = Array.from({ length: 21 }, (_, i) => `old ${i}`).join("\n");
+		const bigNew = Array.from({ length: 21 }, (_, i) => `new ${i}`).join("\n");
+		const bigNestedEdit = await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 5, "edit", { path: "src/one.ts", oldText: bigOld, newText: bigNew }),
+		);
+		assert.equal(bigNestedEdit, undefined);
+		assert.ok(host.notifications.some((n) => n.type === "warning" && /cap: 20/.test(n.message)));
+		const bigNestedEdit2 = (await host.fire(
+			"tool_call",
+			nestedCall("cm-w", 6, "edit", { path: "src/two.ts", oldText: bigOld, newText: bigNew }),
+		)) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(bigNestedEdit2?.block, true);
+		assert.match(bigNestedEdit2?.reason ?? "", /cap: 20/);
 
 		// Nested read-only bash allowed; nested mutating/test bash blocked
 		assert.equal(
-			await host.fire("tool_call", nestedCall("cm-w", 7, "bash", { command: "git status --porcelain" })),
+			await host.fire("tool_call", nestedCall("cm-w", 11, "bash", { command: "git status --porcelain" })),
 			undefined,
 		);
 		const deniedBash = (await host.fire(
 			"tool_call",
-			nestedCall("cm-w", 8, "bash", { command: "npm test" }),
+			nestedCall("cm-w", 12, "bash", { command: "npm test" }),
 		)) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(deniedBash?.block, true);
 		assert.match(deniedBash?.reason ?? "", /coder/);
@@ -271,7 +320,7 @@ test("RB-7: nested codemode write, over-cap edit, second-file edit, bash allowli
 		].entries()) {
 			const gated = (await host.fire(
 				"tool_call",
-				nestedCall("cm-w", 9 + idx, "bash", { command: cmd }),
+				nestedCall("cm-w", 13 + idx, "bash", { command: cmd }),
 			)) as { block?: boolean; reason?: string } | undefined;
 			assert.equal(gated?.block, true, `expected nested "${cmd}" to be gated`);
 			assert.match(gated?.reason ?? "", /tests/i);
@@ -365,6 +414,7 @@ test("RB-7: orchestrator_override stays registered with exposure='codemode' unde
 
 test("RB-8: bogus or unknown run IDs never increment steer-unlock across interrupt, resume, or answer", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd);
 		await startPrompt(host, "Implement feature");
 
@@ -411,6 +461,7 @@ test("RB-8: bogus or unknown run IDs never increment steer-unlock across interru
 
 test("RB-8: subagent_answer counts alongside interrupt/resume for known runs (via requestId->details or runId), respects lineage, and resets next prompt", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd, { activeTools: ["codemode"] });
 		await startPrompt(host, "Implement feature");
 
@@ -552,9 +603,15 @@ test("RB-8: runsSnapshot seeds known runs for steer-unlock with two subagent_ans
 
 // --- RB-8: Live-subagent settlement coordination ---------------------------
 
-test("RB-8: default settlement with live workers blocks with subagent_wait guidance in enforce mode and notifies in warn/!direct", async () => {
+test("RB-8: explicit waitForSubagents: false settlement with live workers blocks with subagent_wait guidance in enforce mode and notifies in warn/!direct", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
-		// Default repo config: no .pi/orchestrator.json (waitForSubagents = false)
+		// Ticket 05 (R4) made parking the default, so this test pins the OLD
+		// behavior by spelling `waitForSubagents: false` out explicitly.
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, block: { waitForSubagents: false } }),
+		);
 		const host = await startRuntimeHost(cwd);
 		await startPrompt(host, "Delegate implementation");
 
@@ -623,6 +680,53 @@ test("RB-8: default settlement with live workers blocks with subagent_wait guida
 	});
 });
 
+test("R4 default: with no .pi/orchestrator.json at all, a live worker parks the settlement without spending an attempt and wakes on settle", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		// No .pi/orchestrator.json: block.waitForSubagents falls back to the
+		// ticket 05 (R4) default true, so the live worker parks instead of blocking.
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Delegate implementation");
+
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
+			runId: "live-default-1",
+			status: "running",
+			at: Date.now(),
+		});
+
+		const boundary = await fireBoundary(host);
+		assert.notEqual(boundary.continue, true, "the default park must not block the settlement");
+		assert.equal(
+			boundary.entries.some((e) => (e as { customType?: string }).customType === "orchestrator-delegation-gate"),
+			false,
+			"no delegation-gate continuation is emitted when parking",
+		);
+		const gateVerdict = boundary.entries.find(
+			(e) => (e as { customType?: string }).customType === GATE_ENTRY_TYPE,
+		) as { data?: GateVerdict } | undefined;
+		assert.ok(gateVerdict?.data, "the orchestrator gate still records its verdict");
+		assert.equal(gateVerdict.data.attempts, 0, "no gate attempt is spent");
+
+		// The delegation settle budget (settleAttemptCap) is untouched by the park.
+		await host.runCommand("delegation", "--json");
+		const statusMessage = host.messages.filter((m) => m.message.customType === DELEGATION_STATUS_MESSAGE_TYPE).at(-1);
+		const snapshot = JSON.parse(String(statusMessage?.message.content ?? "{}")) as {
+			state?: { settleBlocksThisTurn?: number };
+		};
+		assert.equal(snapshot.state?.settleBlocksThisTurn, 0, "parking spends no settleAttemptCap attempt");
+
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
+			runId: "live-default-1",
+			status: "completed",
+			role: "explore",
+			finishedAt: Date.now(),
+		});
+		const wake = host.messages.find((m) => m.message.customType === "orchestrator-resume");
+		assert.ok(wake, "the last live run settling must wake the parked parent");
+		assert.equal(wake.options?.triggerTurn, true);
+		assert.match(String(wake.message.content), /live-default-1/);
+	});
+});
+
 test("RB-8: waitForSubagents parks cleanly when only delegation gates are pending and wakes when live worker settles", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
 		await mkdir(path.join(cwd, ".pi"), { recursive: true });
@@ -685,6 +789,7 @@ test("RB-8: waitForSubagents parks cleanly when only delegation gates are pendin
 
 test("Ticket #05: failed (isError) or declined ('Not sent:') subagent_answer calls carrying a known run ID do NOT unlock parent write", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd);
 		await startPrompt(host, "Implement feature");
 
@@ -997,6 +1102,7 @@ test("Ticket 06 (RB-4): before_agent_start injects full persona + active mode di
 
 test("Ticket 06 (RB-4): enforce mode hides parent write via setActiveTools, restores on !direct, /delegation off/warn, and 2-steer unlock, and never adds write if absent", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd, {
 			activeTools: ["read", "bash", "edit", "write"],
 		});
@@ -1104,6 +1210,7 @@ test("Ticket 06 (RB-4): enforce mode hides parent write via setActiveTools, rest
 
 test("Ticket 06 (RB-4 & RB-7): parent write hiding/restoration coordinates cleanly with codemode (+tool_search/+codemode and codemode.mode='only')", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd, {
 			activeTools: ["read", "bash", "edit", "write", "codemode", "tool_search"],
 		});
@@ -1149,6 +1256,7 @@ test("Ticket 06 (RB-4 & RB-7): parent write hiding/restoration coordinates clean
 
 test("Ticket 06 (RB-4): custom wake turns preserve sections.delegation without resetting turn state and setActiveTools is never called redundantly", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
 		const setActiveCalls: string[][] = [];
 		let currentActive = ["read", "bash", "edit", "write"];
 		const host = createFakeHost({
@@ -1736,3 +1844,158 @@ test("read-only bash guardrail returns role-accurate block messages in enforce a
 
 
 
+// --- Ticket 04 (R3): discovery budget refills once per turn on reclassification ---
+
+async function fireCustomTurn(host: FakeHost, content: string, sections: Record<string, string> = {}): Promise<void> {
+	await host.fire("before_agent_start", {
+		type: "before_agent_start",
+		messageType: "custom",
+		message: { role: "custom", customType: "orchestrator-resume", content },
+		systemPrompt: "base system prompt",
+		systemPromptOptions: { sections },
+	});
+}
+
+test("Ticket 04 (R3): mid-turn reclassification (implement -> debug) refills the discovery budget once; a second reclassification does not refill; overflow after the refill warns once (R1) then blocks to explore", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Implement the retry logic in the API client");
+
+		// implement budget = 4: four discovery calls land without overflowing
+		const implementCalls: [string, Record<string, unknown>][] = [
+			["read", { path: "a.ts" }],
+			["grep", { pattern: "retry" }],
+			["find", { pattern: "*.ts" }],
+			["ls", { path: "." }],
+		];
+		for (const [toolName, input] of implementCalls) {
+			assert.equal(await host.fire("tool_call", { toolName, input }), undefined);
+		}
+
+		// Mid-turn task-shape change: a custom wake/follow-up that reads as a debug task
+		const sections: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
+		assert.match(
+			sections[DELEGATION_SECTION] ?? "",
+			/Mode: debug \(direct discovery budget: 5\)\./,
+			"reclassification adopts the debug mode and budget",
+		);
+
+		// The refill grants the debug budget (5) as fresh calls
+		for (let i = 0; i < 5; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `b-${i}.ts` } }), undefined);
+		}
+
+		// R1 layering intact: the first overflow of the turn warns + steers, the second hard-denies
+		const warned = await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } });
+		assert.equal(warned, undefined, "first over-budget call after the refill warns and proceeds (R1)");
+		assert.ok(
+			host.notifications.some(
+				(n) =>
+					n.type === "warning" &&
+					/Discovery budget exceeded \(5\/5 calls in "debug" mode\)/.test(n.message) &&
+					/explore/.test(n.message),
+			),
+		);
+		const blocked = (await host.fire("tool_call", { toolName: "find", input: { pattern: "*" } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(blocked?.block, true, "second over-budget call after the refill blocks");
+		assert.match(blocked?.reason ?? "", /Discovery budget exceeded \(5\/5 calls in "debug" mode\)/);
+		assert.match(blocked?.reason ?? "", /role: "explore"/);
+
+		// A second reclassification in the same turn does NOT refill
+		const sections2: Record<string, string> = {};
+		await fireCustomTurn(host, "Review the PR diff on this branch", sections2);
+		assert.match(
+			sections2[DELEGATION_SECTION] ?? "",
+			/Mode: debug \(direct discovery budget: 5\)\./,
+			"second reclassification keeps the already-refilled mode and budget",
+		);
+		const afterSecond = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(afterSecond?.block, true, "still over budget after the non-refilling reclassification");
+		assert.match(afterSecond?.reason ?? "", /Discovery budget exceeded/);
+
+		// A shape-less custom message (plain wake prose) never reclassifies
+		const sections3: Record<string, string> = {};
+		await fireCustomTurn(host, "wake", sections3);
+		assert.match(sections3[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+	});
+});
+
+test("Ticket 04 (R3): discoveryReclassifyRefill: false restores the fixed per-turn budget (mid-turn reclassification is a no-op)", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({ version: 1, delegation: { discoveryReclassifyRefill: false } }),
+		);
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Implement the retry logic in the API client");
+
+		for (let i = 0; i < 4; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `a-${i}.ts` } }), undefined);
+		}
+
+		const sections: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
+		assert.match(
+			sections[DELEGATION_SECTION] ?? "",
+			/Mode: implement \(direct discovery budget: 4\)\./,
+			"with the toggle off the turn classification stays fixed",
+		);
+
+		// Fixed budget: first overflow warns (R1), second blocks with the explore routing
+		assert.equal(await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } }), undefined);
+		assert.ok(
+			host.notifications.some((n) =>
+				n.type === "warning" && /Discovery budget exceeded \(4\/4 calls in "implement" mode\)/.test(n.message),
+			),
+		);
+		const blocked = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(blocked?.block, true);
+		assert.match(blocked?.reason ?? "", /Discovery budget exceeded \(4\/4 calls in "implement" mode\)/);
+		assert.match(blocked?.reason ?? "", /role: "explore"/);
+	});
+});
+
+test("Ticket 04 (R3): the next user prompt resets the budget and re-arms the once-per-turn refill", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Implement the retry logic in the API client");
+		for (let i = 0; i < 4; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `a-${i}.ts` } }), undefined);
+		}
+
+		// Consume the one refill of the first turn (implement -> debug, budget 5)
+		const refillSections: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug why the checkout test fails", refillSections);
+		assert.match(refillSections[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+		assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: "b.ts" } }), undefined);
+
+		// Next user prompt: full reset back to implement/4 and the refill flag is re-armed
+		const nextSections: Record<string, string> = {};
+		await startPrompt(host, "Implement something else entirely", nextSections);
+		assert.match(nextSections[DELEGATION_SECTION] ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
+		for (let i = 0; i < 4; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `c-${i}.ts` } }), undefined);
+		}
+		assert.equal(await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } }), undefined, "R1 warn on first overflow of the new turn");
+		const blocked = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(blocked?.block, true, "second overflow of the new turn blocks");
+
+		// The refill is available again in the new turn
+		const refill2: Record<string, string> = {};
+		await fireCustomTurn(host, "Debug the crash in the worker", refill2);
+		assert.match(refill2[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+		for (let i = 0; i < 5; i += 1) {
+			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `d-${i}.ts` } }), undefined);
+		}
+	});
+});

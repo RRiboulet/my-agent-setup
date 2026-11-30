@@ -37,6 +37,8 @@ import {
 	DEFAULT_VERIFICATION_MAX_OUTPUT_BYTES,
 } from "../../orchestrator/config.ts";
 import { ADVISOR_SECTION } from "../../orchestrator/advisor.ts";
+import { DELEGATION_ENV } from "../../orchestrator/delegation.ts";
+import { DELEGATION_GATE_MESSAGE_TYPE } from "../../orchestrator/delegation-runtime.ts";
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import type { OrchestratorRole } from "../../orchestrator/role.ts";
 import { readOpenTodos, todoDirectory } from "../../orchestrator/todo-state.ts";
@@ -1005,7 +1007,9 @@ test("readGateConfig defaults when absent, and reports a malformed file rather t
 		assert.equal(missing.source, "default");
 		assert.equal(missing.config.attemptCap, 3);
 		assert.equal(missing.config.verification, null);
-		assert.deepEqual(missing.config.block, { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: false });
+		// Ticket 05 (spec R4) flipped the park default: an absent
+		// `block.waitForSubagents` now means `true`.
+		assert.deepEqual(missing.config.block, { openTodos: false, repeatedFailure: false, loops: false, waitForSubagents: true });
 		assert.deepEqual(missing.config.workspace, { lockScope: "worktree" }, "reservations stay worktree-scoped unless a project opts in");
 		assert.equal(missing.warning, undefined);
 
@@ -1063,7 +1067,7 @@ test("normalizeGateConfig validates the block keys, the verification command and
 	assert.equal(invalid.config.attemptCap, 3);
 	assert.equal(invalid.config.loopAttemptCap, 3);
 	assert.equal(invalid.config.block.openTodos, false);
-	assert.equal(invalid.config.block.waitForSubagents, false);
+	assert.equal(invalid.config.block.waitForSubagents, true, "invalid falls back to the default, true since ticket 05 (R4)");
 	assert.equal(invalid.config.verification, null);
 	assert.match(invalid.warnings.join(" "), /attemptCap must be a non-negative integer/);
 	assert.match(invalid.warnings.join(" "), /loopAttemptCap must be a non-negative integer/);
@@ -1778,7 +1782,10 @@ async function withParkingProject<T>(fn: (cwd: string) => Promise<T>): Promise<T
 	});
 }
 
-test("waitForSubagents is off by default: a live run still blocks and spends an attempt", () => {
+test("explicit waitForSubagents: false keeps the old blocking behavior: a live run still blocks and spends an attempt", () => {
+	// Ticket 05 (R4) moved the default to the config layer (`true`); the pure
+	// function still blocks whenever the caller does not pass `true`, which is
+	// exactly what an explicit `false` in `.pi/orchestrator.json` produces.
 	const verdict = evaluateGate({
 		outcome: "completed",
 		attempts: 0,
@@ -1786,6 +1793,7 @@ test("waitForSubagents is off by default: a live run still blocks and spends an 
 		openTodos: [{ id: "aaaaaaaa", title: "t", status: "open" }],
 		policy: { kinds: ["todos"], alreadyBlocked: [] },
 		liveRuns: ["run-1"],
+		waitForSubagents: false,
 		now: 1,
 	});
 	assert.equal(verdict.decision, "continue");
@@ -2045,5 +2053,221 @@ test("a parked settlement does not run the verification command it would discard
 		const verdict = gateVerdictOf((await host.fire("agent_before_settle", boundaryEvent())) as BoundaryProposal);
 		assert.equal(verdict.parked, true);
 		assert.equal(host.execCalls.length, 0, "the outcome would be discarded by the park; the next settlement runs it once");
+	});
+});
+
+// --- R4 (ticket 05): parking on live delegated runs is the DEFAULT -----------
+
+/**
+ * A project that opts into the open-todo block but says nothing about
+ * `block.waitForSubagents`: since ticket 05 (spec R4) the absent key means
+ * `true`, so this project parks by default.
+ */
+async function withDefaultParkProject<T>(fn: (cwd: string) => Promise<T>): Promise<T> {
+	return withTempDir(async (cwd) => {
+		const todosDir = path.join(cwd, "todos");
+		await mkdir(todosDir, { recursive: true });
+		await writeFile(
+			path.join(todosDir, "aaaaaaaa.md"),
+			`${JSON.stringify({ id: "aaaaaaaa", title: "finish", status: "open" })}\n`,
+		);
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(gateConfigPath(cwd), JSON.stringify({ version: 1, block: { openTodos: true } }));
+		return await withEnv({ PI_TODO_PATH: todosDir }, () => fn(cwd));
+	});
+}
+
+/** Fire `agent_before_settle` the way pi composes it: every handler in
+ *  registration order, each seeing the previous handlers' entries, `continue`
+ *  last-defined. The plain `host.fire` returns only the last handler's result,
+ *  which loses the gate verdict when the delegation gate also acts. */
+async function fireBoundaryChained(
+	host: Awaited<ReturnType<typeof startHost>>,
+	event: Record<string, unknown>,
+): Promise<{ entries: unknown[]; continue: boolean }> {
+	const handlers = host.handlers.get("agent_before_settle") ?? [];
+	let entries: unknown[] = Array.isArray(event.entries) ? [...(event.entries as unknown[])] : [];
+	let shouldContinue = Boolean(event.continue);
+	for (const handler of handlers) {
+		const res = (await handler({ ...event, entries, continue: shouldContinue }, host.ctx)) as
+			| { entries?: unknown[]; continue?: boolean }
+			| undefined;
+		if (res?.entries !== undefined) entries = res.entries;
+		if (res?.continue !== undefined) shouldContinue = res.continue;
+	}
+	return { entries, continue: shouldContinue };
+}
+
+test("R4 default: no explicit block.waitForSubagents means true — a live run parks, spends no attempt, and wakes on the last run-settled", async () => {
+	await withDefaultParkProject(async (cwd) => {
+		assert.equal(
+			readGateConfig(cwd).config.block.waitForSubagents,
+			true,
+			"an absent block.waitForSubagents key falls back to the R4 default true",
+		);
+		const host = await startHost({ cwd });
+		await host.fire("session_start", {});
+		emitOrchestration(host, ORCHESTRATION_EVENTS.runStarted, { runId: "run-default-1", status: "running", at: 1 });
+
+		const result = (await host.fire("agent_before_settle", boundaryEvent())) as BoundaryProposal;
+		const verdict = gateVerdictOf(result);
+		assert.equal(result.continue, undefined, "a default park returns no continuation");
+		assert.equal(verdict.decision, "report");
+		assert.equal(verdict.parked, true);
+		assert.deepEqual(verdict.liveRuns, ["run-default-1"]);
+		assert.equal(verdict.attempts, 0, "parking spends no gate attempt");
+		assert.equal(host.messages.length, 0, "parking sends nothing");
+
+		// The delegation settle budget is untouched by the park either.
+		await host.runCommand("delegation", "--json");
+		const statusMessage = host.messages.at(-1);
+		const snapshot = JSON.parse(String(statusMessage?.message.content ?? "{}")) as {
+			state?: { settleBlocksThisTurn?: number };
+		};
+		assert.equal(snapshot.state?.settleBlocksThisTurn, 0, "parking spends no settleAttemptCap attempt");
+
+		emitOrchestration(host, ORCHESTRATION_EVENTS.runSettled, {
+			runId: "run-default-1",
+			status: "completed",
+			finishedAt: 2,
+		});
+		assert.equal(host.messages.length, 2, "the last live run settling wakes the parked parent");
+		const wake = host.messages.at(-1)!;
+		assert.equal(wake.message.customType, "orchestrator-resume");
+		assert.equal(wake.options?.triggerTurn, true);
+		assert.equal(wake.options?.deliverAs, "followUp");
+		assert.match(String(wake.message.content), /run-default-1/);
+
+		emitOrchestration(host, ORCHESTRATION_EVENTS.runSettled, {
+			runId: "run-default-1",
+			status: "completed",
+			finishedAt: 3,
+		});
+		assert.equal(host.messages.length, 2, "the wake fires exactly once");
+	});
+});
+
+test("R4 explicit false: waitForSubagents: false keeps the old blocking behavior with run-ID guidance and never wakes", async () => {
+	await withTempDir(async (cwd) => {
+		const todosDir = path.join(cwd, "todos");
+		await mkdir(todosDir, { recursive: true });
+		await writeFile(
+			path.join(todosDir, "aaaaaaaa.md"),
+			`${JSON.stringify({ id: "aaaaaaaa", title: "finish", status: "open" })}\n`,
+		);
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			gateConfigPath(cwd),
+			JSON.stringify({ version: 1, block: { openTodos: true, waitForSubagents: false } }),
+		);
+		await withEnv({ PI_TODO_PATH: todosDir }, async () => {
+			const host = await startHost({ cwd });
+			await host.fire("session_start", {});
+			emitOrchestration(host, ORCHESTRATION_EVENTS.runStarted, { runId: "run-exp-false-1", status: "running", at: 1 });
+
+			const result = await fireBoundaryChained(host, boundaryEvent());
+			assert.equal(result.continue, true, "explicit false blocks the settlement as before");
+			const verdict = gateVerdictOf(result);
+			assert.equal(verdict.parked, false);
+			assert.equal(verdict.decision, "continue");
+			assert.equal(verdict.attempts, 1, "the block spends a gate attempt");
+			assert.deepEqual(verdict.liveRuns, [], "a blocking verdict reports no parked live set");
+			const gateMsg = result.entries.find(
+				(entry) => (entry as { customType?: string }).customType === DELEGATION_GATE_MESSAGE_TYPE,
+			) as { content?: string } | undefined;
+			assert.ok(gateMsg, "the delegation settle gate emits its continuation guidance");
+			assert.match(gateMsg.content ?? "", /run-exp-false-1/);
+			assert.match(gateMsg.content ?? "", /subagent_wait|subagent_status/);
+
+			emitOrchestration(host, ORCHESTRATION_EVENTS.runSettled, {
+				runId: "run-exp-false-1",
+				status: "completed",
+				finishedAt: 2,
+			});
+			assert.equal(
+				host.messages.some((message) => message.message.customType === "orchestrator-resume"),
+				false,
+				"nothing ever parked, so the settling run never wakes the parent",
+			);
+		});
+	});
+});
+
+test("R4 default + warn mode: a live run only notifies, never parks or wakes", async () => {
+	await withTempDir(async (cwd) => {
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		// No block keys at all: the gate itself has no blocking condition, so only
+		// the delegation live-run branch acts — and in warn mode it notifies.
+		await writeFile(gateConfigPath(cwd), JSON.stringify({ version: 1 }));
+		await withEnv({ [DELEGATION_ENV]: "warn" }, async () => {
+			const host = await startHost({ cwd });
+			await host.fire("session_start", {});
+			emitOrchestration(host, ORCHESTRATION_EVENTS.runStarted, { runId: "run-warn-1", status: "running", at: 1 });
+
+			const result = (await host.fire("agent_before_settle", boundaryEvent())) as BoundaryProposal;
+			assert.equal(result.continue, undefined, "warn mode never blocks");
+			const verdict = gateVerdictOf(result);
+			assert.equal(verdict.parked, false);
+			assert.ok(
+				host.notifications.some((note) => note.type === "warning" && /run-warn-1/.test(note.message)),
+				"warn mode notifies about the live run instead of parking",
+			);
+
+			emitOrchestration(host, ORCHESTRATION_EVENTS.runSettled, {
+				runId: "run-warn-1",
+				status: "completed",
+				finishedAt: 2,
+			});
+			assert.equal(host.messages.length, 0, "no wake: warn mode never parked");
+		});
+	});
+});
+
+test("R4 default + !direct: a live run only notifies, never parks or wakes", async () => {
+	await withTempDir(async (cwd) => {
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(gateConfigPath(cwd), JSON.stringify({ version: 1 }));
+		const host = await startHost({ cwd });
+		await host.fire("session_start", {});
+		await host.fire("before_agent_start", { prompt: "!direct settle with a live worker" });
+		emitOrchestration(host, ORCHESTRATION_EVENTS.runStarted, { runId: "run-direct-1", status: "running", at: 1 });
+
+		const result = (await host.fire("agent_before_settle", boundaryEvent())) as BoundaryProposal;
+		assert.equal(result.continue, undefined, "!direct never blocks");
+		const verdict = gateVerdictOf(result);
+		assert.equal(verdict.parked, false);
+		assert.ok(
+			host.notifications.some((note) => note.type === "warning" && /run-direct-1/.test(note.message)),
+			"!direct notifies about the live run instead of parking",
+		);
+
+		emitOrchestration(host, ORCHESTRATION_EVENTS.runSettled, {
+			runId: "run-direct-1",
+			status: "completed",
+			finishedAt: 2,
+		});
+		assert.equal(host.messages.length, 0, "no wake: !direct never parked");
+	});
+});
+
+test("R4 default: an aborted (non-completed) settlement never parks, blocks, or wakes", async () => {
+	await withDefaultParkProject(async (cwd) => {
+		const host = await startHost({ cwd });
+		await host.fire("session_start", {});
+		emitOrchestration(host, ORCHESTRATION_EVENTS.runStarted, { runId: "run-aborted-1", status: "running", at: 1 });
+
+		const result = (await host.fire("agent_before_settle", boundaryEvent([], { outcome: "aborted" }))) as BoundaryProposal;
+		assert.equal(result.continue, undefined, "an aborted settlement is never continued");
+		const verdict = gateVerdictOf(result);
+		assert.equal(verdict.parked, false, "a non-completed outcome never parks");
+		assert.equal(verdict.decision, "report");
+		assert.equal(host.notifications.length, 0, "the delegation settle gate stays silent on a non-completed outcome");
+
+		emitOrchestration(host, ORCHESTRATION_EVENTS.runSettled, {
+			runId: "run-aborted-1",
+			status: "completed",
+			finishedAt: 2,
+		});
+		assert.equal(host.messages.length, 0, "a settlement that never parked never wakes");
 	});
 });
