@@ -10,7 +10,7 @@
 
 ### `pi` coding agent
 
-1. **Global or project package install** (reads [`package.json`](../package.json) `pi.extensions` [13 entry points] and `pi.skills` [32 skills]):
+1. **Global or project package install** (reads [`package.json`](../package.json) `pi.extensions` [12 entry points] and `pi.skills` [32 skills]):
 
    ```bash
    pi install git:github.com/RRiboulet/my-agent-setup
@@ -80,7 +80,7 @@ All **32 skills** live in [`skills/`](../skills/): **8 user-invoked** (`disable-
 
 ## 3. Extensions compatibility matrix
 
-### `pi` extensions (13 in `.pi/extensions/`)
+### `pi` extensions (12 in `.pi/extensions/`)
 
 | Extension | Entry point | Purpose |
 |---|---|---|
@@ -92,7 +92,6 @@ All **32 skills** live in [`skills/`](../skills/): **8 user-invoked** (`disable-
 | `answer` | `.pi/extensions/answer.ts` | `/answer` focused TUI extracting questions from the last response |
 | `continue` | `.pi/extensions/continue.ts` | `shift+alt+enter` idle-only `continue` prompt shortcut |
 | `todos` | `.pi/extensions/todos.ts` | `/todos` TUI and `todo` tool |
-| `jira` | `.pi/extensions/jira/index.ts` | 10 `jira_*` tools (`jira_check_auth`, `jira_get_issue`, `jira_search`, `jira_get_comments`, `jira_get_transitions`, `jira_get_project`, `jira_add_comment`, `jira_transition_issue`, `jira_create_issue`, `jira_update_issue`) for Jira Server/Data Center `/rest/api/2` using PAT auth (`JIRA_TOKEN_FILE` / `/run/secrets/jira_token`) |
 | `session-cost` | `.pi/extensions/session-cost/index.ts` | Displays combined session spend (main agent + subagents) inline on Pi's footer stats line (`Σ$...`) in TUI mode, with `setStatus` fallback in non-TUI modes |
 | `mcp-catalogue` | `.pi/extensions/mcp-catalogue.ts` | `/mcp-catalogue` installs `mcp/catalogue.json` (Figma, Playwright) into `<agent dir>/mcp.json` |
 | `native-web-search` | `.pi/extensions/native-web-search.ts` | Registers `web_search` tool backed by `skills/native-web-search/search.mjs` |

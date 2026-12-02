@@ -12,7 +12,6 @@
       ".pi/extensions/answer.ts",
       ".pi/extensions/btw/index.ts",
         ".pi/extensions/continue.ts",
-      ".pi/extensions/jira/index.ts",
       ".pi/extensions/mcp-catalogue.ts",
       ".pi/extensions/native-web-search.ts",
       ".pi/extensions/opencode-go-provider/index.ts",

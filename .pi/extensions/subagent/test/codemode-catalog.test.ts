@@ -14,7 +14,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import jiraExtension from "../../jira/index.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
 import todosExtension from "../../todos.ts";
 import subagentExtension from "../index.ts";
@@ -104,7 +103,6 @@ async function collectRealisticToolset(): Promise<Map<string, ToolDefinition>> {
 		subagentExtension(host.pi);
 		orchestratorExtension(host.pi, { role: "parent" });
 		todosExtension(host.pi);
-		jiraExtension(host.pi);
 
 		await host.fire("session_start", {});
 		await host.fire("session_shutdown", {});
@@ -131,8 +129,6 @@ test("mode: 'only' with default 3,000-token inline budget includes subagent and 
 			(tools.get(name) as { namespace?: { name: string; description?: string } } | undefined)?.namespace,
 		getPromptGuidelines: (name) => tools.get(name)?.promptGuidelines ?? [],
 	});
-
-	assert.equal(getExposure("jira_get_issue"), "deferred", "jira tools should resolve to deferred exposure");
 
 	assert.ok(
 		result.hiddenDeclarations.includes("subagent"),

@@ -122,6 +122,20 @@ exit 0
 // inherited description still holds it and the probe reports `locked`. That is
 // regression #104: a lock fd surviving into the exec'd session kept every later
 // `devc` run waiting on `flock -w 900` until it died.
+// `df` feeds only `doctor`'s free-disk check (`df -Pk /`). Without a stub the
+// sandbox inherits the test host's actual free space, and a host under the
+// script's own 15G warning threshold turns "nothing blocking" into a disk
+// problem these tests cannot distinguish from the project state they exist to
+// verify. The stub reports a fixed healthy 100G so the host-disk gate stays out
+// of the assertions; the real `df` path is exercised by every actual `devc
+// doctor` run, not by this file.
+const DF_STUB = `#!/usr/bin/env bash
+case " $* " in
+*" -Pk "*) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nstub 100000000 0 104857600 0%% /\\n' ;;
+esac
+exit 0
+`;
+
 const TMUX_STUB = `#!/usr/bin/env bash
 printf '%s\\0' "$@" >> "$DEVC_TEST_LOG"
 printf '\\n' >> "$DEVC_TEST_LOG"
@@ -196,6 +210,7 @@ function sandbox(): Sandbox {
 		["docker", DOCKER_STUB],
 		["devcontainer", DEVCONTAINER_STUB],
 		["tmux", TMUX_STUB],
+		["df", DF_STUB],
 		["devc-lockprobe", LOCKPROBE_STUB],
 	] as const) {
 		const file = path.join(binDir, name);

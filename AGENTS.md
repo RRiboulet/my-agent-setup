@@ -48,7 +48,7 @@ Versions are git tags. The `pi` manifest in `package.json` makes this repo insta
 This repository ships one shared skill stack for the **`pi`** coding agent (full matrix: `docs/harnesses.md`):
 
 - `skills/` — **32 canonical Agent Skills** (8 user-invoked, 24 model-invoked), listed in `package.json`'s `pi.skills` and symlinked/copied for other harnesses via `scripts/install.sh` (with `instructions/AGENTS.md` as the routing snippet).
-- `.pi/extensions/` — **13 `pi` extensions**, listed explicitly in `package.json`'s `pi.extensions` manifest (checked by `.pi/extensions/subagent/test/package-manifest.test.ts`). Cross-extension imports have one home per extension (`.pi/extensions/orchestrator/events.ts`).
+- `.pi/extensions/` — **12 `pi` extensions**, listed explicitly in `package.json`'s `pi.extensions` manifest (checked by `.pi/extensions/subagent/test/package-manifest.test.ts`). Cross-extension imports have one home per extension (`.pi/extensions/orchestrator/events.ts`).
 
 `pi` settings: `.pi/settings.json` (tracked in git) sets `defaultTools: ["+tool_search", "+codemode"]` and `codemode.mode: "on"`; `.devcontainer/pi/settings.json` holds container defaults. Prefer `codemode` to batch independent/parallel calls and filter large output; use direct tools (`read`, `edit`, `write`, `bash`) for single-step work.
 

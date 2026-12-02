@@ -1184,14 +1184,20 @@ test("a completed run's pre-draft canContinue=false does not suppress a real blo
 });
 
 test("a legacy goal entry is ignored and a yielding gate preserves an earlier continuation", async () => {
-	const host = await startHost({ branch: [goalEntry()] });
-	await host.fire("session_start", {});
-	const result = (await host.fire("agent_before_settle", boundaryEvent([], { continue: true }))) as BoundaryProposal;
-	const verdict = gateVerdictOf(result);
+	// The gate reads the todo store from disk (`cwd/.pi/todos` or `PI_TODO_PATH`);
+	// without a fresh cwd this test inherits the host session's real open todos
+	// and its "clear" assertion fails for a reason the test does not cover. A
+	// throwaway project directory pins the verdict to the goal entry it tests.
+	await withTempDir(async (cwd) => {
+		const host = await startHost({ branch: [goalEntry()], cwd });
+		await host.fire("session_start", {});
+		const result = (await host.fire("agent_before_settle", boundaryEvent([], { continue: true }))) as BoundaryProposal;
+		const verdict = gateVerdictOf(result);
 
-	assert.equal(verdict.kind, "clear");
-	assert.deepEqual(verdict.reasons, []);
-	assert.equal(result.continue, undefined, "yield by leaving the field alone; never return continue: false");
+		assert.equal(verdict.kind, "clear");
+		assert.deepEqual(verdict.reasons, []);
+		assert.equal(result.continue, undefined, "yield by leaving the field alone; never return continue: false");
+	});
 });
 
 test("a configured open-todo check blocks until overridden, carrying drafts forward", async () => {

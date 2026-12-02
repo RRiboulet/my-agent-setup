@@ -25,7 +25,6 @@ const EXTENSIONS = [
 	"../../answer.ts",
 	"../../btw/index.ts",
 	"../../continue.ts",
-	"../../jira/index.ts",
 	"../../mcp-catalogue.ts",
 	"../../native-web-search.ts",
 	"../../opencode-go-provider/index.ts",

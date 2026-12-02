@@ -20,6 +20,11 @@ Added:
 
 Removed:
 
+- **The `jira` extension.** Dropped `.pi/extensions/jira/`, its test, and every
+  manifest, doc, and prose reference (`package.json`, `extension-load.test.ts`,
+  `codemode-catalog.test.ts`, `README.md`, `AGENTS.md`, `docs/harnesses.md`).
+  The extension count drops from 13 to 12; the Jira integration was a fork-era
+  feature that this port does not ship.
 - **The Mistral Vibe plugin layer.** `vibe-plugin/`, `docs/harness/vibe.md`, its
   spec and tickets, the `seed-vibe.sh` devcontainer kit and its tests, the
   `mistral-vibe` version-pinning subject, and every Vibe reference in prose,
