@@ -10,8 +10,6 @@ on a 2 vCPU / 11 GB / 19 GB-free devcontainer. Companion surveys:
   collections, MCP, known pi pain points.
 - [`2026-11-open-source-harnesses.md`](2026-11-open-source-harnesses.md) — source
   reading of DeepSeek Harness, Qwen Code, Kimi Code, and KooshaPari/KCode.
-- [`2026-11-rework-repo-explorer-session-breakdown.md`](2026-11-rework-repo-explorer-session-breakdown.md)
-  — code-level diagnosis of the two extensions the user called broken.
 
 This document supersedes `2026-11-harness-feature-survey.md`, an untracked
 survey on `main` that assumed none of these extensions existed; it was deleted
@@ -87,9 +85,9 @@ Corrections that matter to the ranking:
   11.7 s; 70 commands mention it / 42 s, mostly localhost health checks and
   cloud metadata, not page reads.
 - **Slash commands are near-dead.** 2 user slash commands in 108 sessions (one
-  `/voice`, one typo); `/explore` and `/session-breakdown` were never invoked.
-  `repo-explorer` (1,786 lines, 8 modules) and `session-breakdown` (2,127
-  lines) are large surfaces with no measurable invocation traffic.
+  `/voice`, one typo); `/session-breakdown` was never invoked.
+  `session-breakdown` (2,127 lines) is a large surface with no measurable
+  invocation traffic.
 - **Skills are dormant.** 22 reads of a `SKILL.md` in 16 sessions, against 23
   skills; the system prompt carries their names and descriptions (~9 KB
   measured at the last frozen prompt), while their 2,887 body lines load on
@@ -194,28 +192,27 @@ does not earn the slot.
 Two-week shape: week 1 is ticket 00 Phase A, ticket 01 (land `bg`), and the
 `bg` cells of Phase B. Week 2 runs **at most two** implementation branches at a
 time; this host is 2 vCPU and a four-way grid plus the full suite already
-contends. If it slips, 04 and 05 defer first — their evidence is felt pain and
+contends. If it slips, the skills ticket defers first — its evidence is
 routing, not measured wall-clock.
 
 | # | Candidate | Evidence | Recovery | Build | Ratio | Band |
 |---|---|---|---|---|---|---|
 | 1 | ~~Land the `bg` stack~~ **cancelled 2026-11-17** | measured: adoption 1 of 6, no wavefront (see `tickets/…/01-land-bg.md`) | 0 | — | — | withdrawn |
-| 2 | `devc` fast paths | 252 calls / 6,389 s; ticket scope 3,604 s | ~18 min at 30% of scope; up to +14 min if `rebuild --if-stale` lands | 16 h | ~0.1–0.2 min/h | top 5 |
-| 3 | Subagent `wait`/collect | 681 polls vs 39 runs (17×) | ~20 min + context | 6 h | structural | top 5 |
-| 4 | repo-explorer `/diff` + `/explore` | 1,786 lines; wrong-branch bug; transcript pollution | phone workflow | 12–16 h | felt pain | top 5 |
-| 5 | Skills prune/merge/split | 22 SKILL.md reads / 16 sessions; 23 skills; one 623-line skill | context + routing | 10 h | unmeasured | top 5 |
-| 6 | Measurement harness | 2,127-line report tool; no A/B runner | enables all of the above | 6 h | prerequisite | ticket 00 |
-| 7 | ~~Repeat-breaker ladder (Kimi)~~ **rejected 2026-11-18** | measured: bash exact-args streak ≥ 3 in 0 of 124 sessions; one 5 s output streak (see `tickets/…/07-repeat-breaker.md`) | ~5 s | — | — | withdrawn |
-| 8 | Phone notify | SSH+tmux; no Tailscale | attention | 4 h | unmeasured | later |
-| 9 | `pi-lens` LSP trial | 0 type errors measured; ~0.5 GB RAM | unproven | 3 h | unproven | later |
-| 10 | `pi-web-access` fetch | 70 curls / 42 s, mostly non-web | capability | 2 h | unmeasured | later |
-| 11 | Checkpoint/rewind | no failure data | safety | 20 h | unmeasured | later |
-| 12 | Task graph for todos | 12 `todo` calls | unmeasured | 12 h | low | later |
-| 13 | Permission language / OS sandbox | single user, container already | low | 24 h | veto | rejected |
-| 14 | Memory with curator | no measured need; context cost real | low | 16 h | veto | rejected |
-| 15 | Declarative hooks bridge | extensions already cover it | low | 8 h | veto | rejected |
+| 2 | `devc` fast paths | 252 calls / 6,389 s; ticket scope 3,604 s | ~18 min at 30% of scope; up to +14 min if `rebuild --if-stale` lands | 16 h | ~0.1–0.2 min/h | top 4 |
+| 3 | Subagent `wait`/collect | 681 polls vs 39 runs (17×) | ~20 min + context | 6 h | structural | top 4 |
+| 4 | Skills prune/merge/split | 22 SKILL.md reads / 16 sessions; 23 skills; one 623-line skill | context + routing | 10 h | unmeasured | top 4 |
+| 5 | Measurement harness | 2,127-line report tool; no A/B runner | enables all of the above | 6 h | prerequisite | ticket 00 |
+| 6 | ~~Repeat-breaker ladder (Kimi)~~ **rejected 2026-11-18** | measured: bash exact-args streak ≥ 3 in 0 of 124 sessions; one 5 s output streak (see `tickets/…/07-repeat-breaker.md`) | ~5 s | — | — | withdrawn |
+| 7 | Phone notify | SSH+tmux; no Tailscale | attention | 4 h | unmeasured | later |
+| 8 | `pi-lens` LSP trial | 0 type errors measured; ~0.5 GB RAM | unproven | 3 h | unproven | later |
+| 9 | `pi-web-access` fetch | 70 curls / 42 s, mostly non-web | capability | 2 h | unmeasured | later |
+| 10 | Checkpoint/rewind | no failure data | safety | 20 h | unmeasured | later |
+| 11 | Task graph for todos | 12 `todo` calls | unmeasured | 12 h | low | later |
+| 12 | Permission language / OS sandbox | single user, container already | low | 24 h | veto | rejected |
+| 13 | Memory with curator | no measured need; context cost real | low | 16 h | veto | rejected |
+| 14 | Declarative hooks bridge | extensions already cover it | low | 8 h | veto | rejected |
 
-## Top five
+## Top four
 
 ### 1. Land `bg` (ticket 01)
 
@@ -245,18 +242,7 @@ returns on settle (the watcher polls every 500 ms, so budget ~1 s), and keep
 non-blocking; `wait` is a separate management tool. Target: fewer than 100
 status calls per 17 days, from 681.
 
-### 4. repo-explorer `/diff` + `/explore` (ticket 04)
-
-The user's symptom is confirmed in code: `chooseBranch` never uses the computed
-`defaultRef` (`branch-menu.ts:129,177`), so Enter opens the first alphabetical
-branch; every pick appends up to 2,000 lines / 256 KiB to the transcript and the
-model context (`index.ts:90,99`, `file-transcript.ts:17`); `readFile` reads
-the branch tip (`git.ts:253-254`), so uncommitted edits — the thing a diff view
-is for — are invisible. Split into `/diff` (changed files first, real unified
-diff against HEAD, overlay) and `/explore` (search-first browser, working tree,
-overlay), with an explicit "send to agent" action.
-
-### 5. Skills prune, merge, split (ticket 05)
+### 4. Skills prune, merge, split (ticket 05)
 
 23 skills to ~15; merge the model-invoked planning members (`in-your-own-words`,
 `grilling`) into one router and keep the user-invoked entry points (`implement`,
@@ -300,7 +286,7 @@ parallel-team workflow), browser subagents (RAM on 2 vCPU), embedding indexes
 ## Measurement plan
 
 Ticket 00 builds the harness before any change. Two kinds of measurement,
-because one does not fit all five:
+because one does not fit all four:
 
 - **Model runs**: 8 tasks × 3 models (`deepseek-v4.1-flash`, `glm-5.3-flash`,
   `hy4-flash-free`) × 2 harness states (baseline, changed), one run per cell.
@@ -308,9 +294,7 @@ because one does not fit all five:
   `devc` tasks (`pupkeep`'s exec path is the measured ~19.5 s). ~7 min per task, so ~6 h of model time. A second run only for a
   delta that looks real.
 - **Deterministic microbenchmarks**: `devc` subcommand latency (100 invocations
-  per subcommand, cold and warm) and repo-explorer keystrokes/time for the
-  question "what changed in this branch and what does the diff say" (5 trials,
-  80×24). A model cannot measure a TUI or a CLI's latency.
+  per subcommand, cold and warm). A model cannot measure a CLI's latency.
 
 Metrics per run: tool calls, wall-clock, blocking time (longest single call),
 tokens, errors, user interventions, and whether the task finished. The runner
@@ -327,8 +311,7 @@ writes JSON; the report is a table.
 - Session-breakdown: **withdrawn** — the extension was removed from the repo
   on 2026-11-25 (see `CHANGELOG.md`, `## Unreleased`).
   `tools/measure-session-usage.mjs` stays; the table work does not happen.
-- repo-explorer: split commands, overlay only, explicit send.
-- Phone: repo-explorer plus a local tmux bell; no push channel.
+- Phone: a local tmux bell; no push channel.
 - Adopt, do not vendor, where a maintained package exists (`pi-lens`,
   `pi-web-access`); reimplement only where this package already owns the
   surface (`subagent`, `todos`, `devc`).
@@ -339,7 +322,7 @@ writes JSON; the report is a table.
 
 - A measured post-edit diagnostic cost (say, a week of TypeScript errors in
   tool results) promotes LSP.
-- A lost-work incident promotes checkpoints above repo-explorer.
+- A lost-work incident promotes checkpoints.
 - `devc` rework failing to find 20% latency promotes phone notify into the top
   five. It does not promote the repeat-breaker ladder: that was measured and
   withdrawn separately, on the trigger rather than on `devc`.

@@ -254,7 +254,6 @@ the graph contract; prose is for humans.
 
 | Need | Path |
 |---|---|
-| Understand an existing branch without checking it out | `/explore <path> [branch]` or `/explore <branch>:<path>` |
 | Answer a side question without polluting the transcript | `/btw` in the TUI |
 | Answer questions extracted from the last response | `/answer` or `ctrl+.` |
 | Resume an idle session manually | `shift+alt+enter` sends `continue` |
@@ -274,7 +273,6 @@ Extensions supply capabilities; they do not decide that a capability is needed.
 | **Subagent** | `subagent`, management tools, `--attach-subagent` | Isolated research, implementation, fan-out, dependency plans | Pass canonical `role`; parent verifies results |
 | **Orchestrator** | `/gate`, `/delegation`, workspace tools, override | Settlement evidence, delegation guardrails, loop control, write coordination | This repo's ordinary gate is report-only; delegation defaults to `enforce` |
 | **Review** | `/review` | Isolated `reviewer` subagent dispatch (`REVIEW_GUIDELINES.md`) | Only when requested; never run multiple reviews for the same change |
-| **Repo explorer** | `/explore` | Read-only branch/file exploration | Not a checkout or edit mechanism |
 | **Answer** | `/answer`, `ctrl+.` | Focused answers to extracted questions | Interaction aid, not task state |
 | **BTW** | `/btw` | Cached-prefix side question in a separate panel | Question/answer stay out of the transcript |
 | **Continue** | `shift+alt+enter` | Literal `continue` while idle | Does not steer a running agent |

@@ -80,14 +80,13 @@ All **32 skills** live in [`skills/`](../skills/): **8 user-invoked** (`disable-
 
 ## 3. Extensions compatibility matrix
 
-### `pi` extensions (12 in `.pi/extensions/`)
+### `pi` extensions (11 in `.pi/extensions/`)
 
 | Extension | Entry point | Purpose |
 |---|---|---|
 | `subagent` | `.pi/extensions/subagent/index.ts` | Non-blocking `pi --mode rpc` subprocess delegation, DAG `tasks[]` (`dependsOn`), `subagent_wait`/`status`/`cancel`/`interrupt`/`resume`/`clean`, 1-click Live Inspector overlay, RPC `extension_ui_request` forwarding, `report.md` artifacts |
 | `orchestrator` | `.pi/extensions/orchestrator/index.ts` | Pragmatic Orchestrator delegation (`/delegation`, `!direct`), settlement gate (`/gate`), loop breaker, `advisor`, `orchestrator_workspace` / `orchestrator_reserve` locks, typed event bus, shared capability policy engine |
 | `btw` | `.pi/extensions/btw/index.ts` | `/btw` off-transcript side question in a tmux popup reusing the active prompt cache |
-| `repo-explorer` | `.pi/extensions/repo-explorer/index.ts` | `/explore` interactive branch tree browser & quick-open transcript printer |
 | `review` | `.pi/extensions/review.ts` | `/review` isolated `reviewer` subagent dispatch reading `REVIEW_GUIDELINES.md` |
 | `answer` | `.pi/extensions/answer.ts` | `/answer` focused TUI extracting questions from the last response |
 | `continue` | `.pi/extensions/continue.ts` | `shift+alt+enter` idle-only `continue` prompt shortcut |
