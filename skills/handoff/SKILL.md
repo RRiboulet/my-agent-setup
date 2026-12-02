@@ -15,7 +15,6 @@ This is a cross-session handoff document, not a subagent context-handoff mode (`
 Save the file outside the project workspace as `handoff-<YYYYMMDD-HHMM>-<slug>.md` unless the user names a location:
 
 - **On `pi`:** save under `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/handoffs/handoff-<YYYYMMDD-HHMM>-<slug>.md` (persistent across container rebuilds).
-- **On Copilot CLI:** save in the session workspace (`files/handoff-<YYYYMMDD-HHMM>-<slug>.md` if a session folder is active) or the operating system's temporary directory (`${TMPDIR:-/tmp}`; `%TEMP%` on Windows) as `handoff-<YYYYMMDD-HHMM>-<slug>.md`.
 
 ## What
 

@@ -35,7 +35,7 @@ Each round the user answers reshapes the tree: settled decisions push the fronti
 
 Finding _facts_ is your job, never the user's. Do not ask the user for anything you could look up in the code, files, tools, or docs.
 
-Delegate every lookup to a read-only sub-agent with fresh context. That includes small ones: a single file read, a search, or a directory listing. While grilling, do not read files, search, or run commands yourself; your context is for the design tree. Use the harness's lightweight read-only exploration agent (`subagent({ role: "explore", ... })` on `pi`; `explore` on Copilot CLI), not a general-purpose coding agent: lookups need speed and a clean context, not deep reasoning. Batch related questions into one sub-agent and run independent lookups in parallel. Only if the harness has no sub-agents, look facts up yourself.
+Delegate every lookup to a read-only sub-agent with fresh context. That includes small ones: a single file read, a search, or a directory listing. While grilling, do not read files, search, or run commands yourself; your context is for the design tree. Use the harness's lightweight read-only exploration agent (`subagent({ role: "explore", ... })` on `pi`), not a general-purpose coding agent: lookups need speed and a clean context, not deep reasoning. Batch related questions into one sub-agent and run independent lookups in parallel. Only if the harness has no sub-agents, look facts up yourself.
 
 Don't block on a lookup: a running exploration is an unsettled prerequisite, so only the questions downstream of it wait for the report. Ask the rest of the frontier now.
 

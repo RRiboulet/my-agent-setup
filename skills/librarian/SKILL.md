@@ -41,7 +41,7 @@ where `<agent dir>` is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}`. Example:
 
 `github.com/mitsuhiko/minijinja` → `~/.pi/agent/cache/checkouts/github.com/mitsuhiko/minijinja`
 
-> **Harness note:** `checkout.sh` uses `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/cache/checkouts` on pi, or falls back to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-librarian` on Copilot CLI (`LIBRARIAN_CACHE_ROOT` overrides both).
+> **Harness note:** `checkout.sh` uses `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/cache/checkouts` on pi, falling back to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-librarian` otherwise (`LIBRARIAN_CACHE_ROOT` overrides both).
 
 <!-- LOCAL ADAPTATION A: upstream stored these under ~/.cache/checkouts. On
      this devcontainer ~/.cache is container-local — discarded on every rebuild

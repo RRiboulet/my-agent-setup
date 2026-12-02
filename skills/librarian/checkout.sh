@@ -211,7 +211,7 @@ host="$parsed_host"
 org="$parsed_org"
 repo="$parsed_repo"
 
-# LOCAL ADAPTATION A: persistent pi agent dir on pi, or XDG cache fallback on Copilot CLI.
+# LOCAL ADAPTATION A: persistent pi agent dir, with an XDG cache fallback.
 if [[ -n "${LIBRARIAN_CACHE_ROOT:-}" ]]; then
   cache_root="$LIBRARIAN_CACHE_ROOT"
 elif [[ -n "${PI_CODING_AGENT_DIR:-}" || -d "$HOME/.pi/agent" ]]; then

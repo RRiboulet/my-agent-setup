@@ -21,7 +21,7 @@ Resolve it from what the user said. Otherwise:
 2. If you were invoked inside a project checkout — this repository included — **do not** create it there. A teaching workspace is a standing thing, not project work: it would show up as untracked scope in every `prove-it-works` and every diff. Use `<agent dir>/learning/<topic-slug>` instead, where the agent dir is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}` and is persistent across container rebuilds.
 3. If they want to keep the lessons, commit them, or share them, that is a workspace of its own: suggest a dedicated git repository.
 
-> **Harness note:** Default workspace root is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/learning` on pi, or `${XDG_DATA_HOME:-$HOME/.local/share}/agent-learning` on Copilot CLI.
+> **Harness note:** Default workspace root is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/learning` on pi.
 
 Never commit a teaching workspace into someone else's project. Say where the workspace is before creating it.
 

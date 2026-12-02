@@ -12,7 +12,6 @@ Turn an agreed piece of work into a verified change. The input is whatever the u
 
 - Read the referenced spec, ticket, or issue in full, including comments. State its title before starting. If the reference is ambiguous, ask.
 - For a ticket set, build the dependency graph and work the **frontier**: tickets whose blockers are all done.
-  - **Copilot CLI**: inspect ticket sets with the `tickets` extension (`tickets_list`, `tickets_frontier`, `tickets_get`, `tickets_update`), dispatch `general-purpose` subagents for single-ticket or isolated worktree edits and tests, or use `/implement-spec` for multi-ticket execution (load the `worktree` skill for linked worktree safety and `.worktrees/` layout).
   - **pi**: under `/delegation` (enforce mode), route multi-ticket sets and single-ticket code edits/tests to `coder` subagents — `subagent({ role: "coder", ... })` (in `.worktrees/` when isolated) — or run the set with `/skill:implement-spec`.
 - Read the code the work touches and the repository's instructions and conventions.
 
@@ -45,7 +44,7 @@ One vertical slice per cycle: one behavior, one test, the minimal code, repeat.
 5. **Tidy.** Refactor only with tests green, and only what this change needs.
 <!-- tdd-loop:end -->
 
-- Delegate non-trivial or multi-file edits and test/lint runs to a `coder` subagent (`subagent({ role: "coder", ... })` on `pi`; `general-purpose` on Copilot CLI) rather than editing or running test suites directly on the parent, unless making a tiny single-file fix within parent limits or using `!direct`.
+- Delegate non-trivial or multi-file edits and test/lint runs to a `coder` subagent (`subagent({ role: "coder", ... })` on `pi`) rather than editing or running test suites directly on the parent, unless making a tiny single-file fix within parent limits or using `!direct`.
 - A bug, failing test, or unexpected behavior: load the `diagnosing-bugs` skill.
 - When the user corrects the same mistake class twice: load the `prevent-recurrence` skill and turn the class into an enforced check before the next unit rather than waiting for another correction.
 - Run focused tests and type or lint checks on what changed after each unit. Never start the next unit on red.

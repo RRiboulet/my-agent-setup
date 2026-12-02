@@ -28,7 +28,7 @@ Ask the user only for decisions or credentials the repo cannot answer.
 
 ### 2. Write the local verification skill
 
-Create `<repo-skills-dir>/verify-<app>/SKILL.md` (under `.github/skills/` on Copilot CLI, `.pi/skills/` or `skills/` on `pi`, or `.agents/skills/`) with five tight sections:
+Create `<repo-skills-dir>/verify-<app>/SKILL.md` (under `.pi/skills/` or `skills/` on `pi`, or `.agents/skills/`) with five tight sections:
 
 - **Launch**: exact start command and a real readiness check (usable app, not just open port; include migrations/seed).
 - **Doctor**: one fast, read-only health check confirming the running instance is worth driving before sending actions.

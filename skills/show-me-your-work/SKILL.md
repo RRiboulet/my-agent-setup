@@ -61,7 +61,7 @@ Correct the log, not the story: never edit or remove a row. Supersede a wrong ro
 
 ## Independent review
 
-Before handing back, have an independent fresh-context reviewer inspect the trail — on Copilot CLI via a `code-review` subagent, or on `pi` via a `reviewer` subagent (on a different model family if the harness allows). It does not redo the work; it flags what the user should look at:
+Before handing back, have an independent fresh-context reviewer inspect the trail — a `reviewer` subagent on `pi` (on a different model family if the harness allows). It does not redo the work; it flags what the user should look at:
 
 - Decisions with weak or missing evidence.
 - Verification claimed but not shown.

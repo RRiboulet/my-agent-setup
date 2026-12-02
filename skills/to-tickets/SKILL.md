@@ -42,7 +42,7 @@ Present the breakdown as a numbered list: title, blocked by, and the end-to-end 
 ### 4. Publish
 
 - **Default:** one file per ticket, numbered from `01` in dependency order (blockers first). Put them next to the spec in a `tickets/` folder if a spec file exists, else in `docs/tickets/<feature-slug>/`, or wherever the user or repository convention says. Never combine tickets into one file. Do not commit unless asked.
-- **Frontmatter is the machine contract.** Open every ticket file with the template's YAML frontmatter — `status: ready` and `blocked-by: []`. Both Copilot CLI's `/tickets` extension (`tickets_create`, `tickets_list`, `tickets_frontier`, `tickets_update`) and `/implement` / `/implement-spec` (with `/delegation`-enforced `coder` subagents on pi) read these fields rather than prose. Keep the `**Blocked by:**` and `**Status:**` lines beside them for human readers, and update both when status changes.
+- **Frontmatter is the machine contract.** Open every ticket file with the template's YAML frontmatter — `status: ready` and `blocked-by: []`. The `/implement` and `/implement-spec` entry points (with `/delegation`-enforced `coder` subagents on pi) read these fields rather than prose. Keep the `**Blocked by:**` and `**Status:**` lines beside them for human readers, and update both when status changes.
 - **Issue tracker:** only if the user names one. Create issues in dependency order so edges can cite real identifiers, use the tracker's native blocking links where they exist, and link each to the parent issue if there is one. Never close or edit the parent.
 
 ## Ticket template
