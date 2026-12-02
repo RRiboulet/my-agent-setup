@@ -1,48 +1,36 @@
-// Result finalisation: a child's `result.json` reaching the parent, and the
-// usage a run burned being reported when it never reported a result.
-//
-// The late-result cases live here rather than with the failure paths: they are
-// the other half of the same tick (a result that arrives as, or just after, the
-// child's pane is gone must win over the failure).
+// Result finalisation: an RPC child's settlement reaching the parent,
+// fire-and-forget notification delivery, usage accounting on cancel/exit, and
+// deliveryState consumption.
 
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import * as path from "node:path";
 import { test } from "node:test";
 
-import subagentExtension, { type RunRecord } from "../index.ts";
-import { getInterruptFilePath } from "../interrupt.ts";
-import { waitFor, withEnv, withTempAgentDir } from "./helpers.ts";
-import { waitForCompletionMessage, waitForRunStatus, withHarness, writeChildSession } from "./lifecycle-harness.ts";
+import { type RunRecord } from "../index.ts";
+import { ORCHESTRATION_EVENTS, type RunSettledPayload } from "../../orchestrator/events.ts";
+import { waitFor, withTempAgentDir } from "./helpers.ts";
+import { createHarness, waitForCompletionMessage, withHarness, writeChildSession } from "./lifecycle-harness.ts";
 
 test("a child result finalizes the run and notifies the main session", async () => {
 	await withHarness(undefined, async (h) => {
 		const run = (await h.call("subagent", { task: "long task" })).details as unknown as RunRecord;
-		await h.writeResult(run, {
-			version: 1,
-			status: "completed",
+		await h.completeRun(run, {
 			output: "the answer is 42",
-			sessionFile: "/tmp/child.jsonl",
-			provider: "openrouter",
+			provider: "dbx",
 			model: "child/model",
-			thinking: "low",
-			finishedAt: Date.now(),
 		});
 
-		await waitFor(async () => (await h.readRuns())[0].status === "completed");
 		const finalized = (await h.readRuns())[0];
+		assert.equal(finalized.status, "completed");
 		assert.equal(finalized.output, "the answer is 42");
 		assert.equal(finalized.model, "child/model");
 		assert.ok(finalized.finishedAt);
 
 		const notification = await waitForCompletionMessage(h);
 		assert.equal(notification?.message.customType, "subagent-result");
-		// No options at all: neither `triggerTurn` nor `deliverAs`, so pi appends the
-		// message rather than starting or queueing a turn. See the dedicated test
-		// below and the comment in notifyCompletion for why.
-		assert.equal(notification?.options, undefined);
+		// Unawaited fire-and-forget runs deliver exactly one followUp turn.
+		assert.deepEqual(notification?.options, { deliverAs: "followUp", triggerTurn: true });
 		// The notification points at the run rather than inlining its output, and says
-		// how to collect it: subagent_status({ id }) is now the only route.
+		// how to collect it: subagent_status({ id }) is now the route.
 		assert.ok(!String(notification?.message.content).includes("the answer is 42"));
 		assert.ok(String(notification?.message.content).includes(`subagent_status({ id: "${finalized.id}" })`));
 	});
@@ -51,117 +39,33 @@ test("a child result finalizes the run and notifies the main session", async () 
 test("a failed child result keeps the error visible", async () => {
 	await withHarness(undefined, async (h) => {
 		const run = (await h.call("subagent", { task: "will fail" })).details as unknown as RunRecord;
-		await h.writeResult(run, {
-			version: 1,
-			status: "failed",
-			output: "",
-			error: "provider exploded",
-			finishedAt: Date.now(),
-		});
+		await h.failRun(run, { error: "provider exploded", stopReason: "error" });
 
-		await waitFor(async () => (await h.readRuns())[0].status === "failed");
 		assert.match((await h.readRuns())[0].error ?? "", /provider exploded/);
 		const notification = await waitForCompletionMessage(h);
 		assert.ok(String(notification.message.content).includes("provider exploded"));
 	});
 });
 
-test("a result caught mid-write is retried, and the finished one still finalizes", async () => {
-	// A child from another build may publish result.json non-atomically, so a read
-	// can land inside the write. Failing on the first bad read would kill that
-	// child and throw away the finished file one tick later; the count is what
-	// tells "caught in flight" from "will never parse".
-	await withHarness(undefined, async (h) => {
-		const run = (await h.call("subagent", { task: "partial result" })).details as unknown as RunRecord;
-		await writeFile(run.resultPath, '{"version": 1, "status": "completed", "outp', "utf8");
-		// Two ticks have already read the partial file and not failed the run.
-		await waitFor(() => h.execCalls.filter((call) => call.args.includes("capture-pane")).length >= 2);
-		assert.equal((await h.readRuns())[0].status, "running", "an unusable read is retried, not fatal on sight");
-		await h.writeResult(run, { version: 1, status: "completed", output: "the answer", finishedAt: Date.now() });
-		const completed = await waitForRunStatus(h, "completed", "a complete result still wins after a bad read");
-		assert.equal(completed.output, "the answer");
-	});
-});
-
-test("a complete result from a newer protocol version still finalizes", async () => {
-	// The shape is the gate, not the version: rejecting on version equality would
-	// throw away an answer this parent can read perfectly well.
-	await withHarness(undefined, async (h) => {
-		const run = (await h.call("subagent", { task: "newer protocol" })).details as unknown as RunRecord;
-		const raw = JSON.stringify({ version: 2, status: "completed", output: "from a newer build", finishedAt: Date.now() });
-		await writeFile(run.resultPath, raw, "utf8");
-		const completed = await waitForRunStatus(h, "completed", "a compatible shape from version 2 must still finalize");
-		assert.equal(completed.output, "from a newer build");
-	});
-});
-
-test("a run that finishes no longer wakes the main agent", async () => {
-	// The notification used to be { deliverAs: "followUp", triggerTurn: true },
-	// which pi turns into a full extra turn with the conversation re-sent. It is
-	// now inert: sent, and recorded as a message, but with no options that let pi
-	// take the turn.
+test("a fire-and-forget run delivers once with deliverAs followUp and triggerTurn true", async () => {
 	await withHarness(undefined, async (h) => {
 		const run = (await h.call("subagent", { task: "quiet finish" })).details as unknown as RunRecord;
-		await h.writeResult(run, { version: 1, status: "completed", output: "ok", finishedAt: Date.now() });
-		await waitFor(async () => (await h.readRuns())[0].status === "completed");
-		// settleRun persists the status before notifyCompletion sends, so the status
-		// being visible does not mean the message has been recorded yet.
+		assert.equal(run.deliveryState, "unconsumed");
+		await h.completeRun(run, { output: "ok" });
 		await waitForCompletionMessage(h);
 
-		assert.equal(h.messages.length, 1, "the model still learns of the completion");
-		assert.deepEqual(h.messages[0]?.options, undefined, "no deliverAs and no triggerTurn: pi must not start or queue a turn");
-		assert.match(String(h.messages[0]?.message.content), new RegExp(`subagent_status\\({ id: "${run.id}" }\\)`), "and it is told how to collect the result");
+		assert.equal(h.messages.length, 1, "fire-and-forget run sends one completion message");
+		assert.deepEqual(h.messages[0]?.options, { deliverAs: "followUp", triggerTurn: true });
+		assert.equal((await h.readRuns())[0].deliveryState, "consumed");
+		assert.match(
+			String(h.messages[0]?.message.content),
+			new RegExp(`subagent_status\\({ id: "${run.id}" }\\)`),
+			"and it is told how to collect the result",
+		);
 	});
-});
-
-test("a result written as the session disappears still wins", async () => {
-	// The late-result re-read must run on the missing-target path too, or a child
-	// that reported and exited in the same instant would be recorded as failed.
-	await withHarness(undefined, async (h) => {
-		const run = (await h.call("subagent", { task: "reports as it exits" })).details as unknown as RunRecord;
-		h.removeTarget();
-		await h.writeResult(run, { version: 1, status: "completed", output: "got out in time", finishedAt: Date.now() });
-
-		await waitFor(async () => (await h.readRuns())[0].status === "completed");
-		assert.equal((await h.readRuns())[0].output, "got out in time");
-	});
-});
-
-test("a result that lands during the pane probe still wins", async () => {
-	// The re-read in finalizeMissingChild covers the window between the watcher's
-	// FIRST result read and its pane probe. A test that writes the result before
-	// the first tick (the one above) never enters that window — which is why
-	// deleting the re-read left the whole suite green. `afterPaneDeadProbe` writes
-	// into the window directly: the result exists only after the probe has run.
-	let writeLate: (() => Promise<void>) | undefined;
-	await withHarness(
-		{
-			paneDead: true,
-			afterPaneDeadProbe: async () => {
-				await writeLate?.();
-			},
-		},
-		async (h) => {
-			const run = (await h.call("subagent", { task: "reports during the pane probe" })).details as unknown as RunRecord;
-			writeLate = async () => {
-				await h.writeResult(run, {
-					version: 1,
-					status: "completed",
-					output: "landed in the window",
-					finishedAt: Date.now(),
-				});
-			};
-
-			await waitFor(async () => (await h.readRuns())[0].status === "completed");
-			assert.equal((await h.readRuns())[0].output, "landed in the window");
-		},
-	);
 });
 
 test("a cancelled run reports the usage it burned before it was stopped", async () => {
-	// A cancelled run is very often one that had already spent real tokens, so
-	// reporting none understates what the session cost. The child never reported a
-	// result, so the session file has to be discovered from the run dir.
 	await withHarness(undefined, async (h) => {
 		const run = (await h.call("subagent", { task: "burns tokens, then cancelled" })).details as unknown as RunRecord;
 		const sessionFile = await writeChildSession(run, [
@@ -178,177 +82,152 @@ test("a cancelled run reports the usage it burned before it was stopped", async 
 	});
 });
 
-test("a run failed at the tmux layer still reports its usage", async () => {
+test("a run exiting unexpectedly still reports its usage", async () => {
 	await withHarness(undefined, async (h) => {
-		const run = (await h.call("subagent", { task: "socket dies after spending" })).details as unknown as RunRecord;
+		const run = (await h.call("subagent", { task: "dies after spending" })).details as unknown as RunRecord;
 		await writeChildSession(run, [{ input: 400, output: 100 }]);
 
-		h.failPaneAlways();
-		await waitForRunStatus(h, "failed");
+		const child = await h.waitForChild(run.id);
+		child.exitWith(1);
+		await waitFor(async () => (await h.readRuns())[0]?.status === "failed");
 		const failed = (await h.readRuns())[0];
-		assert.equal(failed.usage?.totalTokens, 500, "a tmux-level failure is not evidence of zero tokens");
+		assert.equal(failed.usage?.totalTokens, 500, "an unexpected exit is not evidence of zero tokens");
 	});
 });
 
-// --- the child branch: who may write result.json ---
-//
-// The v1.15.1 review found a run whose result.json held a nested pi's
-// one-word answer: the child's bash tool inherits the child-mode variables, so
-// a `pi` it spawned registered itself as a second reporter on the SAME file and
-// overwrote the run's status, output, session and model. Two defences follow;
-// these tests pin both.
-
-interface ChildReporter {
-	/** Fire an extension event with a context presenting `stopReason` and the answer text. */
-	fire: (event: string, payload?: Record<string, unknown>, stopReason?: string) => Promise<void>;
-	shutdownCalls: number[];
-}
-
-/**
- * Register the real child branch on `resultPath` with a fake ExtensionAPI, as
- * interrupt.test.ts does for the abort paths; here it is the result-writing
- * contract: whose session owns the record.
- */
-async function childReporter(
-	resultPath: string,
-	sessionFile: string,
-	vars: Record<string, string | undefined> = {},
-	afterRegister?: () => void,
-): Promise<ChildReporter> {
-	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
-	const shutdownCalls: number[] = [];
-	const pi = {
-		registerFlag: () => undefined,
-		getFlag: () => undefined,
-		registerTool: () => {
-			throw new Error("the child must not register parent tools");
-		},
-		registerMessageRenderer: () => undefined,
-		on: (event: string, handler: (event: unknown, ctx: unknown) => unknown) => {
-			handlers.set(event, handler);
-			return () => handlers.delete(event);
-		},
-		getThinkingLevel: () => "medium",
-		sendMessage: () => undefined,
-		exec: async () => ({ code: 0, stdout: "", stderr: "" }),
-	};
-	const makeCtx = (stopReason?: string) => ({
-		sessionManager: {
-			getSessionFile: () => sessionFile,
-			getBranch: () =>
-				stopReason === undefined
-					? []
-					: [
-							{
-								type: "message",
-								message: { role: "assistant", content: [{ type: "text", text: "the real answer" }], stopReason },
-							},
-						],
-		},
-		model: { provider: "openrouter", id: "child/model" },
-		shutdown: () => shutdownCalls.push(1),
-	});
-
-	await withEnv(
-		{
-			PI_TMUX_SUBAGENT_CHILD: "1",
-			PI_TMUX_SUBAGENT_RESULT: resultPath,
-			PI_TMUX_SUBAGENT_INTERRUPT: getInterruptFilePath(resultPath.replace("/result.json", "")),
-			...vars,
-		},
-		async () => {
-			subagentExtension(pi as never);
-			afterRegister?.();
-		},
-	);
-
-	return {
-		fire: async (event, payload = {}, stopReason) => {
-			await handlers.get(event)?.(payload, makeCtx(stopReason));
-		},
-		shutdownCalls,
-	};
-}
-
-test("child mode removes the child-mode variables from the environment after registering", async () => {
-	// Fix A: the values are read and passed to registerChildReporter, then
-	// deleted. Every bash-tool subprocess inherits process.env, so a surviving
-	// variable makes any `pi` the child runs re-enter child mode on the same
-	// result.json — the recorded hijack. Nothing may read them after this point.
-	await withTempAgentDir(async (agentDir) => {
-		const runDir = path.join(agentDir, "tmux-subagents", "session", "env-scrub");
-		await mkdir(runDir, { recursive: true });
-		await withEnv(
-			{
-				PI_TMUX_SUBAGENT_CHILD: "1",
-				PI_TMUX_SUBAGENT_RESULT: path.join(runDir, "result.json"),
-				PI_TMUX_SUBAGENT_INTERRUPT: getInterruptFilePath(runDir),
+test("settling a run emits ORCHESTRATION_EVENTS.runSettled with status and usage", async () => {
+	await withHarness(undefined, async (h) => {
+		const run = (await h.call("subagent", { task: "emits settled event" })).details as unknown as RunRecord;
+		await h.emitRpcEvent(run, {
+			type: "message_end",
+			message: {
+				role: "assistant",
+				usage: { input: 100, output: 50, totalTokens: 150, cost: { total: 0.01 } },
 			},
-			async () => {
-				// Registered inside the env scope on purpose: withEnv restores the
-				// variables when its callback returns, so the assertion must run
-				// between the factory call and that restore.
-				await childReporter(
-					path.join(runDir, "result.json"),
-					path.join(runDir, "own.jsonl"),
-					{},
-					() => {
-						assert.equal(process.env.PI_TMUX_SUBAGENT_CHILD, undefined, "a tool subprocess must not inherit child mode");
-						assert.equal(process.env.PI_TMUX_SUBAGENT_RESULT, undefined);
-						assert.equal(process.env.PI_TMUX_SUBAGENT_INTERRUPT, undefined);
-					},
-				);
-			},
+		});
+		await h.completeRun(run, { output: "done" });
+
+		const settledEvent = h.events.find(
+			(ev) => ev.channel === ORCHESTRATION_EVENTS.runSettled && (ev.data as RunSettledPayload).runId === run.id,
 		);
+		assert.ok(settledEvent, "runSettled event must be emitted");
+		const payload = settledEvent.data as RunSettledPayload;
+		assert.equal(payload.status, "completed");
+		assert.equal((await h.readRuns())[0]?.usage?.totalTokens, 150);
 	});
 });
 
-test("the run's own child reports, and a nested reporter with a different session cannot replace the record", async () => {
-	// Fix B: result.json belongs to the run's own child. The impostor here is
-	// exactly what the bash tool of a real child would spawn under the old
-	// behaviour: a second child-mode registration on the same result path, with
-	// its own session file.
-	await withTempAgentDir(async (agentDir) => {
-		const runDir = path.join(agentDir, "tmux-subagents", "session", "owned-result");
-		await mkdir(runDir, { recursive: true });
-		const resultPath = path.join(runDir, "result.json");
-		const ownSession = path.join(runDir, "session", "own.jsonl");
+test("subagent_status({ id }) marks a settled run consumed and persists across reload", async () => {
+	await withTempAgentDir(async () => {
+		const h1 = await createHarness();
+		let runId = "";
+		try {
+			const run = (await h1.call("subagent", { task: "settled status consume" })).details as unknown as RunRecord;
+			runId = run.id;
+			await h1.completeRun(run, { output: "final output" });
+			await waitForCompletionMessage(h1);
+			assert.equal(h1.messages.length, 1);
 
-		const own = await childReporter(resultPath, ownSession);
-		await own.fire("agent_settled", {}, "stop");
-		const landed = JSON.parse(await readFile(resultPath, "utf8")) as { status: string; output: string; sessionFile?: string };
-		assert.equal(landed.status, "completed", "the real reporter's own write still lands");
-		assert.equal(landed.output, "the real answer");
-		assert.equal(landed.sessionFile, ownSession);
+			const status = await h1.call("subagent_status", { id: run.id, includeOutput: true });
+			assert.equal((status.details.runs as RunRecord[])[0]?.deliveryState, "consumed");
+			assert.match(status.text, /final output/);
+		} finally {
+			await h1.shutdown();
+		}
 
-		const impostor = await childReporter(resultPath, "/tmp/impostor-session.jsonl");
-		await impostor.fire("agent_settled", {}, "stop");
-		const after = JSON.parse(await readFile(resultPath, "utf8")) as { output: string; sessionFile?: string };
-		assert.equal(after.output, "the real answer", "a second writer must not replace a finished record");
-		assert.equal(after.sessionFile, ownSession);
+		// Reloading from disk keeps deliveryState = "consumed" and does not re-notify.
+		const h2 = await createHarness();
+		try {
+			const reloadedStatus = await h2.call("subagent_status", { id: runId });
+			assert.equal((reloadedStatus.details.runs as RunRecord[])[0]?.deliveryState, "consumed");
+			assert.equal(h2.messages.length, 0);
+		} finally {
+			await h2.shutdown();
+		}
 	});
 });
 
-test("a record from a different session is refused whichever writer came first", async () => {
-	// The file protocol cannot tell an impostor's record from the owner's once
-	// it is on disk — it only carries the writer's sessionFile — so a writer
-	// whose session does not match the record refuses in both orders. The env
-	// scrub is what keeps an impostor from registering at all; this pins the
-	// protocol as a documented decision, not an accident.
-	await withTempAgentDir(async (agentDir) => {
-		const runDir = path.join(agentDir, "tmux-subagents", "session", "impostor-first");
-		await mkdir(runDir, { recursive: true });
-		const resultPath = path.join(runDir, "result.json");
-		const ownSession = path.join(runDir, "session", "own.jsonl");
+test("subagent_status({ id }) on a running run does NOT consume it, so fire-and-forget settlement still notifies once", async () => {
+	await withHarness(undefined, async (h) => {
+		const run = (await h.call("subagent", { task: "inspect while running" })).details as unknown as RunRecord;
+		const liveStatus = await h.call("subagent_status", { id: run.id });
+		assert.equal((liveStatus.details.runs as RunRecord[])[0]?.status, "running");
+		assert.equal((liveStatus.details.runs as RunRecord[])[0]?.deliveryState, "unconsumed");
 
-		const impostor = await childReporter(resultPath, "/tmp/impostor-session.jsonl");
-		await impostor.fire("agent_settled", {}, "stop");
-		const before = JSON.parse(await readFile(resultPath, "utf8")) as { sessionFile?: string };
-		assert.equal(before.sessionFile, "/tmp/impostor-session.jsonl");
+		await h.completeRun(run, { output: "done" });
+		const msg = await waitForCompletionMessage(h);
+		assert.deepEqual(msg.options, { deliverAs: "followUp", triggerTurn: true });
+		assert.equal(h.messages.length, 1);
+	});
+});
 
-		const own = await childReporter(resultPath, ownSession);
-		await own.fire("agent_settled", {}, "stop");
-		const after = JSON.parse(await readFile(resultPath, "utf8")) as { sessionFile?: string };
-		assert.equal(after.sessionFile, "/tmp/impostor-session.jsonl", "the owner does not replace a record naming another session either");
+test("run settling during active parent turn and collected via subagent_wait({ id }) suppresses stale follow-up on agent_end", async () => {
+	await withHarness(undefined, async (h) => {
+		await h.fire("agent_start");
+		const run = (await h.call("subagent", { task: "collected by wait during turn" })).details as unknown as RunRecord;
+		await h.completeRun(run, { output: "already collected" });
+
+		// While the parent turn is still active, no completion message is queued yet.
+		assert.equal(h.messages.length, 0);
+		assert.equal((await h.readRuns())[0]?.deliveryState, "unconsumed");
+
+		const waited = await h.call("subagent_wait", { id: run.id, timeoutMs: 1000 });
+		assert.match(waited.text, /already collected/);
+		assert.equal((await h.readRuns())[0]?.deliveryState, "consumed");
+
+		await h.fire("agent_end", { messages: [] });
+		assert.equal(h.messages.length, 0, "no stale completion notification after subagent_wait collected the run");
+		assert.equal((await h.readRuns())[0]?.deliveryState, "consumed");
+	});
+});
+
+test("run settling during active parent turn and collected via subagent_status({ id }) suppresses stale follow-up on agent_end", async () => {
+	await withHarness(undefined, async (h) => {
+		await h.fire("agent_start");
+		const run = (await h.call("subagent", { task: "collected by status during turn" })).details as unknown as RunRecord;
+		await h.completeRun(run, { output: "status collected" });
+
+		assert.equal(h.messages.length, 0);
+		assert.equal((await h.readRuns())[0]?.deliveryState, "unconsumed");
+
+		const status = await h.call("subagent_status", { id: run.id, includeOutput: true });
+		assert.match(status.text, /status collected/);
+		assert.equal((await h.readRuns())[0]?.deliveryState, "consumed");
+
+		await h.fire("agent_end", { messages: [] });
+		assert.equal(h.messages.length, 0, "no stale completion notification after subagent_status collected the run");
+		assert.equal((await h.readRuns())[0]?.deliveryState, "consumed");
+	});
+});
+
+test("run settling during active parent turn and NOT collected before agent_end delivers one follow-up on agent_end", async () => {
+	await withHarness(undefined, async (h) => {
+		await h.fire("agent_start");
+		const run = (await h.call("subagent", { task: "uncollected during turn" })).details as unknown as RunRecord;
+		await h.completeRun(run, { output: "waiting for turn end" });
+
+		assert.equal(h.messages.length, 0, "notification is deferred while parent turn is active");
+		assert.equal((await h.readRuns())[0]?.deliveryState, "unconsumed");
+
+		await h.fire("agent_end", { messages: [] });
+		const msg = await waitForCompletionMessage(h);
+		assert.equal(h.messages.length, 1);
+		assert.deepEqual(msg.options, { deliverAs: "followUp", triggerTurn: true });
+		assert.equal((await h.readRuns())[0]?.deliveryState, "consumed");
+	});
+});
+
+test("run settling while parent is idle after agent_end sends completion message immediately", async () => {
+	await withHarness(undefined, async (h) => {
+		await h.fire("agent_start");
+		const run = (await h.call("subagent", { task: "settles after agent_end" })).details as unknown as RunRecord;
+		await h.fire("agent_end", { messages: [] });
+		assert.equal(h.messages.length, 0);
+
+		await h.completeRun(run, { output: "idle settlement" });
+		const msg = await waitForCompletionMessage(h);
+		assert.equal(h.messages.length, 1);
+		assert.deepEqual(msg.options, { deliverAs: "followUp", triggerTurn: true });
+		assert.equal((await h.readRuns())[0]?.deliveryState, "consumed");
 	});
 });

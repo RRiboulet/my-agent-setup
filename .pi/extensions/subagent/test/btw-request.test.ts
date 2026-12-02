@@ -50,7 +50,7 @@ function assistant(overrides: Partial<AssistantMessage> = {}): AssistantMessage 
 		role: "assistant",
 		content: [],
 		api: "openai-completions",
-		provider: "opencode-go",
+		provider: "dbx",
 		model: "test-model",
 		usage: ZERO_USAGE,
 		stopReason: "stop",
@@ -100,7 +100,7 @@ const ENTRIES = [
 			role: "assistant",
 			content: [{ type: "text", text: "hi" }],
 			api: "openai-completions",
-			provider: "opencode-go",
+			provider: "dbx",
 			model: "test-model",
 			usage: ZERO_USAGE,
 			stopReason: "stop",
@@ -174,8 +174,8 @@ test("the request parts carry the session thinking level", () => {
 });
 
 test("the thinking level drops 'off', the way the main loop does", () => {
-	// Forwarding the literal "off" makes the Anthropic adapter enable a
-	// thinking budget the main request does not have.
+	// Forwarding the literal "off" can enable a default thinking budget
+	// the main request does not have.
 	assert.equal(reasoningOption("off"), undefined);
 	assert.equal(reasoningOption(undefined), undefined);
 	assert.equal(reasoningOption("max"), "max");
@@ -413,7 +413,7 @@ test("a tool-calling response is continued with a refusal and the final answer w
 	const chunks: string[] = [];
 	const outcome = await runBtwRequest({
 		modelRegistry: modelRegistry as never,
-		model: { provider: "opencode-go", id: "test-model" } as never,
+		model: { provider: "dbx", id: "test-model" } as never,
 		sessionId: SESSION_ID,
 		entries: ENTRIES,
 		leafId: "a1",
@@ -465,7 +465,7 @@ test("a model that keeps calling tools is cut off after one continuation", async
 	};
 	const outcome = await runBtwRequest({
 		modelRegistry: modelRegistry as never,
-		model: { provider: "opencode-go", id: "test-model" } as never,
+		model: { provider: "dbx", id: "test-model" } as never,
 		sessionId: SESSION_ID,
 		entries: ENTRIES,
 		leafId: "a1",
@@ -506,7 +506,7 @@ test("a tool-calling attempt followed by a text answer reports the ignored call"
 	};
 	const outcome = await runBtwRequest({
 		modelRegistry: modelRegistry as never,
-		model: { provider: "opencode-go", id: "test-model" } as never,
+		model: { provider: "dbx", id: "test-model" } as never,
 		sessionId: SESSION_ID,
 		entries: ENTRIES,
 		leafId: "a1",
@@ -554,7 +554,7 @@ test("runBtwRequest sends the converted projection without tool_choice", async (
 	const chunks: string[] = [];
 	const running = runBtwRequest({
 		modelRegistry: modelRegistry as never,
-		model: { provider: "opencode-go", id: "test-model" } as never,
+		model: { provider: "dbx", id: "test-model" } as never,
 		sessionId: SESSION_ID,
 		entries: ENTRIES,
 		leafId: "cm1",
@@ -573,8 +573,6 @@ test("runBtwRequest sends the converted projection without tool_choice", async (
 	assert.equal(sent.options["reasoning"], "max", "the session thinking level is forwarded");
 	assert.equal(sent.options["apiKey"], "key");
 	const headers = sent.options["headers"] as Record<string, string>;
-	assert.equal(headers["x-opencode-session"], SESSION_ID, "the MAIN session id pins the cache lineage");
-	assert.equal(headers["x-opencode-client"], "pi");
 	assert.equal(headers["x-test"], "1", "auth headers are preserved");
 	assert.deepEqual(sent.context.messages.slice(0, -1), buildBtwContext(ENTRIES, "cm1", "why?").messages.slice(0, -1));
 	assert.equal(sent.context.messages.at(-1)?.role, "user");
@@ -588,7 +586,7 @@ test("auth failure is an error outcome and never opens a stream", async () => {
 	const { calls, modelRegistry } = fakeRegistry({ ok: false, error: "no key" });
 	const outcome = await runBtwRequest({
 		modelRegistry: modelRegistry as never,
-		model: { provider: "opencode-go", id: "test-model" } as never,
+		model: { provider: "dbx", id: "test-model" } as never,
 		sessionId: SESSION_ID,
 		entries: ENTRIES,
 		leafId: "cm1",
@@ -608,7 +606,7 @@ test("a synchronous streamSimple failure is an error outcome", async () => {
 	};
 	const outcome = await runBtwRequest({
 		modelRegistry: modelRegistry as never,
-		model: { provider: "opencode-go", id: "test-model" } as never,
+		model: { provider: "dbx", id: "test-model" } as never,
 		sessionId: SESSION_ID,
 		entries: ENTRIES,
 		leafId: "cm1",
@@ -619,51 +617,12 @@ test("a synchronous streamSimple failure is an error outcome", async () => {
 	assert.match(outcome.status === "error" ? outcome.message : "", /boom/);
 });
 
-test("session routing headers are only added for opencode providers", () => {
-	assert.deepEqual(providerSessionHeaders({ provider: "opencode-go", baseUrl: "https://opencode.ai/go" }, SESSION_ID), {
-		"x-opencode-session": SESSION_ID,
-		"x-opencode-client": "pi",
-	});
-	assert.deepEqual(providerSessionHeaders({ provider: "custom", baseUrl: "https://opencode.ai/v1" }, SESSION_ID), {
-		"x-opencode-session": SESSION_ID,
-		"x-opencode-client": "pi",
-	});
-	assert.deepEqual(providerSessionHeaders({ provider: "anthropic", baseUrl: "https://api.anthropic.com" }, SESSION_ID), {});
-});
-
-test("attribution headers mirror the main loop unconditionally", () => {
-	// Since pi 1.7.0 the identity's attribution is unconditional, so the side
-	// request sends the per-provider headers whatever any setting says.
-	assert.deepEqual(providerSessionHeaders({ provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1" }, SESSION_ID), {
-		"HTTP-Referer": "https://pi.dev",
-		"X-OpenRouter-Title": "pi",
-		"X-OpenRouter-Categories": "cli-agent",
-	});
-	assert.deepEqual(providerSessionHeaders({ provider: "nvidia", baseUrl: "https://integrate.api.nvidia.com/v1" }, SESSION_ID), {
-		"X-BILLING-INVOKE-ORIGIN": "Pi",
-	});
-	// Cloudflare lost its own header in pi 1.4.0: pi now sends every provider
-	// its detailed `User-Agent` from the client identity, so there is nothing
-	// left for the side request to mirror.
-	assert.deepEqual(providerSessionHeaders({ provider: "cloudflare-ai-gateway", baseUrl: "https://gateway.ai.cloudflare.com" }, SESSION_ID), {});
-	assert.deepEqual(providerSessionHeaders({ provider: "anthropic", baseUrl: "https://api.anthropic.com" }, SESSION_ID), {});
-});
-
-test("attribution no longer reads PI_TELEMETRY or any telemetry setting", () => {
-	// pi 1.7.0 deleted the install-telemetry gate, and the mirror must not
-	// resurrect it: a stale PI_TELEMETRY in the environment must not change
-	// the side request's headers.
-	const openrouter = { provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1" };
-	process.env.PI_TELEMETRY = "0";
-	try {
-		assert.deepEqual(providerSessionHeaders(openrouter, SESSION_ID), {
-			"HTTP-Referer": "https://pi.dev",
-			"X-OpenRouter-Title": "pi",
-			"X-OpenRouter-Categories": "cli-agent",
-		});
-	} finally {
-		delete process.env.PI_TELEMETRY;
-	}
+test("providerSessionHeaders returns an empty header map for dbx providers", () => {
+	assert.deepEqual(providerSessionHeaders({ provider: "dbx", baseUrl: "https://dbx.example.invalid/v1" }, SESSION_ID), {});
+	assert.deepEqual(
+		providerSessionHeaders({ provider: "dbx-claude", baseUrl: "https://dbx.example.invalid/anthropic" }, SESSION_ID),
+		{},
+	);
 });
 
 test("runBtwRequest forwards the main loop's thinking budgets", async () => {
@@ -673,7 +632,7 @@ test("runBtwRequest forwards the main loop's thinking budgets", async () => {
 	const budgets = { minimal: 1024, low: 2048, medium: 4096, high: 8192 };
 	await runBtwRequest({
 		modelRegistry: modelRegistry as never,
-		model: { provider: "anthropic", id: "test-model" } as never,
+		model: { provider: "dbx-claude", id: "model_service.models.1adp-sonnet-5-5" } as never,
 		sessionId: SESSION_ID,
 		entries: ENTRIES,
 		leafId: "cm1",
@@ -698,17 +657,10 @@ test("the resolved thinking level wins over the projection's default", async () 
 	);
 });
 
-// The request core mirrors two pi internals that are NOT exported — the image-
-// block placeholder (`sdk.js`) and the attribution-header set. The
-// attribution lives in pi-ai's client identity
-// (`pi-ai/dist/utils/identity.js`); since pi 1.7.0 pi-coding-agent attaches
-// it unconditionally (`dist/core/client-identity.js` — the old
-// `isInstallTelemetryEnabled` gate is gone). Both were compared line by
-// line against the resolved pi release (the version recorded by
-// `.devcontainer/resolve-agent-versions.sh`, installed by the Dockerfile and
-// CI) and are correct today; if pi ever changes them, the side request
-// silently diverges from the main request and the cache misses. This guard
-// fails on either side drifting.
+// The request core mirrors pi's image-block placeholder (`sdk.js`), which is
+// not exported. If pi ever changes it, the side request silently diverges from
+// the main request and the cache misses. This guard fails on either side
+// drifting.
 test("the mirrored pi internals have not drifted", () => {
 	// fileURLToPath, not URL.pathname: on Windows the pathname keeps the
 	// percent-encoding and lacks the drive prefix, which path.resolve turns
@@ -717,31 +669,9 @@ test("the mirrored pi internals have not drifted", () => {
 	const requestSrc = readFileSync(path.join(REPO_ROOT, ".pi/extensions/btw/request.ts"), "utf8");
 	const piDist = path.join(REPO_ROOT, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "core");
 	const sdk = readFileSync(path.join(piDist, "sdk.js"), "utf8");
-	const clientIdentity = readFileSync(path.join(piDist, "client-identity.js"), "utf8");
-	const piAiIdentity = readFileSync(
-		path.join(REPO_ROOT, "node_modules", "@earendil-works", "pi-ai", "dist", "utils", "identity.js"),
-		"utf8",
-	);
 
 	assert.ok(requestSrc.includes('"Image reading is disabled."'), "btw mirrors the placeholder");
 	assert.ok(sdk.includes("Image reading is disabled"), "pi's sdk still uses the same placeholder");
-
-	for (const literal of ["https://pi.dev", "cli-agent", "X-BILLING-INVOKE-ORIGIN", "X-OpenRouter-Title"]) {
-		assert.ok(piAiIdentity.includes(literal), `pi-ai's client identity still sends ${literal}`);
-		assert.ok(requestSrc.includes(literal), `btw still mirrors ${literal}`);
-	}
-
-	// The attribution is unconditional on pi's side since 1.7.0 (no more
-	// isInstallTelemetryEnabled gate), so the side request sends it
-	// unconditionally too; a gate reappearing on either side is drift.
-	assert.ok(clientIdentity.includes("PI_ATTRIBUTION"), "pi still attributes every request through PI_ATTRIBUTION");
-	assert.ok(!clientIdentity.includes("isInstallTelemetryEnabled"), "pi no longer gates the attribution on install telemetry");
-	assert.ok(!requestSrc.includes("installTelemetryEnabled"), "btw no longer gates the attribution on install telemetry");
-
-	// The opencode routing still carries the session id, which is what pins the
-	// prompt-cache lineage.
-	assert.ok(piAiIdentity.includes("x-opencode-session"), "pi-ai still routes opencode by session id");
-	assert.ok(requestSrc.includes("x-opencode-session"), "btw still routes opencode by session id");
 
 	// The retired User-Agent must not come back: pi 1.4.0 gives every provider
 	// its detailed one, and a hand-set header here would override it and

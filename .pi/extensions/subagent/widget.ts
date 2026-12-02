@@ -3,26 +3,37 @@
 // The classifier (status.ts) decides what each run is doing; this module decides
 // how that looks. Two layers, deliberately:
 //
-//   - `renderStatusRows` is a pure function from rows to strings. All the wording
-//     and capping lives there, so it can be unit tested without a terminal.
+//   - `renderStatusRows` is a pure function from rows to strings. All the wording,
+//     column alignment, semantic coloring, and capping lives there, so it can be
+//     unit tested without a terminal.
 //   - `createStatusWidget` is the pi component. Rendering holds no state: every
 //     render asks `getRows()` again, so the extension only has to poke the TUI
 //     when something changed. The one state it does keep is the in-flight press
 //     of a click, bounded by the next press or click.
 //
 // The widget is display/input-only. It cannot finish, fail or interrupt a run.
-// The one input it acts on is a left click on a row — only when the caller
-// supplies `onRowClick` — and all it does is report that row. A handled press is
-// consumed, so pi's text selection does not start on the strip.
+// Left clicks act on a row (`onRowClick`) or the `+N more` overflow line
+// (`onOverflowClick`). A handled press is consumed, so pi's text selection does
+// not start on the strip.
 
-import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { MouseRegion, truncateToWidth, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { MouseRegion, truncateToWidth, visibleWidth, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 
 import type { SubagentStatusKind } from "./status.ts";
+import { formatRunLabel, sanitizeAnsiForTui, statusGlyph } from "./tui-format.ts";
 
 /** Most runs shown at once: the widget is a glance, not a listing. */
 export const MAX_WIDGET_ROWS = 4;
-export const MAX_TASK_LENGTH = 60;
+
+export interface PlanHeaderSummary {
+	planId: string;
+	done: number;
+	total: number;
+	active: number;
+	queued: number;
+	failed: number;
+	cancelled?: number;
+}
 
 export interface StatusRow {
 	/**
@@ -30,37 +41,39 @@ export interface StatusRow {
 	 * `id` is only the display form of the same value, so the two must agree.
 	 */
 	runId: string;
-	/** Short run id — the first 8 characters of `runId`. The widget's glance form. */
+	/** Short run id — the first 8 characters of `runId`. */
 	id: string;
-	/** First line of the task, already truncated by the caller or trimmed here. */
+	/** Optional role name for `<role>#<4char>` formatting (falls back to `agent#<4char>`). */
+	role?: string;
+	/** First line of the task, collapsed to single line here. */
 	task: string;
 	kind: SubagentStatusKind;
 	/** Total run time, e.g. "2m". */
 	elapsedText: string;
 	/** Kind-specific qualifier, e.g. "active (bash 45s)". Empty when there is none. */
 	detail: string;
+	/** Optional parent plan id when this row belongs to a plan. */
+	planId?: string;
+	/** True when this row is an indented child step under a plan header. */
+	indent?: boolean;
+	/** Present when this row renders a grouped plan summary header. */
+	planHeader?: PlanHeaderSummary;
 }
 
-// Every kind gets its own glyph. The `queued` and `starting` pair is the reason:
-// they are different states that both read as "not really going yet", and one
-// glyph for both would make a run waiting for a concurrency slot look like a
-// child that has booted but not begun work. Colour carries the same distinction
-// the way the rest of pi's chrome does.
-const ICONS: Record<SubagentStatusKind, { icon: string; color: ThemeColor }> = {
-	queued: { icon: "◦", color: "warning" },
-	starting: { icon: "◔", color: "warning" },
-	active: { icon: "●", color: "warning" },
-	waiting: { icon: "◌", color: "muted" },
-	stalled: { icon: "⏳", color: "error" },
-	interrupted: { icon: "‖", color: "warning" },
-	// A blocked child is not stalled (its tool is alive and the parent holds the
-	// question), so it gets its own glyph rather than sharing the hourglass.
-	question: { icon: "?", color: "warning" },
-};
+export interface RenderStatusRowsOptions {
+	limit?: number;
+	theme?: Theme;
+	width?: number;
+	spinnerTick?: number;
+}
 
-function truncateTask(task: string): string {
-	const collapsed = task.replace(/\s+/g, " ").trim();
-	return collapsed.length <= MAX_TASK_LENGTH ? collapsed : `${collapsed.slice(0, MAX_TASK_LENGTH - 1)}…`;
+function collapseWhitespace(text: string): string {
+	return text.replace(/\s+/g, " ").trim();
+}
+
+function padRight(text: string, targetWidth: number): string {
+	const w = visibleWidth(text);
+	return w < targetWidth ? text + " ".repeat(targetWidth - w) : text;
 }
 
 /**
@@ -73,23 +86,107 @@ function cappedRows(rows: StatusRow[], limit: number): StatusRow[] {
 	return rows.slice(0, Math.max(0, Math.trunc(limit)));
 }
 
+function renderPlanHeaderLine(header: PlanHeaderSummary, theme?: Theme, width?: number): string {
+	const title = `Plan #${header.planId.slice(0, 4)}`;
+	const stats = [
+		`${header.done}/${header.total} done`,
+		header.active > 0 ? `${header.active} active` : null,
+		header.queued > 0 ? `${header.queued} queued` : null,
+		header.failed > 0 ? `${header.failed} failed` : null,
+		(header.cancelled ?? 0) > 0 ? `${header.cancelled} cancelled` : null,
+	]
+		.filter((part): part is string => part !== null)
+		.join(" · ");
+	const line = theme ? `${theme.fg("accent", title)}  ${theme.fg("muted", stats)}` : `${title}  ${stats}`;
+	if (width !== undefined && visibleWidth(line) > width) {
+		return truncateToWidth(line, width, "…");
+	}
+	return line;
+}
+
 /**
- * Render the rows, capped with an overflow count.
- *
- * The cap is applied first and the task text trimmed per row afterwards: a
- * glance at the widget should never push the editor around, and the rows the
- * caller ordered first are the ones that survive.
+ * Render the rows in borderless aligned columns, capped with an overflow count.
  */
-export function renderStatusRows(rows: StatusRow[], limit = MAX_WIDGET_ROWS, theme?: Theme): string[] {
+export function renderStatusRows(
+	rows: StatusRow[],
+	limitOrOptions: number | RenderStatusRowsOptions = MAX_WIDGET_ROWS,
+	themeArg?: Theme,
+	widthArg?: number,
+	spinnerTickArg = 0,
+): string[] {
+	const opts: RenderStatusRowsOptions =
+		typeof limitOrOptions === "number"
+			? { limit: limitOrOptions, theme: themeArg, width: widthArg, spinnerTick: spinnerTickArg }
+			: limitOrOptions;
+	const limit = opts.limit ?? MAX_WIDGET_ROWS;
+	const theme = opts.theme;
+	const width = opts.width;
+	const spinnerTick = opts.spinnerTick ?? 0;
+
 	const visible = cappedRows(rows, limit);
-	const lines = visible.map((row) => {
-		const parts = [row.detail || row.kind, row.elapsedText, truncateTask(row.task)].filter(Boolean);
-		const { icon, color } = ICONS[row.kind];
-		const line = `${icon} ${row.id}  ${parts.join(" · ")}`;
-		return theme ? theme.fg(color, line) : line;
+
+	// Precompute column widths across visible run rows for clean vertical alignment.
+	let maxGlyphWidth = 1;
+	let maxLabelWidth = 0;
+	let maxActivityWidth = 0;
+	let maxElapsedWidth = 0;
+
+	const prepared = visible.map((row) => {
+		if (row.planHeader) {
+			return { row, header: row.planHeader };
+		}
+		const glyph = statusGlyph(row.kind, spinnerTick);
+		const label = formatRunLabel(row.runId || row.id, row.role);
+		const activity = row.detail || row.kind;
+		const elapsed = row.elapsedText;
+		const task = collapseWhitespace(sanitizeAnsiForTui(row.task));
+
+		maxGlyphWidth = Math.max(maxGlyphWidth, visibleWidth(glyph.icon));
+		maxLabelWidth = Math.max(maxLabelWidth, visibleWidth(label));
+		maxActivityWidth = Math.max(maxActivityWidth, visibleWidth(activity));
+		maxElapsedWidth = Math.max(maxElapsedWidth, visibleWidth(elapsed));
+
+		return { row, glyph, label, activity, elapsed, task };
 	});
+
+	const lines = prepared.map((entry) => {
+		if ("header" in entry && entry.header) {
+			return renderPlanHeaderLine(entry.header, theme, width);
+		}
+		const { row, glyph, label, activity, elapsed, task } = entry;
+		const indent = row.indent ? "  " : "";
+		const glyphPad = " ".repeat(Math.max(0, maxGlyphWidth - visibleWidth(glyph.icon)));
+		const glyphCol = (theme ? theme.fg(glyph.color, glyph.icon) : glyph.icon) + glyphPad;
+		const labelPadded = padRight(label, maxLabelWidth);
+		const labelCol = theme ? theme.fg("accent", labelPadded) : labelPadded;
+		const activityPadded = padRight(activity, maxActivityWidth);
+		const activityCol = theme ? theme.fg("muted", activityPadded) : activityPadded;
+		const elapsedPadded = task ? padRight(elapsed, maxElapsedWidth) : elapsed;
+		const elapsedCol = theme ? theme.fg("muted", elapsedPadded) : elapsedPadded;
+
+		const prefix = `${indent}${glyphCol} ${labelCol}  ${activityCol}  ${elapsedCol}`;
+		if (!task) {
+			if (width !== undefined && visibleWidth(prefix) > width) {
+				return truncateToWidth(prefix, width, "…");
+			}
+			return prefix;
+		}
+		if (width === undefined) {
+			return `${prefix}  ${task}`;
+		}
+		const avail = width - visibleWidth(prefix) - 2;
+		if (avail <= 0) {
+			return truncateToWidth(`${prefix}  ${task}`, width, "…");
+		}
+		const fittedTask = visibleWidth(task) > avail ? truncateToWidth(task, avail, "…") : task;
+		const full = `${prefix}  ${fittedTask}`;
+		return visibleWidth(full) > width ? truncateToWidth(full, width, "…") : full;
+	});
+
 	if (rows.length > visible.length) {
-		lines.push(theme ? theme.fg("muted", `  +${rows.length - visible.length} more`) : `  +${rows.length - visible.length} more`);
+		const overflowText = `  +${rows.length - visible.length} more`;
+		const overflowLine = theme ? theme.fg("muted", overflowText) : overflowText;
+		lines.push(width !== undefined && visibleWidth(overflowLine) > width ? truncateToWidth(overflowLine, width, "…") : overflowLine);
 	}
 	return lines;
 }
@@ -97,24 +194,22 @@ export function renderStatusRows(rows: StatusRow[], limit = MAX_WIDGET_ROWS, the
 export interface StatusWidgetOptions {
 	/** Called on every render. Must be cheap and must not mutate anything. */
 	getRows: () => StatusRow[];
+	/** Optional spinner tick provider for active/starting animations. */
+	getSpinnerTick?: () => number;
 	maxRows?: number;
 	/** Called once, when the widget is installed, with the TUI that drives it. */
 	onCreate?: (tui: TUI) => void;
 	/**
-	 * Called with the row under a left click. When omitted the widget is not
-	 * wrapped in a MouseRegion at all: there is no handler and no per-install
-	 * gesture state, so pi's text selection is untouched.
+	 * Called with the row under a left click. When omitted (along with
+	 * `onOverflowClick`) the widget is not wrapped in a MouseRegion at all.
 	 */
 	onRowClick?: (row: StatusRow) => void;
+	/** Called when the user left-clicks the `+N more` overflow line. */
+	onOverflowClick?: () => void;
 }
 
 /**
  * Build the component factory to hand to `ctx.ui.setWidget`.
- *
- * The factory is called once, when the widget is installed; from then on the
- * extension calls `requestRender()` on the TUI it is handed here. Rendering
- * caches nothing, so a stale row cannot outlive the state that produced it; the
- * click handler keeps only the in-flight press.
  */
 export function createStatusWidget(options: StatusWidgetOptions): (tui: TUI, theme: Theme) => Component {
 	const maxRows = options.maxRows ?? MAX_WIDGET_ROWS;
@@ -122,30 +217,37 @@ export function createStatusWidget(options: StatusWidgetOptions): (tui: TUI, the
 		options.onCreate?.(tui);
 		const inner: Component = {
 			render: (width: number): string[] =>
-				renderStatusRows(options.getRows(), maxRows, theme).map((line) => truncateToWidth(line, width)),
+				renderStatusRows(options.getRows(), {
+					limit: maxRows,
+					theme,
+					width,
+					spinnerTick: options.getSpinnerTick?.() ?? 0,
+				}),
 			// Rendering caches nothing, so there is nothing to invalidate.
 			invalidate: () => undefined,
 		};
 		const onRowClick = options.onRowClick;
-		if (!onRowClick) return inner;
+		const onOverflowClick = options.onOverflowClick;
+		if (!onRowClick && !onOverflowClick) return inner;
 
-		// The last handled press: the row itself (not its index, so a reorder while
-		// the child works cannot open a different run) and the local y it was
-		// captured at, which the click must match. This is deliberately NOT cleared
-		// on release: pi dispatches release to the press target and only then
-		// synthesises the click, so clearing there would drop every click. Any press
-		// clears it first, so a click with no press of ours behind it — pi's
-		// text-selection path synthesises one after an unhandled press — finds
-		// nothing to fire.
-		let pressed: { row: StatusRow; y: number } | undefined;
+		type PressedTarget = { kind: "row"; row: StatusRow; y: number } | { kind: "overflow"; y: number };
+		let pressed: PressedTarget | undefined;
 		return new MouseRegion(inner, (event: TuiMouseEvent) => {
 			if (event.type === "press") {
 				pressed = undefined;
 				if (event.button !== "left") return undefined;
-				const visible = cappedRows(options.getRows(), maxRows);
-				const row = event.y >= 0 ? visible[event.y] : undefined;
-				if (row) {
-					pressed = { row, y: event.y };
+				const allRows = options.getRows();
+				const visible = cappedRows(allRows, maxRows);
+				if (event.y >= 0 && event.y < visible.length) {
+					const row = visible[event.y];
+					if (row && onRowClick && row.runId) {
+						pressed = { kind: "row", row, y: event.y };
+						return { handled: true };
+					}
+					return undefined;
+				}
+				if (onOverflowClick && allRows.length > visible.length && event.y === visible.length) {
+					pressed = { kind: "overflow", y: event.y };
 					return { handled: true };
 				}
 				return undefined;
@@ -154,11 +256,11 @@ export function createStatusWidget(options: StatusWidgetOptions): (tui: TUI, the
 				const press = pressed;
 				pressed = undefined;
 				if (press && event.y === press.y) {
-					onRowClick(press.row);
+					if (press.kind === "row") onRowClick?.(press.row);
+					else onOverflowClick?.();
 					return { handled: true };
 				}
 			}
-			// release, move, drag, wheel and non-left buttons: not ours.
 			return undefined;
 		});
 	};

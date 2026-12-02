@@ -32,8 +32,8 @@
 #   1. PI_CODING_AGENT_DIR set and non-blank — use it. An explicit choice
 #      outranks a derived one, which is what makes `pi-wrapped` safe to wrap
 #      around a launcher that already passes one. Blank counts as unset because
-#      that is how pi resolves it (`tools/mcp-catalogue.mjs` records the same
-#      rule), so an empty string must not become an agent dir named "".
+#      that is how pi resolves it, so an empty string must not become an agent dir
+#      named "".
 #   2. Otherwise `<agent root>/agent-<main checkout dir>`, resolved by
 #      `bin/pi-agent-dir --print --project "$PWD"` — the helper's own derivation,
 #      so this script cannot drift from it. (The `--shell` hook is an inline copy
@@ -48,7 +48,7 @@
 #      command.
 #
 # What it does not do: create the dir. Running `pi-agent-dir` without `--print`
-# here would seed settings, credentials, trust and the MCP catalogue into the
+# here would seed settings, credentials and trust into the
 # user's agent root as a side effect of starting pi, needs `jq` to be installed,
 # and — when that seeding fails — leaves a dir that exists but trusts nothing,
 # which is a *silently empty* agent (no extensions, no skills) rather than a

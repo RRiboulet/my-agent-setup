@@ -32,8 +32,8 @@ git -C "$WT" diff "$(git -C "$WT" merge-base origin/dev HEAD)"
 ```
 
 For read-only inspection of another branch without any checkout, use
-`/explore <branch>:<path>` (repo-explorer) or `/review` in folder mode, which
-already covers a directory.
+`git show <branch>:<path>` or `/review` in folder mode, which already covers a
+directory.
 
 Run its tests, after copying `.pi/settings.json` and running `setup-deps.sh`
 (`lifecycle.md` § Create):

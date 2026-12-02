@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { currentTmuxPointer, currentTmuxSocket, defaultPanelLauncher, resolvePaneClient } from "../popup.ts";
+import { currentTmuxPointer, currentTmuxSocket, defaultPanelLauncher, resolvePaneClient } from "../../btw/popup.ts";
 import { withEnv } from "./helpers.ts";
 
 const OUTER_SOCKET = "/tmp/outer.sock";

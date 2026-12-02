@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Harness A/B runner.
 //
-//   node tools/bench/run.mjs --state baseline --tasks all --models deepseek-v4.1-flash
+//   node tools/bench/run.mjs --state baseline --tasks all --models model_service.models.1adp-deepseek-4-1-flash
 //   node tools/bench/run.mjs --state changed  --tasks head-hash,full-suite --models all
 //
 // One cell is (task, model, state). Each cell runs `pi --mode json` in the
@@ -45,9 +45,8 @@ import { suiteFromAnswer } from "./lib/suite.mjs";
 const BENCH_DIR = import.meta.dirname;
 const DEFAULT_OUT = path.join(BENCH_DIR, "results");
 const DEFAULT_MODELS = [
-  "opencode-go/deepseek-v4.1-flash",
-  "opencode-go/glm-5.3-flash",
-  "opencode-go/hy4-flash-free",
+  "dbx/model_service.models.1adp-deepseek-4-1-flash",
+  "dbx/model_service.models.1adp-gemini-4-hydrogen",
 ];
 const STDOUT_CAP = 40 * 1024 * 1024;
 
@@ -55,7 +54,7 @@ function usage() {
   return `usage: node tools/bench/run.mjs --state <baseline|changed> [options]
 
   --tasks <all|id,id>     task ids, default all
-  --models <ids>          comma-separated; a bare id gets the opencode-go provider
+  --models <ids>          comma-separated; a bare id gets the dbx provider
   --state <label>         baseline or changed; required, it names the harness state
   --repo <path>           run every task in this workspace instead of each task's
                           own "repo" (resolved against your cwd); --repo wins
@@ -108,7 +107,7 @@ function normalizeModels(spec) {
     .split(",")
     .map((id) => id.trim())
     .filter(Boolean)
-    .map((id) => (id.includes("/") ? id : `opencode-go/${id}`));
+    .map((id) => (id.includes("/") ? id : `dbx/${id}`));
 }
 
 function repoState(repo) {
@@ -418,7 +417,7 @@ function printTable(rows) {
   const columns = ["task", "model", "wall s", "calls", "longest ms", "tokens", "errors", "check"];
   const data = rows.map((row) => [
     row.task,
-    row.model.replace("opencode-go/", ""),
+    row.model.replace("dbx/", ""),
     (row.wallMs / 1000).toFixed(1),
     String(row.metrics.toolCallCount),
     String(Math.round(row.metrics.longestToolMs)),

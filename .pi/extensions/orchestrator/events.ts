@@ -113,6 +113,7 @@ export interface RunSettledPayload {
 	activitySummary?: ChildActivitySummary;
 	error?: string;
 	finishedAt: number;
+	claimWake?: () => void;
 }
 
 /** A dependency plan became terminal: completed, failed or cancelled. */
@@ -237,3 +238,40 @@ export function subscribeOrchestrationEvent<K extends OrchestrationChannel>(
 		return () => {};
 	}
 }
+
+/** Cross-extension imports from `orchestrator` go through `events.ts`. */
+export { explainWorkerReadOnlyBashBlock, isReadOnlyBashAllowed } from "./delegation.ts";
+export {
+	ALLOW_CAPABILITIES_ENV,
+	ALL_CAPABILITIES,
+	DEFAULT_USER_ONLY_SKILLS,
+	POLICY_SKILL_UNLOCK_ENTRY_TYPE,
+	buildCapabilityPromptTitle,
+	createPolicySession,
+	detectHostIntegrityViolation,
+	detectLockedSkillAccess,
+	detectRequiredCapabilities,
+	discoverUserOnlySkills,
+	parseAllowedCapabilitiesEnv,
+	parseUserSkillSlashCommand,
+	reconstructUnlockedSkills,
+	type Capability,
+	type HostIntegrityViolation,
+	type PolicySession,
+	type PolicySessionOptions,
+	type PolicyToolCallResult,
+} from "./policy.ts";
+export {
+	LOOP_BLOCKS_PER_TURN,
+	createLoopState,
+	evaluateLoop,
+	invocationLabel,
+	loopBlockReason,
+	loopSignature,
+	recordCall,
+	recordResult,
+	resetLoopTurn,
+	type LoopCall,
+	type LoopEvidence,
+	type LoopState,
+} from "./loop.ts";

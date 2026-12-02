@@ -357,8 +357,9 @@ per-checkout `PI_CODING_AGENT_DIR`; otherwise duplicate extension registration
 can prevent startup. See `docs/harness/subagents.md`.
 
 Start work and wait once. Use `subagent_status` for a live progress question, not
-completion polling. A child's blocking decision question goes through
-`subagent_answer` and requires human confirmation.
+completion polling. A child's blocking decision question is forwarded to the
+parent's UI as an interactive confirmation (`extension_ui_request`) and requires
+human confirmation.
 
 ## 9. Gates and authority
 

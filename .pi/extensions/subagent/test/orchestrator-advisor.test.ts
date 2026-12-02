@@ -60,8 +60,8 @@ import { withEnv } from "./helpers.ts";
 
 type Entry = Record<string, unknown>;
 
-const PROVIDER = "opencode-go";
-const MODEL = "glm-5.3-flash";
+const PROVIDER = "dbx";
+const MODEL = "model_service.models.1adp-gemini-4-hydrogen";
 
 function config(overrides: Partial<AdvisorConfig> = {}): AdvisorConfig {
 	return {
@@ -909,7 +909,11 @@ test("a configured trigger makes exactly one consultation and injects the verdic
 		const returned = await host.fire("before_agent_start", event);
 
 		assert.equal(calls.length, 1, "exactly one consultation per trigger");
-		assert.equal(returned, undefined, "nothing replaces the system prompt");
+		assert.equal(
+			(returned as { systemPrompt?: unknown } | undefined)?.systemPrompt,
+			undefined,
+			"nothing replaces the system prompt",
+		);
 		assert.equal(event.systemPrompt, "BASE PROMPT", "the system prompt is untouched");
 		assert.deepEqual(event.systemPromptOptions.sections.base, "the base section", "every other section is identical");
 		assert.match(event.systemPromptOptions.sections[ADVISOR_SECTION] ?? "", /Root cause: it is retrying the wrong command\./);
@@ -945,8 +949,7 @@ test("the consultation carries the parent session id, so a provider that routes 
 		await host.fire("session_start", {});
 		await host.fire("before_agent_start", promptEvent());
 
-		// OpenCode Go rejects a request without `x-opencode-session`; the
-		// registry turns this option into that header.
+		// Providers that route by conversation receive the parent session id.
 		assert.equal(calls.length, 1);
 		assert.equal(calls[0]?.options.sessionId, "orchestrator-advisor-test");
 	});

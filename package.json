@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Personal pi harness: skills, extensions, and orchestration — subagent delegation, todos, /answer, native web search, a coding skill stack, a stateful teaching workspace skill, and changelog and commit workflow skills.",
+  "description": "Personal pi harness: skills, extensions, and orchestration — RPC subagent delegation, todos, /answer, native web search, a coding skill stack, a stateful teaching workspace skill, and changelog and commit workflow skills.",
   "keywords": [
     "pi-package"
   ],
@@ -12,12 +12,14 @@
       ".pi/extensions/answer.ts",
       ".pi/extensions/btw/index.ts",
         ".pi/extensions/continue.ts",
+      ".pi/extensions/jira/index.ts",
       ".pi/extensions/mcp-catalogue.ts",
       ".pi/extensions/native-web-search.ts",
       ".pi/extensions/opencode-go-provider/index.ts",
       ".pi/extensions/orchestrator/index.ts",
       ".pi/extensions/repo-explorer/index.ts",
       ".pi/extensions/review.ts",
+      ".pi/extensions/session-cost/index.ts",
       ".pi/extensions/todos.ts",
       ".pi/extensions/subagent/index.ts"
     ],

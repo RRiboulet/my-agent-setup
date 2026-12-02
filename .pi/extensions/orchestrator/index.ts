@@ -96,6 +96,7 @@ import {
 } from "./gate.ts";
 import { ORCHESTRATION_EVENTS, ORCHESTRATOR_CUSTOM_TYPES, publishOrchestrationEvent, subscribeOrchestrationEvent, type LiveRunStatus } from "./events.ts";
 import { buildCompactSnapshot } from "./compact-snapshot.ts";
+import { createPolicySession } from "./policy.ts";
 import { isWorkerRole, ORCHESTRATOR_ROLE, type OrchestratorRole } from "./role.ts";
 import { registerWorkspace, resolveWorkspaceToolExposure } from "./workspace-runtime.ts";
 import { registerDelegationRuntime } from "./delegation-runtime.ts";
@@ -150,7 +151,7 @@ export default function orchestratorExtension(
 	// A test seam, and nothing else: the role is a process-level fact, so the only
 	// caller that overrides it is a test that needs the worker path without
 	// mutating this process's environment after the module was loaded.
-	deps: { role?: OrchestratorRole } = {},
+	deps: { role?: OrchestratorRole; subagentRole?: string } = {},
 ) {
 	/** A delegated worker reports and never acts; see the header. */
 	const worker = isWorkerRole(deps.role ?? ORCHESTRATOR_ROLE);
@@ -198,12 +199,27 @@ export default function orchestratorExtension(
 		return true;
 	};
 
+	const policy = createPolicySession({
+		consumeOverride: consumePendingOverride,
+	});
+
 	// Registered first on purpose: pi stops at the first `tool_call` handler
-	// that blocks, so a reserved path must refuse the call before the loop
-	// breaker starts counting it.
+	// that blocks, so a reserved path or capability/skill policy must refuse the
+	// call before delegation-runtime or the loop breaker acts on it.
 	registerWorkspace(pi);
+	if (!worker) {
+		pi.on("input", async (event) => {
+			policy.handleInput(event, pi);
+		});
+		// R6 (user-only skill locks) and R7 (host-integrity invariants) run FIRST
+		// so they always block immediately before delegation-runtime or loop breaker.
+		pi.on("tool_call", async (event) => {
+			return policy.evaluateInvariants(event);
+		});
+	}
 	const delegation = registerDelegationRuntime(pi, {
 		isDelegatedWorker: worker,
+		...(deps.subagentRole !== undefined ? { subagentRole: deps.subagentRole } : {}),
 		getProjectVerificationCommand: () => cachedConfig?.read.config.verification?.command ?? null,
 		hasLiveRuns: () => liveRuns.size > 0,
 		getLiveRunIds: () => [...liveRuns.keys()],
@@ -221,7 +237,17 @@ export default function orchestratorExtension(
 			if (overrideConsumedInSettle) return true;
 			return consumePendingOverride();
 		},
+		isPolicyBlocked: (event) => policy.wasBlocked(event),
 	});
+	if (!worker) {
+		// R8 + R10 (capability consent) run AFTER delegation-runtime's synchronous
+		// checks so we never prompt for capabilities on commands delegation-runtime
+		// already rejects synchronously (e.g. unverified gh pr merge / git push).
+		pi.on("tool_call", async (event, ctx) => {
+			if (policy.wasBlocked(event) || delegation.wasBlocked(event)) return;
+			return await policy.evaluateCapabilities(event, ctx);
+		});
+	}
 	/** True from a parked settlement until the wake it earns. In-memory only: a
 	 *  reload rebuilds the live set, not the fact that a particular turn parked, so
 	 *  a child that finished during the reload produces no wake. The next
@@ -258,8 +284,10 @@ export default function orchestratorExtension(
 	});
 	subscribeOrchestrationEvent(pi, ORCHESTRATION_EVENTS.runSettled, (payload) => {
 		liveRuns.delete(payload.runId);
-		if (parked) finishedWhileParked.add(payload.runId);
-		if (!parked || liveRuns.size > 0) return;
+		if (!parked) return;
+		finishedWhileParked.add(payload.runId);
+		payload.claimWake?.();
+		if (liveRuns.size > 0) return;
 		const finished = [...finishedWhileParked];
 		finishedWhileParked.clear();
 		wakeParkedParent(finished);
@@ -313,14 +341,14 @@ export default function orchestratorExtension(
 			name: GATE_OVERRIDE_TOOL,
 			label: "Orchestration override",
 			description:
-				"Grant a one-shot override for the orchestration gate: it lets this run settle, or lets a loop-blocked tool call run, despite a block. Every block reason names this tool. Use it only when you are deliberately iterating and the block is wrong — the reason is recorded in the session, so say what you are doing. The override is consumed by the next block and is not inherited by a resumed session.",
+				"Grant a one-shot override for the next orchestration gate or loop-breaker block (session-only, recorded with reason).",
 			promptSnippet: "Override the next orchestration gate block (settlement check or loop break)",
 			promptGuidelines: [
-				"Call orchestrator_override only when a gate block is wrong for what you are doing, and give the real reason: it is recorded in the session.",
+				"Call only when a gate block is wrong for deliberate iteration, stating the real reason.",
 			],
 			parameters: Type.Object({
 				reason: Type.String({
-					description: "Why the block is wrong and what you are doing instead. Recorded in the session; it may not be empty.",
+					description: "Non-empty reason why the block is overridden.",
 				}),
 			}),
 			async execute(_toolCallId: string, params: Record<string, unknown>) {
@@ -408,6 +436,9 @@ export default function orchestratorExtension(
 		parked = false;
 		finishedWhileParked.clear();
 		resetLoopState(loop);
+		if (!worker) {
+			policy.reconstruct(ctx);
+		}
 	};
 
 	pi.on("session_start", async (_event, ctx) => reconstructState(ctx));
@@ -614,8 +645,9 @@ export default function orchestratorExtension(
 		if (record.status === "ok" && record.verdict) {
 			const sections = event.systemPromptOptions?.sections;
 			if (sections && typeof sections === "object" && !Array.isArray(sections)) {
-				// Additive only: no `systemPrompt` return, no model change. pi diffs the
-				// sections and appends one patch message, so the cached prefix survives.
+				// Additive section patch (no full `systemPrompt` override, no model change).
+				// Note: section patches still change the rendered system prompt and can
+				// invalidate the cached prefix on providers that replay system prompts.
 				sections[ADVISOR_SECTION] = formatAdvisorSection(record);
 				return;
 			}
@@ -896,6 +928,7 @@ export default function orchestratorExtension(
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		if (policy.wasBlocked(event)) return;
 		const tool = typeof event.toolName === "string" ? event.toolName : "";
 		if (!tool || tool === GATE_OVERRIDE_TOOL) return;
 		if (worker) return;

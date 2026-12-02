@@ -13,7 +13,6 @@ import { __test__, type RunRecord } from "../index.ts";
 const {
 	formatDuration,
 	holdsChild,
-	isMissingTmuxTarget,
 	isSameOrDescendant,
 	isTerminal,
 	runDirOwnsLiveTranscript,
@@ -22,7 +21,6 @@ const {
 	startRepeatingRefresh,
 	statusDetail,
 	textFromAssistant,
-	trimPane,
 	truncateToolText,
 } = __test__;
 
@@ -31,8 +29,8 @@ function makeRun(overrides: Partial<RunRecord> = {}): RunRecord {
 		id: "11111111-2222-4333-8444-555555555555",
 		task: "Investigate the failing query",
 		cwd: "/workspace",
-		provider: "openrouter",
-		model: "deepseek/deepseek-v4",
+		provider: "dbx",
+		model: "model_service.models.1adp-deepseek-4-1-flash",
 		thinking: "medium",
 		tmuxSession: "pi-agent-11111111-2222-4333-8444-555555555555",
 		tmuxTarget: "pi-agent-11111111-2222-4333-8444-555555555555:0.0",
@@ -187,31 +185,6 @@ test("statusDetail renders one qualifier per kind", () => {
 	assert.equal(statusDetail(snapshot({ kind: "starting" })), "starting");
 });
 
-test("isMissingTmuxTarget only claims a missing target for tmux's own wording", () => {
-	// A false positive fails a healthy child, so the patterns are deliberately
-	// narrow; a false negative re-arms the watcher against a target that cannot
-	// exist, so the canonical messages must all be covered.
-	for (const stderr of [
-		"can't find pane: pi-agent-x",
-		"can't find session: pi-agent-x",
-		"no such session",
-		"unknown session: pi-agent-x",
-		"server exited unexpectedly",
-		// tmux is not consistent about which stream carries the error, so both
-		// are searched; a different wording is not enough on its own.
-		"",
-	]) {
-		const stdout = stderr ? "" : "no such pane in session 3";
-		assert.equal(isMissingTmuxTarget({ code: 1, stdout, stderr }), true, `${stderr}${stdout}`);
-	}
-	// A success is never a missing target, and neither is a transient failure the
-	// watcher must keep retrying.
-	assert.equal(isMissingTmuxTarget({ code: 0, stdout: "1", stderr: "can't find pane" }), false);
-	assert.equal(isMissingTmuxTarget({ code: 1, stdout: "", stderr: "error connecting to sock (No such file or directory)" }), false);
-	assert.equal(isMissingTmuxTarget({ code: 1, stdout: "", stderr: "permission denied" }), false);
-	assert.equal(isMissingTmuxTarget({ code: 1, stdout: "error: no session found on this server", stderr: "" }), false);
-});
-
 test("formatDuration omits unset start and formats minutes and seconds", () => {
 	assert.equal(formatDuration(undefined), undefined);
 	assert.equal(formatDuration(1_000, 1_000), "0s");
@@ -225,7 +198,7 @@ test("runSummary reports id, status, task and model", () => {
 	const summary = runSummary(makeRun());
 	assert.match(summary, /^11111111-2222-4333-8444-555555555555 {2}running/);
 	assert.ok(summary.includes("task: Investigate the failing query"));
-	assert.ok(summary.includes("model: openrouter/deepseek/deepseek-v4 (medium)"));
+	assert.ok(summary.includes("model: dbx/model_service.models.1adp-deepseek-4-1-flash (medium)"));
 	assert.ok(summary.includes("tmux: pi-agent-11111111-2222-4333-8444-555555555555"));
 	assert.ok(summary.includes("attach: pi --attach-subagent"));
 });
@@ -268,14 +241,6 @@ test("runSummary renders usage when the child reported it", () => {
 test("runSummary omits duration when the run never started", () => {
 	assert.ok(!runSummary(makeRun({ status: "queued" })).includes("·"));
 	assert.ok(runSummary(makeRun({ startedAt: 1_000, finishedAt: 5_000 })).includes("4s"));
-});
-
-test("trimPane drops surrounding blank lines and keeps the tail", () => {
-	const pane = trimPane(`\n\n\n${"old\n".repeat(40)}last line\n\n`);
-	const lines = pane.split("\n");
-	assert.ok(lines.length <= 18);
-	assert.equal(lines.at(-1), "last line");
-	assert.equal(trimPane("   \n  "), "");
 });
 
 test("truncateToolText passes short output through untouched", () => {
@@ -330,7 +295,7 @@ test("runSummary renders role, activitySummary, and parsed subagent-report diges
 	const summary = runSummary(run);
 	assert.match(summary, /completed · 5s · 150 tok · 2 turns · \$0\.010000/);
 	assert.ok(summary.includes("role: coder"));
-	assert.ok(summary.includes("model: openrouter/deepseek/deepseek-v4 (medium)"));
+	assert.ok(summary.includes("model: dbx/model_service.models.1adp-deepseek-4-1-flash (medium)"));
 	assert.ok(summary.includes("activity summary: edited src/foo.ts (14L) · passed node --test src/foo.test.ts"));
 	assert.ok(summary.includes("report: /tmp/run/report.md (8200 bytes, bounded copy in this record)"));
 	assert.ok(summary.includes("reported: ok — Implemented feature X. Verified all cases."));

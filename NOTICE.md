@@ -1,13 +1,12 @@
 # Notice
 
-This repository builds on and adapts material from upstream open-source projects (plus the vendored `opencode-go` provider). Their license texts and detailed per-skill provenance are kept in [`licenses/`](licenses/) and [`licenses/NOTICE.md`](licenses/NOTICE.md).
+This repository builds on and adapts material from upstream open-source projects. Their license texts and detailed per-skill provenance are kept in [`licenses/`](licenses/) and [`licenses/NOTICE.md`](licenses/NOTICE.md).
 
 | Upstream | Copyright / Author | License | What comes from it |
 | --- | --- | --- | --- |
 | [`mattpocock/skills`](https://github.com/mattpocock/skills) | © 2026 Matt Pocock (pinned [`4ae2317`](https://github.com/mattpocock/skills/tree/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d)) | [MIT](licenses/mattpocock-skills.LICENSE) | Coding-loop, `grilling`, `teach`, `writing-for-agents`, `to-spec`, `to-tickets`, `implement`, `implement-spec`, `handoff`, and `retro` source material |
 | [`cursor/plugins` (`pstack`)](https://github.com/cursor/plugins/tree/main/pstack) | © 2026 Lauren Tan (pinned [`6b03002`](https://github.com/cursor/plugins/tree/6b0300214a09fd6029cfb7077043125758cd1fd2/pstack)) | [MIT](licenses/pstack.LICENSE) | `in-your-own-words`, `blast-radius`, `architect`, `tdd`, `diagnosing-bugs`, `review-change`, `prove-it-works`, `idempotent-operations`, `benchmark-checklist`, `show-me-your-work`, `interrogate`, `verify-app`, `recall`, and `prevent-recurrence` source material |
-| [`mitsuhiko/agent-stuff`](https://github.com/mitsuhiko/agent-stuff) | © mitsuhiko and contributors (upstream `mitsupi` v1.6.0, `0865c84`) | Apache-2.0 | Vendored `pi` extensions (`.pi/extensions/continue.ts`, `review.ts`) and skills (`skills/commit`, `github`, `librarian`, `native-web-search`, `tmux`, `update-changelog`) |
-| [`monotykamary/pi-opencode-go-provider`](https://github.com/monotykamary/pi-opencode-go-provider) | © monotykamary (commit `286c467`) | MIT | Vendored `.pi/extensions/opencode-go-provider/` |
+| [`mitsuhiko/agent-stuff`](https://github.com/mitsuhiko/agent-stuff) | © mitsuhiko and contributors (upstream `mitsupi` v1.6.0, `0865c84`) | Apache-2.0 | Vendored `pi` extensions (`.pi/extensions/continue.ts`, `review.ts`) and skills (`skills/commit`, `github`, `librarian`, `tmux`, `update-changelog`) |
 
 See [`licenses/NOTICE.md`](licenses/NOTICE.md) for the per-skill provenance table and local adaptations.
 

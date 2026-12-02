@@ -38,12 +38,9 @@ test("handoff=fork seeds the child with the parent's LIVE branch", async () => {
 
 		// fork mode addresses the child with --session, never --session-id:
 		// pi hard-exits on the combination.
-		const childCommand = harness.execCalls
-			.filter((call) => call.args.includes("send-keys"))
-			.flatMap((call) => call.args)
-			.find((arg) => arg.includes("--provider"));
-		assert.ok(childCommand?.includes("'--session'"), childCommand);
-		assert.ok(!childCommand?.includes("--session-id"), childCommand);
+		const childCommand = harness.spawnedRpc[0]?.options.args ?? [];
+		assert.ok(childCommand.includes("--session"), childCommand.join(" "));
+		assert.ok(!childCommand.includes("--session-id"), childCommand.join(" "));
 	});
 });
 
@@ -76,13 +73,9 @@ test("subagent_resume continues the same transcript and counts only its own turn
 		assert.equal(resumed.usageFromLine, beforeResume, "the baseline is the transcript as it stood");
 		assert.notEqual(resumed.runDir, first.runDir, "the attempt gets its own run dir");
 
-		const childCommand = harness.execCalls
-			.filter((call) => call.args.includes("send-keys"))
-			.flatMap((call) => call.args)
-			.filter((arg) => arg.includes("'--session'"))
-			.at(-1);
-		assert.ok(childCommand?.includes("'--session'"));
-		assert.ok(!childCommand?.includes("--session-id"), childCommand);
+		const childCommand = harness.spawnedRpc.at(-1)?.options.args ?? [];
+		assert.ok(childCommand.includes("--session"));
+		assert.ok(!childCommand.includes("--session-id"), childCommand.join(" "));
 	});
 });
 
@@ -146,7 +139,11 @@ test("an interrupted run is refused a resume while its child is alive", async ()
 	// suggested next step (attach, or cancel first) must not include resuming.
 	await withHarness({ sessionManager: "liveBranch" }, async (harness, agentDir) => {
 		const first = (await harness.call("subagent", { task: "forked work", handoff: "fork" })).details as unknown as RunRecord;
-		await harness.writeInterrupt(first);
+		const child = await harness.waitForChild(first.id);
+		child.on("command", (cmd: Record<string, unknown>) => {
+			if (cmd.type === "abort") child.emitRecord({ type: "agent_settled", aborted: true });
+		});
+		await harness.call("subagent_interrupt", { id: first.id });
 		await waitFor(async () => (await harness.readRuns())[0].status === "interrupted");
 
 		const refused = await harness.call("subagent_resume", { id: first.id, message: "different plan" });
@@ -172,14 +169,7 @@ test("subagent_clean does not delete a run dir that still owns a live run's tran
 	// writing to an unlinked inode and lost every entry silently.
 	await withHarness({ sessionManager: "liveBranch" }, async (harness, agentDir) => {
 		const first = (await harness.call("subagent", { task: "forked work", handoff: "fork" })).details as unknown as RunRecord;
-		await harness.writeResult(first, {
-			version: 1,
-			status: "completed",
-			output: "ok",
-			finishedAt: Date.now(),
-			sessionFile: first.sessionFile,
-		});
-		await waitFor(async () => (await harness.readRuns()).find((run) => run.id === first.id)?.status === "completed");
+		await harness.completeRun(first, { output: "ok" });
 
 		// Resume it: the new run points at the old run's transcript and is running.
 		const resumed = (await harness.call("subagent_resume", { id: first.id, message: "more" })).details as unknown as RunRecord;
@@ -204,15 +194,17 @@ test("subagent_clean counts only transcripts it actually deletes", async () => {
 		const first = (await harness.call("subagent", { task: "forked work", handoff: "fork" })).details as unknown as RunRecord;
 		await completeRun(harness, first);
 		const resumed = (await harness.call("subagent_resume", { id: first.id, message: "more" })).details as unknown as RunRecord;
-		await harness.writeResult(resumed, {
-			version: 1,
-			status: "completed",
-			output: "ok",
-			// Old enough to be cleaned; the ancestor stays recent.
-			finishedAt: Date.now() - 7_200_000,
-			sessionFile: resumed.sessionFile,
-		});
-		await waitFor(async () => (await harness.readRuns()).find((run) => run.id === resumed.id)?.status === "completed");
+		await harness.completeRun(resumed, { output: "ok" });
+		// Backdate finishedAt on disk so older_than_hours: 1 selects resumed for deletion while first stays recent.
+		const runs = await harness.readRuns();
+		const target = runs.find((r) => r.id === resumed.id)!;
+		target.finishedAt = Date.now() - 7_200_000;
+		const runsPath = path.join(agentDir, "tmux-subagents", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "runs.json");
+		const { writeFile: wf } = await import("node:fs/promises");
+		await wf(runsPath, JSON.stringify(runs), "utf8");
+		// Re-load extension state or call subagent_clean? Wait: subagent_clean reads in-memory runs!
+		// We can mutate resumed.finishedAt in place since details is the RunRecord reference!
+		resumed.finishedAt = Date.now() - 7_200_000;
 
 		const cleaned = await harness.call("subagent_clean", { delete_files: true, older_than_hours: 1 });
 		assert.match(cleaned.text, /deleted 1 run dir\(s\)/, cleaned.text);

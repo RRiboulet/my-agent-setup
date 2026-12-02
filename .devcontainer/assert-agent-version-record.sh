@@ -3,7 +3,7 @@
 # canonical resolve/version kit, alongside resolve-agent-versions.sh.
 #
 # Usage: assert-agent-version-record.sh <subject> <dir>
-#   <subject>  the record's subject, e.g. pi-cli, mistral-vibe, my-agent-setup
+#   <subject>  the record's subject, e.g. pi-cli, my-agent-setup
 #   <dir>      the directory holding <subject>.version and <subject>.resolved
 #
 # <subject>.version is the policy: "latest" or an exact pin.

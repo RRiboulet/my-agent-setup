@@ -144,26 +144,26 @@ export interface DelegationState {
 
 export const DEFAULT_ROLES: Readonly<Record<string, RoleSpec>> = {
 	explore: {
-		provider: "opencode-go",
-		model: "deepseek-v4.1-flash",
+		provider: "dbx",
+		model: "model_service.models.1adp-deepseek-4-1-flash",
 		inheritModel: false,
 		thinking: "medium",
-		tools: ["read", "grep", "find", "ls"],
+		tools: ["read", "grep", "find", "ls", "bash"],
 		description: "Fast/cheap read-only codebase search and discovery",
 		configuredByUser: false,
 	},
 	research: {
-		provider: "opencode-go",
-		model: "deepseek-v4.1-flash",
+		provider: "dbx",
+		model: "model_service.models.1adp-deepseek-4-1-flash",
 		inheritModel: false,
 		thinking: "low",
-		tools: ["read", "grep", "find", "ls"],
+		tools: ["read", "grep", "find", "ls", "bash"],
 		description: "Fast/cheap read-only docs and reference lookup",
 		configuredByUser: false,
 	},
 	coder: {
-		provider: "opencode-go",
-		model: "hy4-flash-free",
+		provider: "dbx",
+		model: "model_service.models.1adp-gemini-4-hydrogen",
 		inheritModel: false,
 		thinking: "high",
 		description: "Mid-tier implementation, multi-file edits, and running tests/linters",
@@ -243,7 +243,7 @@ export const DEFAULT_DELEGATION_CONFIG: DelegationConfig = {
 	],
 	verifyExcludePatterns: ["test-local-", String.raw`\buvicorn\b`, String.raw`\bwatch\b`, String.raw`--watch\b`],
 	modelMentionPatterns: [
-		String.raw`\b(opus|sonnet|haiku|neon|hydrogen|deepseek|glm|mistral|gemini|claude|gpt[\w.-]*|hy4|openrouter|opencode-go|model|provider)\b`,
+		String.raw`\b(opus|sonnet|haiku|neon|hydrogen|deepseek|gemini|claude|gpt[\w.-]*|dbx[\w.-]*|1adp[\w.-]*|model|provider)\b`,
 	],
 	roles: DEFAULT_ROLES as Record<string, RoleSpec>,
 };
@@ -1320,7 +1320,7 @@ export function isReadOnlyBashAllowed(command: string): boolean {
 	const first = parsed.stages[0]!;
 	const cmd = first[0]!;
 
-	if (cmd === "ls" || cmd === "wc") {
+	if (cmd === "ls" || cmd === "wc" || cmd === "stat") {
 		// Allowed read-only inspection commands
 	} else if (cmd === "git") {
 		const subIdx = skipGitPrefix(first);
@@ -1605,7 +1605,7 @@ function classifyReadOnlyCommandPrefix(tokens: string[]): LeadingCommandClass {
 	if (tokens.length === 0) return { kind: "other" };
 	const cmd = tokens[0]!;
 
-	if (cmd === "ls" || cmd === "wc") {
+	if (cmd === "ls" || cmd === "wc" || cmd === "stat") {
 		return { kind: "allowed-direct" };
 	}
 
@@ -1651,22 +1651,32 @@ function classifyReadOnlyCommandPrefix(tokens: string[]): LeadingCommandClass {
 
 const DEFAULT_BASH_CODER_REASON = "Delegate shell/test/build execution to subagent({ role: 'coder', task: '...' })";
 
-export function explainReadOnlyBashBlock(command: string): string {
+type ReadOnlyBashBlockReason =
+	| { kind: "empty" }
+	| { kind: "disallowed-constructs"; constructs: string[] }
+	| { kind: "unclosed-quote" }
+	| { kind: "empty-pipe-stage" }
+	| { kind: "bad-pipe-sink"; formattedSinks: string; isGitLsFiles: boolean }
+	| { kind: "git-ls-files" }
+	| { kind: "read-only-search"; commandName: string; toolHint: string }
+	| { kind: "other" };
+
+function classifyReadOnlyBashBlock(command: string): ReadOnlyBashBlockReason {
 	const trimmed = String(command ?? "").trim();
-	if (!trimmed) return DEFAULT_BASH_CODER_REASON;
+	if (!trimmed) return { kind: "empty" };
 
 	const analysis = analyzeShellCommand(trimmed);
 	const prefix = classifyReadOnlyCommandPrefix(analysis.firstStageTokens);
 
 	if (prefix.kind === "allowed-direct" || prefix.kind === "git-ls-files") {
 		if (analysis.disallowedConstructs.length > 0) {
-			return `Direct bash only allows single simple read-only commands without shell chaining, subshells, redirects, or newlines (found: ${analysis.disallowedConstructs.join(", ")}). Split into separate simple calls or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+			return { kind: "disallowed-constructs", constructs: analysis.disallowedConstructs };
 		}
 		if (analysis.unclosedQuote) {
-			return "Direct bash command has an unclosed quote. Fix quoting for a single simple command or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
+			return { kind: "unclosed-quote" };
 		}
 		if (analysis.hasEmptyPipeStage) {
-			return "Direct bash command has an empty pipe stage. Run a single simple command or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
+			return { kind: "empty-pipe-stage" };
 		}
 
 		const badSinks = analysis.stages
@@ -1674,18 +1684,18 @@ export function explainReadOnlyBashBlock(command: string): string {
 			.map((stage) => stage[0] ?? "")
 			.filter((sink) => !ALLOWED_PIPE_SINKS.has(sink));
 		if (badSinks.length > 0) {
-			const formattedSinks = badSinks.map((s) => `| ${s}`).join(", ");
-			if (prefix.kind === "git-ls-files") {
-				return `Unsupported pipe sink (${formattedSinks}) in direct bash (only | head, | tail, | wc, | cat are allowed; \`git ls-files\` is also outside the direct bash allowlist). Filter in JS/codemode, use \`find\`/\`grep\`/\`ls\`, or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
-			}
-			return `Unsupported pipe sink (${formattedSinks}) in direct bash (only | head, | tail, | wc, | cat are allowed). Run without the pipe and filter in JS/codemode, split calls, or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+			return {
+				kind: "bad-pipe-sink",
+				formattedSinks: badSinks.map((s) => `| ${s}`).join(", "),
+				isGitLsFiles: prefix.kind === "git-ls-files",
+			};
 		}
 
 		if (prefix.kind === "git-ls-files") {
-			return "Direct bash does not allow `git ls-files`. Use `find`/`ls` directly or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
+			return { kind: "git-ls-files" };
 		}
 
-		return DEFAULT_BASH_CODER_REASON;
+		return { kind: "other" };
 	}
 
 	if (prefix.kind === "read-only-search") {
@@ -1693,12 +1703,65 @@ export function explainReadOnlyBashBlock(command: string): string {
 			(c) => c === "redirect (>)" || (c.startsWith("redirect (") && c !== "redirect (2>)"),
 		);
 		if (hasOutputRedirect) {
-			return DEFAULT_BASH_CODER_REASON;
+			return { kind: "other" };
 		}
-		return `Direct bash does not allow \`${analysis.firstStageTokens[0]}\` for read-only search/inspection. Use \`read\`/\`grep\`/\`find\`/\`ls\` directly (prefer \`${prefix.toolHint}\`) or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+		return {
+			kind: "read-only-search",
+			commandName: analysis.firstStageTokens[0] ?? "",
+			toolHint: prefix.toolHint,
+		};
 	}
 
-	return DEFAULT_BASH_CODER_REASON;
+	return { kind: "other" };
+}
+
+export function explainReadOnlyBashBlock(command: string): string {
+	const reason = classifyReadOnlyBashBlock(command);
+	switch (reason.kind) {
+		case "disallowed-constructs":
+			return `Direct bash only allows single simple read-only commands without shell chaining, subshells, redirects, or newlines (found: ${reason.constructs.join(", ")}). Split into separate simple calls or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+		case "unclosed-quote":
+			return "Direct bash command has an unclosed quote. Fix quoting for a single simple command or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
+		case "empty-pipe-stage":
+			return "Direct bash command has an empty pipe stage. Run a single simple command or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
+		case "bad-pipe-sink":
+			if (reason.isGitLsFiles) {
+				return `Unsupported pipe sink (${reason.formattedSinks}) in direct bash (only | head, | tail, | wc, | cat are allowed; \`git ls-files\` is also outside the direct bash allowlist). Filter in JS/codemode, use \`find\`/\`grep\`/\`ls\`, or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+			}
+			return `Unsupported pipe sink (${reason.formattedSinks}) in direct bash (only | head, | tail, | wc, | cat are allowed). Run without the pipe and filter in JS/codemode, split calls, or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+		case "git-ls-files":
+			return "Direct bash does not allow `git ls-files`. Use `find`/`ls` directly or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
+		case "read-only-search":
+			return `Direct bash does not allow \`${reason.commandName}\` for read-only search/inspection. Use \`read\`/\`grep\`/\`find\`/\`ls\` directly (prefer \`${reason.toolHint}\`) or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+		case "empty":
+		case "other":
+			return DEFAULT_BASH_CODER_REASON;
+	}
+}
+
+export function explainWorkerReadOnlyBashBlock(command: string, role?: string): string {
+	const roleLabel = role?.trim().toLowerCase() === "research" ? "research" : "explore";
+	const workerGuidance =
+		`Read-only \`${roleLabel}\` (\`explore\`/\`research\`) workers are restricted to simple read-only bash commands (like \`ls\`, \`stat\`, \`wc\`, and read-only \`git\`/\`gh\` subcommands without chaining, subshells, or redirects). Use \`read\`/\`grep\`/\`find\`/\`ls\` instead, or report what cannot be run.`;
+
+	const reason = classifyReadOnlyBashBlock(command);
+	switch (reason.kind) {
+		case "disallowed-constructs":
+			return `Blocked in ${roleLabel} worker: shell chaining, subshells, redirects, or newlines are not allowed (found: ${reason.constructs.join(", ")}). ${workerGuidance}`;
+		case "unclosed-quote":
+			return `Blocked in ${roleLabel} worker: unclosed quote in command. ${workerGuidance}`;
+		case "empty-pipe-stage":
+			return `Blocked in ${roleLabel} worker: empty pipe stage in command. ${workerGuidance}`;
+		case "bad-pipe-sink":
+			return `Blocked in ${roleLabel} worker: unsupported pipe sink (${reason.formattedSinks}); only | head, | tail, | wc, | cat are allowed. ${workerGuidance}`;
+		case "git-ls-files":
+			return `Blocked in ${roleLabel} worker: \`git ls-files\` is not in the read-only bash allowlist. ${workerGuidance}`;
+		case "read-only-search":
+			return `Blocked in ${roleLabel} worker: \`${reason.commandName}\` is not allowed in bash; prefer \`${reason.toolHint}\`. ${workerGuidance}`;
+		case "empty":
+		case "other":
+			return workerGuidance;
+	}
 }
 
 const REVIEW_INSPECTION_GIT_SUBCOMMANDS = new Set(["diff", "show", "status", "log"]);
@@ -2067,7 +2130,7 @@ export function applySubagentPatches(patches: readonly SubagentPatch[]): void {
 
 // --- Steer & completion gate tracking --------------------------------------
 
-const STEER_TOOLS = new Set(["subagent_interrupt", "subagent_resume", "subagent_answer"]);
+const STEER_TOOLS = new Set(["subagent_interrupt", "subagent_resume"]);
 
 export function recordRunStarted(state: DelegationState, payload: RunStartedPayload): void {
 	const runId = hasNonEmptyString(payload.runId) ? payload.runId.trim() : "";
@@ -2094,10 +2157,7 @@ export function resolveSteerRunId(
 	input: unknown,
 ): { rawRunId: string; rootId: string | null } {
 	const rec = isRecord(input) ? input : {};
-	const candidates =
-		toolName === "subagent_answer"
-			? [rec.runId, rec.run_id, rec.id]
-			: [rec.id, rec.runId, rec.run_id];
+	const candidates = [rec.id, rec.runId, rec.run_id];
 	const nonEmpty: string[] = [];
 	for (const candidate of candidates) {
 		if (hasNonEmptyString(candidate)) {
@@ -2379,7 +2439,12 @@ export function formatModeDirective(turnMode: TurnMode, discoveryBudget: number)
 	}
 }
 
-export function formatDelegationSection(state: DelegationState, config: DelegationConfig): string {
+export function formatTurnDirective(state: DelegationState, config: DelegationConfig): string {
+	const directive = formatModeDirective(state.turnMode, state.discoveryBudget);
+	return state.directBypass ? `${directive} (${config.directPrefix} active for this turn.)` : directive;
+}
+
+export function formatDelegationSection(config: DelegationConfig): string {
 	const roleLines = Object.entries(config.roles).map(([name, spec]) => {
 		const target = spec.inheritModel
 			? "inherit parent model"
@@ -2391,15 +2456,13 @@ export function formatDelegationSection(state: DelegationState, config: Delegati
 		if (spec.tools?.length) details.push(`tools=[${spec.tools.join(",")}]`);
 		return `- ${name} (${details.join(", ")}): ${spec.description}`;
 	});
-	const bypassNote = state.directBypass ? ` | ${config.directPrefix} active for this turn` : "";
 
 	return [
-		`## Pragmatic Orchestrator Delegation (${config.mode}${bypassNote})`,
+		`## Pragmatic Orchestrator Delegation (${config.mode})`,
 		"You are the user-facing orchestrator on the current session model. Understand intent, clarify tradeoffs, plan, delegate heavy execution to subagents, and verify results—avoid spending frontier tokens on broad discovery, routine multi-file edits, or verbose command output.",
-		formatModeDirective(state.turnMode, state.discoveryBudget),
 		"",
 		"**Role split:**",
-		`- **Handle directly (orchestrator):** conversation, requirement playback, clarifying questions, architecture decisions, task breakdown, short read-only inspection within the discovery budget (\`read\`/\`grep\`/\`find\`/\`ls\`; read-only shell \`ls\`, \`wc\`, \`git status|diff|log|show|rev-parse|branch|merge-base|describe|fetch\`, \`gh auth status|pr|run|issue|release\` — single simple commands only: no \`&&\`, \`||\`, \`;\`, subshells \`(...)\`, redirects \`>\`/\`<\`, or pipes other than \`| head|tail|wc|cat\`; split into separate calls or delegate to \`explore\` otherwise), reviewing subagent diffs/output (and recording main-model reviews via \`${RECORD_REVIEW_TOOL}\` after diff inspection), and tiny surgical \`edit\`s (≤${config.maxEditLines} changed lines total across up to ${config.maxEditedFilesPerTurn} files per turn, on \`read\` files, no \`write\`).`,
+		`- **Handle directly (orchestrator):** conversation, requirement playback, clarifying questions, architecture decisions, task breakdown, short read-only inspection within the discovery budget (\`read\`/\`grep\`/\`find\`/\`ls\`; read-only shell \`ls\`, \`stat\`, \`wc\`, \`git status|diff|log|show|rev-parse|branch|merge-base|describe|fetch\`, \`gh auth status|pr|run|issue|release\` — single simple commands only: no \`&&\`, \`||\`, \`;\`, subshells \`(...)\`, redirects \`>\`/\`<\`, or pipes other than \`| head|tail|wc|cat\`; split into separate calls or delegate to \`explore\` otherwise), reviewing subagent diffs/output (and recording main-model reviews via \`${RECORD_REVIEW_TOOL}\` after diff inspection), and tiny surgical \`edit\`s (≤${config.maxEditLines} changed lines total across up to ${config.maxEditedFilesPerTurn} files per turn, on \`read\` files, no \`write\`).`,
 		`- **Delegate by default (\`subagent\`):** \`explore\` (broad/parallel codebase discovery), \`research\` (docs/external references), \`coder\` (implementation, file creation/\`write\`, over-budget edits, tests/lint/build without long-lived servers/watchers), \`reviewer\` (independent diff review at ≥${config.reviewThresholdFiles} non-doc files or ≥${config.reviewThresholdLines} changed lines), \`security-reviewer\` (vulnerability audits and \`/security-review\`).`,
 		"",
 		"**Configured roles:**",
@@ -2408,8 +2471,12 @@ export function formatDelegationSection(state: DelegationState, config: Delegati
 		"**Delegation rules:**",
 		`1. Always pass \`role\` on \`subagent\` calls (single and \`tasks[]\`); omit \`provider\`/\`model\` unless the user prompt explicitly names one or uses \`${config.directPrefix}\`.`,
 		`2. Write self-contained briefs: workers do not see prior turns or loaded skills. Include goal, exact paths, constraints, conventions, acceptance criteria, and verification commands verbatim; use \`handoff: "standalone"\` (default) or \`"lineage"\` (\`"fork"\` is blocked in \`enforce\`).`,
-		"3. Parallelize non-overlapping work (`tasks[]`); keep edits to overlapping files sequential.",
-		`4. Steer at most ${config.steerUnlockThreshold} times (\`subagent_answer\` / \`subagent_resume\` / \`subagent_interrupt\`) for same-task follow-ups before escalating; after ${config.steerUnlockThreshold} steers to the same stalled worker lineage in a turn, direct parent editing unlocks for that turn.`,
+		`   - Keep each \`coder\` task scoped (<30 turns; split large multi-area work into separate runs).`,
+		`   - Instruct workers to bound verbose command output (\`--test-reporter=dot\`, \`--quiet\`, \`| tail -n 100\`, targeted test files), avoid re-reading files already read in the run, use \`grep -n\` + \`read({ offset, limit })\` on large files, and filter/summarize in \`codemode\` instead of returning raw dumps.`,
+		"3. Parallelize non-overlapping work (`tasks[]`) or isolate concurrent branches in linked git worktrees (`.worktrees/`); use `orchestrator_workspace` / `orchestrator_reserve` strictly for cross-session peers sharing one worktree.",
+		`   - Pass \`timeoutMs > 600_000\` (e.g., \`1_800_000\`) to \`subagent_wait\` for long builds or deployments.`,
+		"   - In `codemode`, build JSON and shell strings with `JSON.stringify` or clean variables instead of unescaped nested quotes; if an `edit` fails to match, `read` the target line slice before retrying.",
+		`4. Steer at most ${config.steerUnlockThreshold} times (\`subagent_resume\` / \`subagent_interrupt\`) for same-task follow-ups before escalating; after ${config.steerUnlockThreshold} steers to the same stalled worker lineage in a turn, direct parent editing unlocks for that turn.`,
 		`5. Verify before claiming done: run real test/lint/build commands in \`coder\` after code edits, satisfy code review at ≥${config.reviewThresholdFiles} files or ≥${config.reviewThresholdLines} lines (either inspect the diff/files and call \`${RECORD_REVIEW_TOOL}\`, or run \`reviewer\`/\`security-reviewer\`/\`/review\`), and report honest statuses (\`passed\`, \`failed\`, \`not_run\`, \`unavailable\`).`,
 		`Skill override: in \`enforce\` mode, route adapted skills' inline edit/test/build steps through \`subagent({ role: "coder" })\` (unless \`${config.directPrefix}\`). Escape hatches: \`${config.directPrefix}\` (single turn) or \`/delegation [enforce|warn|off]\`.`,
 	].join("\n");

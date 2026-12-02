@@ -1,6 +1,6 @@
 ---
 name: teach
-description: "User-invoked /teach (pi: /skill:teach): teach a topic across sessions in a stateful workspace of lessons and records. (vibe: /teach)"
+description: "User-invoked /teach (pi: /skill:teach): teach a topic across sessions in a stateful workspace of lessons and records."
 disable-model-invocation: true
 ---
 
@@ -21,7 +21,7 @@ Resolve it from what the user said. Otherwise:
 2. If you were invoked inside a project checkout — this repository included — **do not** create it there. A teaching workspace is a standing thing, not project work: it would show up as untracked scope in every `prove-it-works` and every diff. Use `<agent dir>/learning/<topic-slug>` instead, where the agent dir is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}` and is persistent across container rebuilds.
 3. If they want to keep the lessons, commit them, or share them, that is a workspace of its own: suggest a dedicated git repository.
 
-> **Harness note:** Default workspace root is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/learning` (or an explicit path you name). On Vibe there is no pi agent dir: use `~/.vibe/learning/<topic-slug>`, equally persistent.
+> **Harness note:** Default workspace root is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/learning` on pi, or `${XDG_DATA_HOME:-$HOME/.local/share}/agent-learning` on Copilot CLI.
 
 Never commit a teaching workspace into someone else's project. Say where the workspace is before creating it.
 
@@ -136,4 +136,4 @@ Say these when they matter rather than padding the course:
 
 ## Where this sits
 
-`teach` is standalone, and its only real neighbour here is `/skill:handoff` (Vibe: `/handoff`): when a `grilling` session hits something the user does not understand, hand off to a teaching workspace, learn it there, then come back with the understanding. `to-spec`, `to-tickets` and `implement` share nothing with it — the workspace is not project work.
+`teach` is standalone, and its only real neighbour here is `/skill:handoff`: when a `grilling` session hits something the user does not understand, hand off to a teaching workspace, learn it there, then come back with the understanding. `to-spec`, `to-tickets` and `implement` share nothing with it — the workspace is not project work.

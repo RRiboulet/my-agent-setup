@@ -21,7 +21,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 
@@ -52,6 +52,7 @@ test("the per-container agent dir is spelled out in devcontainer.json only", () 
 
 	const offenders = trackedFiles()
 		.filter((file) => !EXEMPT.has(file))
+		.filter((file) => existsSync(path.join(REPO_ROOT, file)))
 		.filter((file) => {
 			const text = read(file);
 			// A binary file cannot carry a path in a form a reader would copy.

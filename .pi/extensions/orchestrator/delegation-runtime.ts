@@ -5,7 +5,8 @@
  * session lifecycle hooks, in-place `subagent` tool_call patching, guardrail
  * enforcement/warnings, event bus subscriptions, and the `/delegation` command.
  *
- * Completely inert for delegated worker sessions (`isDelegatedWorker === true`).
+ * Enforces read-only bash on `explore`/`research` delegated workers; inert for
+ * other delegated worker roles (`isDelegatedWorker === true`).
  */
 
 import type { ExtensionAPI, ExtensionContext, ToolExposure } from "@earendil-works/pi-coding-agent";
@@ -25,10 +26,12 @@ import {
 	evaluateParentWrite,
 	evaluateSubagentCall,
 	explainReadOnlyBashBlock,
+	explainWorkerReadOnlyBashBlock,
 	extractEditInfo,
 	formatDelegationSection,
 	formatDelegationStatus,
 	formatLiveRunsSettlementMessage,
+	formatTurnDirective,
 	isReadOnlyBashAllowed,
 	isReviewInspectionBashCommand,
 	normalizeFilePath,
@@ -53,11 +56,14 @@ import { resolveWorkspaceToolExposure } from "./workspace-runtime.ts";
 
 export const DELEGATION_GATE_MESSAGE_TYPE = "orchestrator-delegation-gate";
 export const DELEGATION_STATUS_MESSAGE_TYPE = "orchestrator-delegation-status";
+export const DELEGATION_TURN_MESSAGE_TYPE = "orchestrator-delegation-turn";
 export const DELEGATION_WRITE_ENTRY = "orchestrator-delegation-write";
 
 export interface DelegationRuntimeOptions {
 	/** Delegated workers never enforce parent guardrails or register `/delegation`. */
 	isDelegatedWorker?: boolean;
+	/** Child subagent role (defaults to `process.env.PI_SUBAGENT_ROLE` read at init). */
+	subagentRole?: string;
 	getProjectVerificationCommand?: () => string | null;
 	hasLiveRuns?: () => boolean;
 	getLiveRunIds?: () => string[];
@@ -66,12 +72,14 @@ export interface DelegationRuntimeOptions {
 	parkForLiveRuns?: () => void;
 	consumeOverride?: () => boolean;
 	consumeSettleOverride?: () => boolean;
+	isPolicyBlocked?: (event: object) => boolean;
 }
 
 export interface DelegationRuntimeHandle {
 	registerSettleGate: () => void;
 	isEnforcing: () => boolean;
 	hasPendingGate: () => boolean;
+	wasBlocked: (event: object) => boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -186,14 +194,32 @@ export function registerDelegationRuntime(
 ): DelegationRuntimeHandle {
 	const worker = options.isDelegatedWorker ?? isWorkerRole(ORCHESTRATOR_ROLE);
 	if (worker) {
+		const childRole = (options.subagentRole ?? process.env.PI_SUBAGENT_ROLE ?? "").trim().toLowerCase();
+		if (childRole === "explore" || childRole === "research") {
+			pi.on("tool_call", async (event) => {
+				const toolName = typeof event.toolName === "string" ? event.toolName : "";
+				if (toolName !== "bash" && toolName !== "powershell") return;
+				const cmd = isRecord(event.input) && typeof event.input.command === "string" ? event.input.command : "";
+				if (!isReadOnlyBashAllowed(cmd)) {
+					return { block: true, reason: explainWorkerReadOnlyBashBlock(cmd, childRole) };
+				}
+				return;
+			});
+		}
 		return {
 			registerSettleGate: () => {},
 			isEnforcing: () => false,
 			hasPendingGate: () => false,
+			wasBlocked: () => false,
 		};
 	}
 
 	let state = createDelegationState();
+	const blockedToolCallEvents = new WeakSet<object>();
+	const blockToolCall = (event: object, reason: string | undefined) => {
+		blockedToolCallEvents.add(event);
+		return { block: true as const, reason };
+	};
 	let cachedBaseConfig: DelegationConfig | null = null;
 	let sessionModeOverride: DelegationMode | null = null;
 	let lastCwd: string | undefined;
@@ -272,11 +298,10 @@ export function registerDelegationRuntime(
 		name: RECORD_REVIEW_TOOL,
 		label: "Record main-model review",
 		description:
-			"Record a structured code review performed directly by the main model after inspecting post-edit diffs or modified files (`git diff` / `git show` / `read`). Satisfies the post-edit `code-review` gate when verdict is `pass` or `accepted_with_notes`; `fail` leaves the gate armed until fixes are re-reviewed.",
+			"Record a main-model code review after inspecting post-edit diffs/files (`git diff` / `read`). Clears `code-review` gate on `pass` or `accepted_with_notes`; `fail` keeps it armed.",
 		promptSnippet: "Record a main-model post-edit code review verdict after inspecting the diff",
 		promptGuidelines: [
-			"Inspect the post-edit diff (`git diff` / `read`) before calling orchestrator_record_review.",
-			"Use verdict `pass` or `accepted_with_notes` only when inspected changes are verified; use `fail` if blocking issues remain.",
+			"Inspect the post-edit diff (`git diff` / `read`) before calling; use `pass` or `accepted_with_notes` only when verified.",
 		],
 		parameters: Type.Object({
 			verdict: Type.Union(
@@ -385,10 +410,15 @@ export function registerDelegationRuntime(
 		const config = effectiveConfig(ctx);
 
 		const isPromptStart = typeof event.prompt === "string";
+		let reclassified = false;
 		if (isPromptStart) {
 			const classification = classifyTurn(event.prompt, config);
 			resetTurnState(state, classification);
-		} else if (event.messageType === "custom" && config.mode !== "off") {
+		} else if (
+			event.messageType === "custom" &&
+			config.mode !== "off" &&
+			!(isRecord(event.message) && event.message.customType === DELEGATION_TURN_MESSAGE_TYPE)
+		) {
 			// R3: a mid-turn custom message (wake/follow-up) whose text carries an
 			// explicit task shape reclassifies the turn; the discovery budget
 			// refills once per turn to the new mode's budget. Shape-less prose
@@ -398,6 +428,9 @@ export function registerDelegationRuntime(
 				const classification = classifyTurn(signal, config);
 				if (classification.shapeMatched === true) {
 					const reclassification = reclassifyTurn(state, config, classification);
+					if (reclassification.changed) {
+						reclassified = true;
+					}
 					if (reclassification.refilled) {
 						ctx.ui?.notify?.(
 							`Turn reclassified to "${state.turnMode}"; discovery budget refilled to ${state.discoveryBudget} calls for this turn.`,
@@ -411,7 +444,7 @@ export function registerDelegationRuntime(
 		if ((isPromptStart || event.messageType === "custom") && config.mode !== "off") {
 			const sections = event.systemPromptOptions?.sections;
 			if (isRecord(sections)) {
-				sections[DELEGATION_SECTION] = formatDelegationSection(state, config);
+				sections[DELEGATION_SECTION] = formatDelegationSection(config);
 			} else if (!warnedMissingSections) {
 				warnedMissingSections = true;
 				ctx.ui?.notify?.(
@@ -422,9 +455,20 @@ export function registerDelegationRuntime(
 		}
 
 		syncParentWriteTool(ctx);
+
+		if ((isPromptStart || reclassified) && config.mode !== "off") {
+			return {
+				message: {
+					customType: DELEGATION_TURN_MESSAGE_TYPE,
+					content: formatTurnDirective(state, config),
+					display: false,
+				},
+			};
+		}
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		if (options.isPolicyBlocked?.(event)) return;
 		const toolName = typeof event.toolName === "string" ? event.toolName : "";
 		if (!toolName) return;
 
@@ -435,7 +479,7 @@ export function registerDelegationRuntime(
 				canUseModel: makeCanUseModel(ctx.modelRegistry),
 			});
 			if (!evalResult.allowed && config.mode === "enforce") {
-				return { block: true, reason: evalResult.reason };
+				return blockToolCall(event, evalResult.reason);
 			}
 			if (evalResult.reason && config.mode === "warn") {
 				ctx.ui?.notify?.(evalResult.reason, "warning");
@@ -455,7 +499,7 @@ export function registerDelegationRuntime(
 		if (config.discoveryTools.includes(toolName)) {
 			const result = evaluateDiscovery(state, config, toolName);
 			if (!result.allowed) {
-				if (config.mode === "enforce") return { block: true, reason: result.reason };
+				if (config.mode === "enforce") return blockToolCall(event, result.reason);
 				if (config.mode === "warn") ctx.ui?.notify?.(result.reason ?? "Discovery budget exceeded.", "warning");
 				return;
 			}
@@ -467,7 +511,7 @@ export function registerDelegationRuntime(
 		if (toolName === "write" || toolName === "edit") {
 			const result = evaluateParentWrite(state, config, toolName, event.input, ctx.cwd);
 			if (!result.allowed) {
-				if (config.mode === "enforce") return { block: true, reason: result.reason };
+				if (config.mode === "enforce") return blockToolCall(event, result.reason);
 				if (config.mode === "warn") ctx.ui?.notify?.(result.reason ?? "Parent edit cap exceeded.", "warning");
 				return;
 			}
@@ -484,7 +528,7 @@ export function registerDelegationRuntime(
 				if (gate.pending.length > 0) {
 					if (config.mode === "enforce") {
 						if (options.consumeOverride?.()) return;
-						return { block: true, reason: gate.reason };
+						return blockToolCall(event, gate.reason);
 					}
 					if (config.mode === "warn") ctx.ui?.notify?.(gate.reason, "warning");
 				}
@@ -492,7 +536,7 @@ export function registerDelegationRuntime(
 			}
 			if (!isReadOnlyBashAllowed(cmd)) {
 				const reason = explainReadOnlyBashBlock(cmd);
-				if (config.mode === "enforce") return { block: true, reason };
+				if (config.mode === "enforce") return blockToolCall(event, reason);
 				if (config.mode === "warn") ctx.ui?.notify?.(reason, "warning");
 			}
 			return;
@@ -520,28 +564,6 @@ export function registerDelegationRuntime(
 
 		const config = effectiveConfig(ctx);
 		const input = isRecord(event.input) ? event.input : {};
-
-		if (toolName === "subagent_answer") {
-			if (config.mode === "off" || state.directBypass) return;
-			const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
-			if (toolCallId && state.countedSteerToolCallIds.has(toolCallId)) return;
-			if (/^\s*Not sent:/i.test(firstTextContent(event.content))) return;
-			const detailsRunId = extractRunIdFromDetails(event.details);
-			const steer = detailsRunId
-				? recordSteer(state, config, toolName, { runId: detailsRunId })
-				: recordSteer(state, config, toolName, input);
-			if (steer.count > 0 && toolCallId) {
-				state.countedSteerToolCallIds.add(toolCallId);
-			}
-			if (steer.newlyUnlocked) {
-				syncParentWriteTool(ctx);
-				ctx.ui?.notify?.(
-					`Direct parent editing unlocked for this turn after ${steer.count} steers.`,
-					"info",
-				);
-			}
-			return;
-		}
 
 		if (toolName === "read") {
 			const rawPath =
@@ -687,8 +709,13 @@ export function registerDelegationRuntime(
 	pi.registerCommand("delegation", {
 		description: "Inspect or toggle Pragmatic Orchestrator delegation mode (enforce | warn | off | --json)",
 		handler: async (args, ctx) => {
+			reloadBaseConfig(ctx);
 			const trimmed = args.trim();
 			const lower = trimmed.toLowerCase();
+			if ((DELEGATION_MODES as readonly string[]).includes(lower)) {
+				sessionModeOverride = lower as DelegationMode;
+			}
+			syncParentWriteTool(ctx);
 
 			if (trimmed === "--json") {
 				const config = effectiveConfig(ctx);
@@ -733,8 +760,6 @@ export function registerDelegationRuntime(
 			}
 
 			if ((DELEGATION_MODES as readonly string[]).includes(lower)) {
-				sessionModeOverride = lower as DelegationMode;
-				syncParentWriteTool(ctx);
 				const config = effectiveConfig(ctx);
 				pi.sendMessage(
 					{
@@ -778,5 +803,6 @@ export function registerDelegationRuntime(
 			const config = effectiveConfig();
 			return config.mode === "enforce" && !state.directBypass && evaluateCompletionGate(state, config).pending.length > 0;
 		},
+		wasBlocked: (event: object) => blockedToolCallEvents.has(event),
 	};
 }

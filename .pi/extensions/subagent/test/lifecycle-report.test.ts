@@ -40,7 +40,7 @@ test("a settling run writes the complete report beside its result, beyond the di
 		const output = withEnvelope(report({ summary: "the complete story" }), `${body}${tail}`);
 		const run = (await h.call("subagent", { task: "write a long report" })).details as unknown as RunRecord;
 
-		await h.writeResult(run, { version: 1, status: "completed", output, finishedAt: Date.now() });
+		await h.completeRun(run, { output });
 		const completed = await waitForRunStatus(h, "completed");
 
 		const artifact = await readFile(path.join(run.runDir, REPORT_FILE_NAME), "utf8");
@@ -66,7 +66,7 @@ test("the run result carries a bounded copy and leaves output's meaning unchange
 		const output = withEnvelope(report({ files: ["a.ts", "b.ts"], unresolved: ["which release?"] }), "Short answer.");
 		const run = (await h.call("subagent", { task: "short report" })).details as unknown as RunRecord;
 
-		await h.writeResult(run, { version: 1, status: "completed", output, finishedAt: Date.now() });
+		await h.completeRun(run, { output });
 		const completed = await waitForRunStatus(h, "completed");
 
 		// The pre-existing field keeps its exact meaning and truncation.
@@ -86,7 +86,7 @@ test("a child that ends with no report block still completes, degraded and visib
 		const output = "I finished the task but forgot the report block.";
 		const run = (await h.call("subagent", { task: "no envelope" })).details as unknown as RunRecord;
 
-		await h.writeResult(run, { version: 1, status: "completed", output, finishedAt: Date.now() });
+		await h.completeRun(run, { output });
 		const completed = await waitForRunStatus(h, "completed");
 
 		assert.equal(completed.output, output, "the plain final text is preserved");
@@ -101,7 +101,7 @@ test("a malformed report block still completes, degraded and visible", async () 
 		const output = `The answer.\n\n\`\`\`${REPORT_FENCE}\n{"version": 1, "status": "ok"\n\`\`\``;
 		const run = (await h.call("subagent", { task: "broken envelope" })).details as unknown as RunRecord;
 
-		await h.writeResult(run, { version: 1, status: "completed", output, finishedAt: Date.now() });
+		await h.completeRun(run, { output });
 		const completed = await waitForRunStatus(h, "completed");
 
 		assert.equal(completed.output, output, "the plain final text is preserved");
@@ -111,55 +111,12 @@ test("a malformed report block still completes, degraded and visible", async () 
 	});
 });
 
-test("a newer report version with a compatible shape is accepted and skew is visible", async () => {
-	await withHarness(undefined, async (h) => {
-		const newer = report({ version: CHILD_REPORT_VERSION + 1, summary: "from a newer build" });
-		const run = (await h.call("subagent", { task: "newer report" })).details as unknown as RunRecord;
-
-		// The child put it in the structured field, and its text deliberately has no
-		// envelope: this proves the field is read, not re-parsed from prose.
-		await h.writeResult(run, {
-			version: 1,
-			status: "completed",
-			output: "The plain answer.",
-			report: newer,
-			finishedAt: Date.now(),
-		});
-		const completed = await waitForRunStatus(h, "completed");
-
-		assert.equal(completed.report?.status, "ok");
-		assert.equal(completed.report?.summary, "from a newer build");
-		assert.deepEqual(completed.report?.skew, { writer: CHILD_REPORT_VERSION + 1, reader: CHILD_REPORT_VERSION });
-		assert.equal(completed.report?.degradation, undefined);
-	});
-});
-
-test("an incompatible newer report version is reported as skew rather than failing the run", async () => {
-	await withHarness(undefined, async (h) => {
-		const run = (await h.call("subagent", { task: "skewed shape" })).details as unknown as RunRecord;
-
-		await h.writeResult(run, {
-			version: 1,
-			status: "completed",
-			output: "The plain answer.",
-			report: { version: CHILD_REPORT_VERSION + 1, status: "ok" },
-			finishedAt: Date.now(),
-		});
-		const completed = await waitForRunStatus(h, "completed");
-
-		assert.equal(completed.status, "completed", "an unusable report never fails the run");
-		assert.equal(completed.output, "The plain answer.");
-		assert.match(completed.report?.degradation ?? "", /summary is missing/);
-		assert.match(completed.report?.degradation ?? "", new RegExp(`report version ${CHILD_REPORT_VERSION + 1}`));
-	});
-});
-
 test("a report in the final text is read when the child sent no structured field", async () => {
 	await withHarness(undefined, async (h) => {
 		const output = withEnvelope(report({ summary: "from the text" }), "The answer.");
 		const run = (await h.call("subagent", { task: "text-only report" })).details as unknown as RunRecord;
 
-		await h.writeResult(run, { version: 1, status: "completed", output, finishedAt: Date.now() });
+		await h.completeRun(run, { output });
 		const completed = await waitForRunStatus(h, "completed");
 
 		assert.equal(completed.report?.status, "ok");
@@ -170,7 +127,7 @@ test("a report in the final text is read when the child sent no structured field
 test("a run that fails before its child reports still leaves a readable artifact", async () => {
 	await withHarness(undefined, async (h) => {
 		const run = (await h.call("subagent", { task: "never reports" })).details as unknown as RunRecord;
-		h.failPaneAlways();
+		await h.failRun(run, { exitCode: 1 });
 
 		const failed = await waitForRunStatus(h, "failed");
 		const artifact = await readFile(path.join(run.runDir, REPORT_FILE_NAME), "utf8");

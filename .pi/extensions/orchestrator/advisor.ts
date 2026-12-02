@@ -648,8 +648,7 @@ export interface ConsultAdvisorArgs {
 	config: AdvisorConfig;
 	digest: AdvisorDigest;
 	signal?: AbortSignal;
-	/** The parent session's id. Providers that route by conversation (OpenCode
-	 *  requires `x-opencode-session`) reject a request without it. */
+	/** The parent session's id, forwarded for provider conversation affinity. */
 	sessionId?: string;
 	/** Injected so tests never read real credentials. */
 	env?: NodeJS.ProcessEnv;

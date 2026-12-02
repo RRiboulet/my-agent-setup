@@ -14,8 +14,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import jiraExtension from "../../jira/index.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
-import webSearchExtension from "../../native-web-search.ts";
 import todosExtension from "../../todos.ts";
 import subagentExtension from "../index.ts";
 import { createFakeHost } from "./fake-pi.ts";
@@ -33,7 +33,9 @@ const {
 		tools: ToolDefinition[],
 		options?: {
 			models?: boolean;
+			namespaces?: Map<string, { name: string; description?: string }>;
 			guidelines?: Map<string, string[]>;
+			deferred?: Set<string>;
 			inlineBudget?: number;
 		},
 	) => string;
@@ -70,7 +72,7 @@ async function collectRealisticToolset(): Promise<Map<string, ToolDefinition>> {
 			sessionId: "codemode-catalog-test",
 			cwd: process.cwd(),
 			trusted: true,
-			model: { provider: "anthropic", id: "claude-opus-4-6" },
+			model: { provider: "dbx-claude", id: "model_service.models.1adp-opus-5-5" },
 		});
 
 		let activeTools = ["read", "bash", "edit", "write", "codemode", "tool_search"];
@@ -102,7 +104,7 @@ async function collectRealisticToolset(): Promise<Map<string, ToolDefinition>> {
 		subagentExtension(host.pi);
 		orchestratorExtension(host.pi, { role: "parent" });
 		todosExtension(host.pi);
-		webSearchExtension(host.pi);
+		jiraExtension(host.pi);
 
 		await host.fire("session_start", {});
 		await host.fire("session_shutdown", {});
@@ -125,9 +127,12 @@ test("mode: 'only' with default 3,000-token inline budget includes subagent and 
 		declared,
 		callable: allTools,
 		getExposure,
-		getNamespace: () => undefined,
+		getNamespace: (name) =>
+			(tools.get(name) as { namespace?: { name: string; description?: string } } | undefined)?.namespace,
 		getPromptGuidelines: (name) => tools.get(name)?.promptGuidelines ?? [],
 	});
+
+	assert.equal(getExposure("jira_get_issue"), "deferred", "jira tools should resolve to deferred exposure");
 
 	assert.ok(
 		result.hiddenDeclarations.includes("subagent"),
@@ -149,7 +154,6 @@ test("mode: 'only' with default 3,000-token inline budget includes subagent and 
 		"subagent",
 		"subagent_wait",
 		"subagent_status",
-		"subagent_answer",
 		"subagent_cancel",
 		"subagent_interrupt",
 		"subagent_resume",
@@ -166,9 +170,22 @@ test("createCodemodeDescription preserves subagent's essential contract details 
 	const tools = await collectRealisticToolset();
 	const allTools = [...tools.values()];
 	const guidelines = new Map(allTools.map((tool) => [tool.name, tool.promptGuidelines ?? []]));
+	const deferred = new Set(
+		allTools
+			.filter((tool) => (tool as { exposure?: string }).exposure === "deferred")
+			.map((tool) => tool.name),
+	);
+	const namespaces = new Map(
+		allTools.flatMap((tool) => {
+			const namespace = (tool as { namespace?: { name: string; description?: string } }).namespace;
+			return namespace ? [[tool.name, namespace] as const] : [];
+		}),
+	);
 
 	const description = createCodemodeDescription(allTools, {
 		guidelines,
+		namespaces,
+		deferred,
 		inlineBudget: DEFAULT_CODEMODE_INLINE_BUDGET,
 	});
 

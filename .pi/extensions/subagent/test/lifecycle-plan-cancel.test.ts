@@ -112,7 +112,7 @@ test("cancelling one step keeps an independent branch running and cancels only i
 		assert.equal(stepOf(advanced, "c").status, "running", "the independent branch is untouched");
 		assert.equal(advanced.status, "running", "the plan is not over while c is live");
 
-		await h.writeResult(runC, completed("c done"));
+		await h.completeRun(runC, { output: "c done" });
 		const finished = await waitForPlan(h, (candidate) => candidate.status !== "running", "the plan never settled");
 		assert.equal(finished.status, "cancelled", "a plan with a cancelled step and nothing else to fail is cancelled");
 		assert.equal(stepOf(finished, "c").status, "completed", "the independent branch still records its own outcome");
@@ -155,7 +155,7 @@ test("cancelling a plan by id cancels its live steps and keeps completed records
 		const runB = runFor(runs, "b");
 
 		// a finishes, so b is admitted and running with one slot.
-		await h.writeResult(runA, completed("a done"));
+		await h.completeRun(runA, { output: "a done" });
 		await waitForRunStatus(h, runB.id, "running");
 		const before = await waitForPlan(h, (candidate) => stepOf(candidate, "a").status === "completed", "a never completed");
 		assert.equal(stepOf(before, "b").status, "running");
@@ -178,10 +178,7 @@ test("cancelling a plan by id cancels its live steps and keeps completed records
 		const runsNow = await h.readRuns();
 		assert.equal(runsNow.find((run) => run.id === runA.id)?.status, "completed", "the finished child was not disturbed");
 		assert.equal(runsNow.find((run) => run.id === runB.id)?.status, "cancelled");
-		assert.ok(
-			h.execCalls.some((call) => call.args.includes("kill-session") && call.args.includes(runB.tmuxSession)),
-			"the live child's tmux session was killed",
-		);
+		assert.equal(h.rpcChildren.get(runB.id)?.killed, true, "the live child's RPC process was killed");
 	});
 });
 
@@ -189,7 +186,7 @@ test("cancelling a plan that is already over reports it and changes nothing", as
 	await withHarness({ maxConcurrent: "4" }, async (h) => {
 		const { plan, runs } = await callPlan(h, [{ id: "a", task: "task a" }]);
 		const run = runFor(runs, "a");
-		await h.writeResult(run, completed());
+		await h.completeRun(run);
 		await waitForPlan(h, (candidate) => candidate.status === "completed", "the plan never completed");
 
 		const again = await h.call("subagent_cancel", { id: plan.id });
@@ -205,7 +202,11 @@ test("cancelling an interrupted step's run settles the plan that interrupt left 
 
 		// An interrupt keeps the child alive, so the step stays running on purpose:
 		// the plan can still be steered. Cancelling is what releases it.
-		await h.writeInterrupt(run);
+		const intChild = await h.waitForChild(run.id);
+		intChild.on("command", (cmd: Record<string, unknown>) => {
+			if (cmd.type === "abort") intChild.emitRecord({ type: "agent_settled", aborted: true });
+		});
+		await h.call("subagent_interrupt", { id: run.id });
 		await waitForRunStatus(h, run.id, "interrupted");
 		assert.equal(stepOf(await readPlan(h) as PlanRecord, "a").status, "running", "an interrupted child is still live");
 		// The list must not hide the child's state behind the step's: the step is
@@ -288,18 +289,13 @@ test("cancelling a plan while prepareHandoffSession is pending spawns zero tmux 
 		const settled = await waitForPlan(h, (candidate) => candidate.status === "cancelled", "the plan never cancelled");
 		const stepB = stepOf(settled, "b");
 		assert.equal(stepB.status, "cancelled");
-		const newSessions = h.execCalls.filter((call) => call.args.includes("new-session"));
-		assert.equal(
-			newSessions.length,
-			1,
-			`only step a may spawn a tmux session; step b must not spawn an orphan (${JSON.stringify(newSessions)})`,
-		);
+		assert.equal(h.spawnedRpc.length, 1, "only step a may spawn a child; step b must not spawn an orphan");
 		const runBId = stepB.runIds.at(-1);
 		if (runBId) {
 			assert.equal(
-				h.execCalls.filter((call) => call.args.some((arg) => arg.includes(runBId))).length,
-				0,
-				`zero tmux exec calls for cancelled step b (${runBId})`,
+				h.spawnedRpc.some((sp) => sp.runId === runBId),
+				false,
+				`zero RPC spawns for cancelled step b (${runBId})`,
 			);
 			const storedB = (await h.readRuns()).find((run) => run.id === runBId);
 			if (storedB) assert.equal(storedB.status, "cancelled");

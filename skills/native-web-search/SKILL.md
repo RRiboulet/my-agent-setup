@@ -1,6 +1,6 @@
 ---
 name: native-web-search
-description: "Trigger the pi harness's native web search chain. Use when: you need quick internet research with concise summaries and full source URLs. pi harness only — Vibe ships a web search connector."
+description: "Trigger the pi harness's native web search chain. Use when: you need quick internet research with concise summaries and full source URLs."
 ---
 
 <!-- VENDORED, NOT OURS.
@@ -65,7 +65,7 @@ Use this skill to run a **fast model with native web search enabled** and get a 
 
 If the `web_search` tool is available in the session, prefer it — this skill is the manual fallback.
 
-> **Harness note:** Prefer the `web_search` tool or `search.mjs`. (Vibe: Vibe's built-in web search connector replaces this skill.)
+> **Harness note:** Prefer the `web_search` tool or `search.mjs`.
 
 ## Script
 

@@ -249,3 +249,103 @@ test("R4 default: an aborted parent run clears the park so a later subagent sett
 		});
 	});
 });
+
+test("parked parent + last live run completes normally while idle: single orchestrator-resume, zero subagent-result, status still has full output", async () => {
+	await withParkingProject(async (cwd) => {
+		await withHarness({ cwd, maxConcurrent: "4" }, async (h) => {
+			orchestratorExtension(h.pi as never);
+			await h.fire("session_start", {});
+
+			const { details } = await h.call("subagent", { task: "work" });
+			const run = details as unknown as RunRecord;
+
+			const parked = verdictOf(
+				await h.fire("agent_before_settle", {
+					entries: [],
+					continue: false,
+					outcome: "completed",
+					context: {},
+				}),
+			);
+			assert.equal(parked.parked, true);
+			assert.equal(h.messages.length, 0);
+
+			await h.completeRun(run, { output: "final parked answer" });
+
+			const resumeMessages = h.messages.filter((m) => m.message.customType === "orchestrator-resume");
+			const resultMessages = h.messages.filter((m) => m.message.customType === "subagent-result");
+			assert.equal(resumeMessages.length, 1, "orchestrator-resume must fire once");
+			assert.equal(resumeMessages[0]?.options?.triggerTurn, true);
+			assert.equal(resultMessages.length, 0, "subagent-result must be suppressed when orchestrator claims wake");
+			assert.equal(h.messages.length, 1, "exactly one followUp message total");
+
+			// A subsequent agent_end must not emit a delayed subagent-result.
+			await h.fire("agent_end", {});
+			const resultMessagesAfterEnd = h.messages.filter((m) => m.message.customType === "subagent-result");
+			assert.equal(resultMessagesAfterEnd.length, 0, "subagent-result must not replay on subsequent agent_end");
+
+			// subagent_status({ id }) still returns the run's full output.
+			const status = await h.call("subagent_status", { id: run.id, includeOutput: true });
+			assert.match(status.text, /final parked answer/);
+		});
+	});
+});
+
+test("unparked parent + run completes normally while idle: subagent-result still fires once", async () => {
+	await withParkingProject(async (cwd) => {
+		await withHarness({ cwd, maxConcurrent: "4" }, async (h) => {
+			orchestratorExtension(h.pi as never);
+			await h.fire("session_start", {});
+
+			const { details } = await h.call("subagent", { task: "fire and forget" });
+			const run = details as unknown as RunRecord;
+
+			// Parent never parked (no agent_before_settle).
+			await h.completeRun(run, { output: "unparked answer" });
+
+			const resumeMessages = h.messages.filter((m) => m.message.customType === "orchestrator-resume");
+			const resultMessages = h.messages.filter((m) => m.message.customType === "subagent-result");
+			assert.equal(resumeMessages.length, 0, "unparked parent must not get orchestrator-resume");
+			assert.equal(resultMessages.length, 1, "unparked idle completion must still emit subagent-result once");
+		});
+	});
+});
+
+test("parked parent + two live runs: run 1 finishes while run 2 runs, then run 2 finishes -> orchestrator wakes once with no duplicate subagent-result for run 2", async () => {
+	await withParkingProject(async (cwd) => {
+		await withHarness({ cwd, maxConcurrent: "4" }, async (h) => {
+			orchestratorExtension(h.pi as never);
+			await h.fire("session_start", {});
+
+			const run1 = (await h.call("subagent", { task: "first" })).details as unknown as RunRecord;
+			const run2 = (await h.call("subagent", { task: "second" })).details as unknown as RunRecord;
+
+			const parked = verdictOf(
+				await h.fire("agent_before_settle", {
+					entries: [],
+					continue: false,
+					outcome: "completed",
+					context: {},
+				}),
+			);
+			assert.equal(parked.parked, true);
+			assert.equal(parked.liveRuns?.length, 2);
+
+			await h.completeRun(run1, { output: "first answer" });
+			assert.equal(
+				h.messages.filter((m) => m.message.customType === "orchestrator-resume").length,
+				0,
+				"orchestrator must not wake while run 2 is still running",
+			);
+
+			await h.completeRun(run2, { output: "second answer" });
+			const resumeMessages = h.messages.filter((m) => m.message.customType === "orchestrator-resume");
+			assert.equal(resumeMessages.length, 1, "orchestrator must wake once when run 2 finishes");
+			assert.match(String(resumeMessages[0]?.message.content), new RegExp(run1.id));
+			assert.match(String(resumeMessages[0]?.message.content), new RegExp(run2.id));
+
+			const resultMessages = h.messages.filter((m) => m.message.customType === "subagent-result");
+			assert.equal(resultMessages.length, 0, "no run settling while parked may emit subagent-result");
+		});
+	});
+});

@@ -1,26 +1,21 @@
-// The fake-window harness the lifecycle tests drive: a fake ExtensionAPI whose
-// `exec` scripts tmux, plus the waits and fixtures every lifecycle file needs.
+// The fake-RPC harness the lifecycle tests drive: a fake ExtensionAPI whose
+// `spawnRpc` creates deterministic `FakeRpcChild` subprocesses, plus the waits
+// and fixtures every lifecycle file needs.
 //
-// The extension talks to tmux exclusively through `pi.exec`, so a fake that
-// scripts `exec` is enough to drive the whole state machine without spawning
-// real tmux sessions or child pi processes. Nothing here is a test: the files
-// beside this one are, and each of them passes on its own.
-//
-// Cross-test state is the thing to keep out of here. Everything mutable lives
-// inside one `createHarness` call (the exec scripts, the pane-failure counters,
-// the widget registry), `PI_CODING_AGENT_DIR` is redirected to a fresh temp
+// Cross-test state is kept out of here. Everything mutable lives inside one
+// `createHarness` call, `PI_CODING_AGENT_DIR` is redirected to a fresh temp
 // directory by `withTempAgentDir`, and the factory is invoked per test, so no
-// two tests share a session id, an index file or a tmux name.
+// two tests share a session id or run index.
 
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 
-import subagentExtension, { type RunRecord } from "../index.ts";
+import { createSubagentExtension, type RunRecord } from "../index.ts";
 import type { PlanRecord } from "../plan.ts";
-import { getActivityFilePath } from "../activity.ts";
-import { getInterruptFilePath } from "../interrupt.ts";
+import type { RpcChildProcess, SpawnRpcOptions } from "../rpc-supervisor.ts";
 import { waitFor, withEnv, withTempAgentDir } from "./helpers.ts";
+import { FakeRpcChild } from "./rpc-harness.ts";
 
 export const SESSION_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
@@ -29,124 +24,143 @@ export interface CompletionMessage {
 	options: Record<string, unknown> | undefined;
 }
 
+export type FooterFactory = (
+	tui: { requestRender: () => void },
+	theme: { fg: (color: string, text: string) => string },
+	footerData: {
+		getGitBranch: () => string | null;
+		getExtensionStatuses: () => ReadonlyMap<string, string>;
+		getAvailableProviderCount: () => number;
+		onBranchChange: (cb: () => void) => () => void;
+	},
+) => { render: (width: number) => string[]; invalidate?: () => void; dispose?: () => void };
+
+export interface CompleteRunOptions {
+	status?: "completed" | "failed";
+	output?: string;
+	error?: string;
+	stopReason?: string;
+	usage?: Record<string, unknown>;
+	provider?: string;
+	model?: string;
+}
+
 export interface Harness {
 	pi: Record<string, unknown>;
 	ctx: Record<string, unknown>;
-	/** Dispatch an event to every handler registered for it, as pi does. Returns
-	 *  the last non-undefined result (the boundary proposal). */
+	/** Dispatch an event to every handler registered for it, as pi does. */
 	fire: (event: string, payload?: Record<string, unknown>) => Promise<unknown>;
 	tools: Map<string, Record<string, unknown>>;
 	execCalls: { command: string; args: string[]; options?: Record<string, unknown> }[];
 	messages: CompletionMessage[];
-	/** Every `pi.events.emit` call, in order (patch 22's orchestration events). */
+	/** Every `pi.events.emit` call, in order. */
 	events: { channel: string; data: unknown }[];
-	/** Every ctx.ui.notify call, so guard messages can be asserted. */
+	/** Every ctx.ui.notify call. */
 	notifications: { message: string; type: string | undefined }[];
-	/** Every ctx.ui.confirm call, so the human gate can be asserted. */
+	/** Every ctx.ui.confirm call. */
 	confirmCalls: { title: string; message: string }[];
-	/** Make every tmux call against the run's pane fail as if the session were gone. */
-	removeTarget: () => void;
-	/** Fail pane calls once with an unclassifiable error, then behave normally. */
-	failPaneOnce: () => void;
-	/** Fail every pane call with an unclassifiable error (an unreachable socket). */
-	failPaneAlways: () => void;
-	/** Ticks in which the mock served an unclassifiable failure. */
-	paneFailureTicks: () => number;
-	resetPaneFailureTicks: () => void;
-	/** setWidget calls, in order. An `undefined` content is a clear. */
+	/** Active status texts keyed by status key. */
+	statuses: Map<string, string>;
+	/** Every ctx.ui.setStatus call, in order. */
+	statusCalls: { key: string; text: string | undefined }[];
+	/** Registered keyboard shortcuts. */
+	shortcuts: Map<string, { description?: string; handler: (ctx: unknown) => Promise<void> | void }>;
+	/** Invoke a registered shortcut with the harness ctx. */
+	triggerShortcut: (key: string) => Promise<void>;
+	/** Every ctx.ui.select call. */
+	selectCalls: { title: string; options: string[] }[];
+	/** Configure what ctx.ui.select returns on the next call. */
+	setSelectAnswer: (answer: string | ((options: string[]) => string | undefined) | undefined) => void;
+	/** Every ctx.ui.custom overlay opened. */
+	customOverlays: {
+		component: { render: (width: number) => string[]; handleInput?: (key: string) => void };
+		done: () => void;
+		closed: boolean;
+	}[];
+	/** Every ctx.ui.setFooter call, in order. */
+	footerCalls: { hasFactory: boolean; factory: FooterFactory | undefined }[];
+	readonly footerFactory: FooterFactory | undefined;
+	renderFooter: (width?: number) => string[] | undefined;
+	footerRenderRequests: () => number;
+	setEntries: (entries: Record<string, unknown>[]) => void;
+	setSessionId: (sessionId: string) => void;
+	setModel: (model: Record<string, unknown> | undefined) => void;
+	setThinkingLevel: (level: string) => void;
+	setContextUsage: (usage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined) => void;
+	setSessionName: (name: string | undefined) => void;
+	setGitBranch: (branch: string | null) => void;
+	setAvailableProviderCount: (count: number) => void;
 	widgetCalls: { key: string; hasContent: boolean; placement: string | undefined }[];
-	/** Every registerTool call, in order, with the exposure it was given. */
 	toolRegistrations: { name: string; exposure: string | undefined }[];
-	/** The exposure a tool's CURRENT definition carries. */
 	toolExposure: (name: string) => string | undefined;
-	/** Whether pi would declare this tool to the model — the thing the saving is about. */
 	declared: (name: string) => boolean;
-	/** Simulate a host changing the tool set mid-session, as `/tools` does. */
 	setActiveTools: (names: string[]) => void;
-	/** Fire pi's before_agent_start, which the extension re-checks exposure on. */
 	fireBeforeAgentStart: () => Promise<void>;
-	/** Render the installed widget with the given width and return its lines. */
 	renderWidget: (width?: number) => string[] | undefined;
-	/** How many times the widget asked the TUI to re-render. */
 	renderRequests: () => number;
-	/**
-	 * Drive one left press/release/click through the installed widget's mouse
-	 * region, as pi's fullscreen dispatcher would. Uses a single component
-	 * instance for the three events, because the press state lives on it.
-	 */
 	clickWidgetRow: (y: number) => void;
 	shutdown: () => Promise<void>;
-	call: (tool: string, params: Record<string, unknown>) => Promise<{ text: string; details: Record<string, unknown> }>;
+	call: (
+		tool: string,
+		params: Record<string, unknown>,
+		signal?: AbortSignal,
+	) => Promise<{ text: string; details: Record<string, unknown> }>;
 	readRuns: () => Promise<RunRecord[]>;
-	/** The persisted plan records beside the runs (`plans.json`). */
 	readPlans: () => Promise<PlanRecord[]>;
-	writeResult: (run: RunRecord, result: Record<string, unknown>) => Promise<void>;
-	writeActivity: (run: RunRecord, activity: Record<string, unknown>) => Promise<void>;
-	writeInterrupt: (run: RunRecord, marker?: Record<string, unknown>) => Promise<void>;
+	/** Spawned RPC children keyed by run id. */
+	rpcChildren: Map<string, FakeRpcChild>;
+	/** Ordered list of all spawnRpc calls. */
+	spawnedRpc: { options: SpawnRpcOptions; child: FakeRpcChild; runId?: string }[];
+	/** Wait for a run's FakeRpcChild to be spawned. */
+	waitForChild: (runId: string) => Promise<FakeRpcChild>;
+	/** Settle a run via RPC agent_end + agent_settled and wait for runs.json update. */
+	completeRun: (run: RunRecord, opts?: CompleteRunOptions) => Promise<void>;
+	/** Fail a run via RPC exit or error. */
+	failRun: (run: RunRecord, opts?: { error?: string; exitCode?: number; stopReason?: string }) => Promise<void>;
+	/** Emit an RPC stream record on a run's FakeRpcChild. */
+	emitRpcEvent: (run: RunRecord, record: Record<string, unknown>) => Promise<void>;
 }
 
 export interface HarnessOptions {
 	maxConcurrent?: string;
-	/** The session working directory. Defaults to `process.cwd()`; a test that
-	 *  exercises project config or todos passes its own temp project. */
 	cwd?: string;
-	paneText?: string;
-	paneDead?: boolean;
-	/** Grace period subagent_interrupt waits for the child to confirm, in ms. */
 	interruptConfirmMs?: string;
-	/** Artificial delay (ms) added to every tmux call, so a shutdown can land while a watcher tick is mid-flight. */
-	execDelayMs?: number;
-	/** Start with the tmux target missing, as if the session had been killed by hand. */
-	missingTarget?: boolean;
 	stallSeconds?: string;
-	/** pi's active tool set at session start, so the exposure decisions can be exercised. */
 	activeTools?: string[];
-	/** Tools a host names by hand; only these activate for a non-declarable exposure. */
 	requestedTools?: string[];
-	/** Simulate an unbound extension runtime: `getActiveTools` throws. */
 	unbound?: boolean;
-	/** `PI_SUBAGENT_TOOL_STALL_SECONDS`, distinct from `stallSeconds`. */
 	toolStallSeconds?: string;
-	/** Override ctx.mode, so the TUI-only widget guard can be exercised. */
 	mode?: string;
-	/**
-	 * ctx.hasUI. True by default (a TUI or RPC session has one); false models print
-	 * and JSON mode, where a decision cannot be confirmed by anyone.
-	 */
+	sessionId?: string;
+	entries?: Record<string, unknown>[];
+	model?: Record<string, unknown>;
+	thinkingLevel?: string;
+	contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
+	sessionName?: string;
+	gitBranch?: string | null;
+	availableProviderCount?: number;
 	hasUI?: boolean;
-	/** What a `ctx.ui.confirm` dialog answers. Defaults to true: the human agrees. */
 	confirmAnswer?: boolean;
-	/**
-	 * Present a real live branch as the parent session (fork/lineage tests). The
-	 * manager is built from the temp agent dir `withHarness` has already set, so
-	 * callers do not thread `agentDir` through the options by hand.
-	 */
 	sessionManager?: "liveBranch";
-	/**
-	 * Invoked when the Escape key is sent to a child, while the tool's confirmation
-	 * poll is still suspended on that exec. Lets a test fold the interrupt marker
-	 * through the watcher BEFORE the tool reads it, deterministically reproducing
-	 * the watcher-wins race instead of hoping the 100ms poll and 500ms tick land in
-	 * that order.
-	 */
-	afterEscapeSent?: () => Promise<void>;
-	/**
-	 * Invoked while a child's submission (`send-keys … Enter`) is in flight. Lets a
-	 * test settle a sibling inside that window, which is the only way to reproduce
-	 * a stop policy abandoning a run mid-launch deterministically.
-	 */
-	duringEnterSent?: () => Promise<void>;
-	/**
-	 * Invoked when the pane probe reports the pane dead (`paneDead: true`), before
-	 * `finalizeMissingChild` runs. Lets a test write a result into the window
-	 * between the watcher's first result read and its post-probe re-read.
-	 */
-	afterPaneDeadProbe?: () => Promise<void>;
+	/** Optional custom spawnRpc hook; if it returns a child, that child is used. */
+	onSpawnRpc?: (options: SpawnRpcOptions, defaultChild: FakeRpcChild, runId?: string) => RpcChildProcess | void;
+}
+
+function extractRunIdFromArgs(args: string[]): string | undefined {
+	const nameIdx = args.indexOf("--name");
+	if (nameIdx !== -1) {
+		const name = args[nameIdx + 1];
+		if (name?.startsWith("pi-agent-")) return name.slice("pi-agent-".length);
+	}
+	const sidIdx = args.indexOf("--session-id");
+	if (sidIdx !== -1 && args[sidIdx + 1]) return args[sidIdx + 1];
+	return undefined;
 }
 
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
 	const tools = new Map<string, Record<string, unknown>>();
 	const commands = new Map<string, unknown>();
+	const shortcuts = new Map<string, { description?: string; handler: (ctx: unknown) => Promise<void> | void }>();
 	const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
 	const execCalls: { command: string; args: string[]; options?: Record<string, unknown> }[] = [];
 	const messages: CompletionMessage[] = [];
@@ -154,36 +168,84 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	const eventHandlers = new Map<string, ((data: unknown) => void)[]>();
 	const notifications: { message: string; type: string | undefined }[] = [];
 	const confirmCalls: { title: string; message: string }[] = [];
-	// Flipped by removeTarget() to simulate the user killing the tmux session (or
-	// the server dying) out from under a run.
-	let targetMissing = options.missingTarget === true;
-	// Unclassifiable failures, counted down: `once` for a single blip.
-	let paneFailures = 0;
-	let paneFailureMode = "";
-	// True while the in-flight tick is inside a budgeted failure.
-	let paneTickFailing = false;
-	// Ticks, not pane calls, in which an unclassifiable failure was served. A
-	// watcher tick makes exactly one capture-pane and one display-message, and
-	// banks at most one failure, so tests synchronise on this instead of
-	// sleeping and hoping the poll clock got there first.
-	let paneFailureTicks = 0;
-	let countedThisTick = false;
-	// Widget plumbing (local patch 14).
+	const selectCalls: { title: string; options: string[] }[] = [];
+	let selectAnswer: string | ((options: string[]) => string | undefined) | undefined;
+	const customOverlays: {
+		component: { render: (width: number) => string[]; handleInput?: (key: string) => void };
+		done: () => void;
+		closed: boolean;
+	}[] = [];
+	const statuses = new Map<string, string>();
+	const statusCalls: { key: string; text: string | undefined }[] = [];
+	const footerCalls: { hasFactory: boolean; factory: FooterFactory | undefined }[] = [];
+	const branchListeners = new Set<() => void>();
+	const liveSessionManager =
+		options.sessionManager === "liveBranch"
+			? liveBranchSessionManager(process.env.PI_CODING_AGENT_DIR ?? "/tmp")
+			: undefined;
+	let currentSessionId = options.sessionId ?? SESSION_ID;
+	let currentEntries: Record<string, unknown>[] = [...(options.entries ?? liveSessionManager?.getEntries() ?? [])];
+	let currentModel: Record<string, unknown> | undefined = options.model ?? { provider: "dbx", id: "parent/model" };
+	let currentThinkingLevel = options.thinkingLevel ?? "medium";
+	let currentContextUsage = options.contextUsage;
+	let currentSessionName = options.sessionName;
+	let currentGitBranch: string | null = options.gitBranch ?? null;
+	let currentAvailableProviderCount = options.availableProviderCount ?? 1;
+	let currentFooterFactory: FooterFactory | undefined;
+	let currentFooterComponent: { render: (width: number) => string[]; invalidate?: () => void; dispose?: () => void } | undefined;
+	let footerRenderRequests = 0;
 	const widgetCalls: { key: string; hasContent: boolean; placement: string | undefined }[] = [];
-	// Every registration, in order, so a test can see the load-time one and the
-	// corrected one separately.
 	const toolRegistrations: { name: string; exposure: string | undefined }[] = [];
-	// The set pi would declare to the model, and the subset a host named by hand.
 	const activeToolNames: string[] = [...(options.activeTools ?? ["read", "bash", "edit", "write"])];
 	const requestedToolNames: string[] = options.requestedTools ?? [];
 	const widgetComponents = new Map<string, (tui: unknown, theme: unknown) => { render: (width: number) => string[] }>();
 	let renderRequests = 0;
 	const fakeTheme = { fg: (_color: string, text: string) => text };
+	const mockFooterData = {
+		getGitBranch: () => currentGitBranch,
+		getExtensionStatuses: () => statuses,
+		getAvailableProviderCount: () => currentAvailableProviderCount,
+		onBranchChange: (cb: () => void) => {
+			branchListeners.add(cb);
+			return () => {
+				branchListeners.delete(cb);
+			};
+		},
+	};
+
+	const rpcChildren = new Map<string, FakeRpcChild>();
+	const spawnedRpc: { options: SpawnRpcOptions; child: FakeRpcChild; runId?: string }[] = [];
+
+	const spawnRpc = (spawnOpts: SpawnRpcOptions): RpcChildProcess => {
+		const runId = extractRunIdFromArgs(spawnOpts.args);
+		const sessIdx = spawnOpts.args.indexOf("--session");
+		const sessDirIdx = spawnOpts.args.indexOf("--session-dir");
+		const sessionFile =
+			sessIdx !== -1
+				? spawnOpts.args[sessIdx + 1]
+				: sessDirIdx !== -1 && runId
+					? path.join(spawnOpts.args[sessDirIdx + 1]!, `2026-01-01T00-00-00-000Z_${runId}.jsonl`)
+					: undefined;
+		const child = new FakeRpcChild({
+			sessionId: runId ?? "fake-session-id",
+			sessionFile: sessionFile ?? "/tmp/fake-session.jsonl",
+		});
+		if (runId) rpcChildren.set(runId, child);
+		spawnedRpc.push({ options: spawnOpts, child, ...(runId ? { runId } : {}) });
+		const override = options.onSpawnRpc?.(spawnOpts, child, runId);
+		return override ?? child;
+	};
 
 	const pi = {
 		registerFlag: () => undefined,
 		registerCommand: (name: string, definition: unknown) => {
 			commands.set(name, definition);
+		},
+		registerShortcut: (
+			key: string,
+			definition: { description?: string; handler: (ctx: unknown) => Promise<void> | void },
+		) => {
+			shortcuts.set(key, definition);
 		},
 		getFlag: () => undefined,
 		registerTool: (tool: Record<string, unknown>) => {
@@ -191,11 +253,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 			tools.set(name, tool);
 			const exposure = (tool as { exposure?: string }).exposure ?? "direct";
 			toolRegistrations.push({ name, exposure });
-			// pi activates a tool on registration only when its exposure is declarable
-			// (`direct` | `model-only`) and `defaultActive` is not false. Everything
-			// else has to be named explicitly. This is the rule that decides what the
-			// model actually SEES, so the harness models it rather than trusting a
-			// test's read of `definition.exposure`.
 			if (exposure === "direct" || exposure === "model-only") {
 				if (!activeToolNames.includes(name)) activeToolNames.push(name);
 			} else if (!activeToolNames.includes(name) && requestedToolNames.includes(name)) {
@@ -215,8 +272,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 				if (index >= 0) current.splice(index, 1);
 			};
 		},
-		getThinkingLevel: () => "medium",
-		// Local patch 15 asks pi what is active before it decides a tool's exposure.
+		getThinkingLevel: () => currentThinkingLevel,
 		getActiveTools: () => {
 			if (options.unbound) throw new Error("Extension runtime not initialized.");
 			return [...activeToolNames];
@@ -224,9 +280,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		sendMessage: (message: Record<string, unknown>, opts?: Record<string, unknown>) => {
 			messages.push({ message, options: opts });
 		},
-		// The orchestration event bus (patch 22). It records every emit AND
-		// dispatches to subscribers, so a test can load a second extension that
-		// consumes the subagent's lifecycle events in the same process.
 		events: {
 			emit: (channel: string, data: unknown) => {
 				orchestrationEvents.push({ channel, data });
@@ -246,56 +299,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		},
 		exec: async (command: string, args: string[], execOptions?: Record<string, unknown>) => {
 			execCalls.push({ command, args, ...(execOptions ? { options: { ...execOptions } } : {}) });
-			if (options.execDelayMs) await new Promise((resolve) => setTimeout(resolve, options.execDelayMs));
-			const joined = args.join(" ");
-			if (options.afterEscapeSent && joined.includes("send-keys") && args.includes("Escape")) {
-				await options.afterEscapeSent();
-			}
-			if (options.duringEnterSent && joined.includes("send-keys") && args.includes("Enter")) {
-				await options.duringEnterSent();
-			}
-			// The version probe is the only tmux call with no socket in its argv, and
-			// the socket path can itself contain "-V" (mkdtemp may name the agent dir
-			// `subagent-test-Vxxxxx`), so match the argv exactly. A substring match
-			// here once answered EVERY tmux call as a version probe whenever the
-			// random name started with V: pane_dead never read as "1", the pane-probe
-			// hook never fired, and the run being tested polled for 30s.
-			if (args.length === 1 && args[0] === "-V") return { code: 0, stdout: "tmux 3.3a", stderr: "" };
-			// Panel calls (local patch 17) are answered before the pane-call machinery,
-			// which they must not disturb: the client probe is not a liveness poll.
-			// The failure variants of these guards are unit-tested in panel.test.ts.
-			if (joined.includes("list-clients")) return { code: 0, stdout: "/dev/pts/1\t@1\t100\n", stderr: "" };
-			if (joined.includes("#{window_id}")) return { code: 0, stdout: "@1\n", stderr: "" };
-			if (joined.includes("has-session") || joined.includes("detach-client")) return { code: 0, stdout: "", stderr: "" };
-			const paneCall = joined.includes("capture-pane") || joined.includes("display-message");
-			// A tick starts at its capture-pane, so the counter resets there.
-			if (joined.includes("capture-pane")) countedThisTick = false;
-			if (paneCall && targetMissing) {
-				return { code: 1, stdout: "", stderr: "can't find pane: pi-agent-gone" };
-			}
-			if (paneCall && (paneFailures > 0 || paneTickFailing)) {
-				// A budgeted failure covers the WHOLE tick, not just its first pane
-				// call: watchTick only counts a failure when BOTH its tmux calls
-				// fail, so failing capture-pane alone would recover on display-message
-				// and never reach countTmuxFailure at all.
-				if (paneFailureMode !== "always" && !paneTickFailing) {
-					paneFailures -= 1;
-					paneTickFailing = true;
-				}
-				if (!countedThisTick) {
-					paneFailureTicks += 1;
-					countedThisTick = true;
-				}
-				return { code: 1, stdout: "", stderr: "error connecting to /tmp/tmux-subagents.sock (No such file or directory)" };
-			}
-			if (paneCall) paneTickFailing = false;
-			if (joined.includes("capture-pane")) {
-				return { code: 0, stdout: options.paneText ?? "child working\n", stderr: "" };
-			}
-			if (joined.includes("display-message")) {
-				if (options.afterPaneDeadProbe && options.paneDead) await options.afterPaneDeadProbe();
-				return { code: 0, stdout: options.paneDead ? "1" : "0", stderr: "" };
-			}
 			return { code: 0, stdout: "", stderr: "" };
 		},
 	};
@@ -305,27 +308,88 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		mode: options.mode ?? "tui",
 		hasUI: options.hasUI ?? true,
 		isProjectTrusted: () => true,
-		sessionManager:
-			options.sessionManager === "liveBranch"
-				? liveBranchSessionManager(process.env.PI_CODING_AGENT_DIR ?? "/tmp")
-				: {
-						getSessionId: () => SESSION_ID,
-						getSessionFile: () => path.join(process.env.PI_CODING_AGENT_DIR ?? "/tmp", `${SESSION_ID}.jsonl`),
-						getBranch: () => [],
-					},
-		model: { provider: "openrouter", id: "parent/model" },
+		sessionManager: liveSessionManager
+			? {
+					...liveSessionManager,
+					getCwd: () => options.cwd ?? process.cwd(),
+					getSessionId: () => currentSessionId,
+					getSessionName: () => currentSessionName,
+					getEntries: () => currentEntries,
+				}
+			: {
+					getCwd: () => options.cwd ?? process.cwd(),
+					getSessionId: () => currentSessionId,
+					getSessionName: () => currentSessionName,
+					getSessionFile: () => path.join(process.env.PI_CODING_AGENT_DIR ?? "/tmp", `${currentSessionId}.jsonl`),
+					getBranch: () => [],
+					getEntries: () => currentEntries,
+				},
+		get model() {
+			return currentModel;
+		},
+		set model(value: Record<string, unknown> | undefined) {
+			currentModel = value;
+		},
+		get thinkingLevel() {
+			return currentThinkingLevel;
+		},
+		getContextUsage: () => currentContextUsage,
 		ui: {
 			notify: (message: string, type?: string) => {
 				notifications.push({ message, type });
 			},
-			// The human gate (local patch 23). Recorded rather than rendered, and the
-			// answer is scripted, so both the confirmed and the declined path are
-			// deterministic; `hasUI: false` models a session where there is nobody to ask.
+			setStatus: (key: string, text: string | undefined) => {
+				statusCalls.push({ key, text });
+				if (text === undefined) statuses.delete(key);
+				else statuses.set(key, text);
+			},
+			setFooter: (factory: FooterFactory | undefined) => {
+				footerCalls.push({ hasFactory: factory !== undefined, factory });
+				currentFooterComponent?.dispose?.();
+				currentFooterFactory = factory;
+				if (typeof factory === "function") {
+					currentFooterComponent = factory(
+						{ requestRender: () => (footerRenderRequests += 1) },
+						fakeTheme,
+						mockFooterData,
+					);
+				} else {
+					currentFooterComponent = undefined;
+				}
+			},
 			confirm: async (title: string, message: string, _opts?: unknown) => {
 				confirmCalls.push({ title, message });
 				return options.confirmAnswer ?? true;
 			},
-			custom: async () => undefined,
+			select: async (title: string, opts: string[]) => {
+				selectCalls.push({ title, options: [...opts] });
+				if (typeof selectAnswer === "function") return selectAnswer(opts);
+				return selectAnswer;
+			},
+			custom: async (
+				factory: (
+					tui: unknown,
+					theme: unknown,
+					keybindings: unknown,
+					done: (v?: unknown) => void,
+				) => { render: (width: number) => string[]; handleInput?: (key: string) => void },
+			) => {
+				return await new Promise<unknown>((resolve) => {
+					const entry = {
+						component: undefined as unknown as { render: (width: number) => string[]; handleInput?: (key: string) => void },
+						done: () => {
+							if (entry.closed) return;
+							entry.closed = true;
+							resolve(undefined);
+						},
+						closed: false,
+					};
+					const tui = { terminal: { rows: 30, columns: 120 }, requestRender: () => undefined };
+					const kb = { matches: (_data: string, _action: string) => false };
+					entry.component = factory(tui, fakeTheme, kb, entry.done);
+					customOverlays.push(entry);
+				});
+			},
 			setWidget: (key: string, content: unknown, opts?: { placement?: string }) => {
 				widgetCalls.push({ key, hasContent: content !== undefined, placement: opts?.placement });
 				if (typeof content === "function") widgetComponents.set(key, content as never);
@@ -335,8 +399,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		shutdown: () => undefined,
 	};
 
-	/** Dispatch like pi: every handler for the event, in registration order, and
-	 *  the last non-undefined result is the event's result. */
 	const fire = async (event: string, payload: Record<string, unknown> = {}): Promise<unknown> => {
 		let result: unknown;
 		for (const handler of [...(handlers.get(event) ?? [])]) {
@@ -348,11 +410,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 
 	await withEnv(
 		{
-			// The factory branches on these to decide whether it is running as a
-			// child reporter or as the parent. They must be cleared from the
-			// ambient environment: a reviewer subagent, or any pi subagent child,
-			// already has them set, and without this the harness would silently
-			// exercise the child branch and register no parent tools at all.
 			PI_TMUX_SUBAGENT_CHILD: undefined,
 			PI_TMUX_SUBAGENT_RESULT: undefined,
 			PI_TMUX_SUBAGENT_INTERRUPT: undefined,
@@ -366,7 +423,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 			PI_SUBAGENT_TOOL_STALL_SECONDS: options.toolStallSeconds,
 		},
 		async () => {
-			subagentExtension(pi as never);
+			createSubagentExtension({ spawnRpc })(pi as never);
 			await fire("session_start");
 		},
 	);
@@ -374,6 +431,60 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	const sessionDir = path.join(process.env.PI_CODING_AGENT_DIR ?? "/tmp", "tmux-subagents", SESSION_ID);
 	const runsIndex = path.join(sessionDir, "runs.json");
 	const plansIndex = path.join(sessionDir, "plans.json");
+
+	const waitForChild = async (runId: string): Promise<FakeRpcChild> => {
+		const deadline = Date.now() + 10_000;
+		while (Date.now() < deadline) {
+			const child = rpcChildren.get(runId);
+			if (child) return child;
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		assert.fail(`FakeRpcChild never spawned for run ${runId}`);
+	};
+
+	const readRuns = async () => JSON.parse(await readFile(runsIndex, "utf8")) as RunRecord[];
+
+	const completeRunImpl = async (run: RunRecord, opts: CompleteRunOptions = {}): Promise<void> => {
+		const child = await waitForChild(run.id);
+		const failed = opts.status === "failed";
+		const stopReason = opts.stopReason ?? (failed ? "error" : "stop");
+		const assistant: Record<string, unknown> = {
+			role: "assistant",
+			content: [{ type: "text", text: opts.output ?? (failed ? "" : "ok") }],
+			stopReason,
+			...(opts.error ? { errorMessage: opts.error } : {}),
+			...(opts.usage ? { usage: opts.usage } : {}),
+			...(opts.provider ? { provider: opts.provider } : {}),
+			...(opts.model ? { model: opts.model } : {}),
+		};
+		child.emitRecord({ type: "agent_end", willRetry: false, messages: [assistant] });
+		child.emitRecord({ type: "agent_settled" });
+		child.exitWith(failed ? 1 : 0);
+		const expectedStatus = failed ? "failed" : "completed";
+		await waitFor(async () => (await readRuns()).find((r) => r.id === run.id)?.status === expectedStatus);
+	};
+
+	const failRunImpl = async (
+		run: RunRecord,
+		opts: { error?: string; exitCode?: number; stopReason?: string } = {},
+	): Promise<void> => {
+		const child = await waitForChild(run.id);
+		if (opts.error || opts.stopReason) {
+			await completeRunImpl(run, {
+				status: "failed",
+				error: opts.error ?? "Subagent failed.",
+				stopReason: opts.stopReason ?? "error",
+			});
+			return;
+		}
+		child.exitWith(opts.exitCode ?? 1);
+		await waitFor(async () => (await readRuns()).find((r) => r.id === run.id)?.status === "failed");
+	};
+
+	const emitRpcEventImpl = async (run: RunRecord, record: Record<string, unknown>): Promise<void> => {
+		const child = await waitForChild(run.id);
+		child.emitRecord(record);
+	};
 
 	return {
 		pi,
@@ -384,22 +495,49 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		messages,
 		notifications,
 		confirmCalls,
-		removeTarget: () => {
-			targetMissing = true;
+		statuses,
+		statusCalls,
+		shortcuts,
+		triggerShortcut: async (key: string) => {
+			const def = shortcuts.get(key);
+			assert.ok(def, `shortcut ${key} must be registered`);
+			await def.handler(ctx);
 		},
-		failPaneOnce: () => {
-			// One whole tick, not one pane call: see the exec mock.
-			paneFailureMode = "once";
-			paneFailures = 1;
-			paneTickFailing = false;
+		selectCalls,
+		setSelectAnswer: (answer: string | ((options: string[]) => string | undefined) | undefined) => {
+			selectAnswer = answer;
 		},
-		paneFailureTicks: () => paneFailureTicks,
-		resetPaneFailureTicks: () => {
-			paneFailureTicks = 0;
+		customOverlays,
+		footerCalls,
+		get footerFactory() {
+			return currentFooterFactory;
 		},
-		failPaneAlways: () => {
-			paneFailureMode = "always";
-			paneFailures = Number.MAX_SAFE_INTEGER;
+		renderFooter: (width = 120) => currentFooterComponent?.render(width),
+		footerRenderRequests: () => footerRenderRequests,
+		setEntries: (entries: Record<string, unknown>[]) => {
+			currentEntries = [...entries];
+		},
+		setSessionId: (sessionId: string) => {
+			currentSessionId = sessionId;
+		},
+		setModel: (model: Record<string, unknown> | undefined) => {
+			currentModel = model;
+		},
+		setThinkingLevel: (level: string) => {
+			currentThinkingLevel = level;
+		},
+		setContextUsage: (usage: { tokens: number | null; contextWindow: number; percent: number | null } | undefined) => {
+			currentContextUsage = usage;
+		},
+		setSessionName: (name: string | undefined) => {
+			currentSessionName = name;
+		},
+		setGitBranch: (branch: string | null) => {
+			currentGitBranch = branch;
+			for (const cb of [...branchListeners]) cb();
+		},
+		setAvailableProviderCount: (count: number) => {
+			currentAvailableProviderCount = count;
 		},
 		widgetCalls,
 		toolRegistrations,
@@ -418,17 +556,12 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		renderWidget: (width = 200) => {
 			const component = [...widgetComponents.values()].at(-1);
 			if (!component) return undefined;
-			// Calling the factory is how the extension gets its TUI, the object it
-			// pokes to re-render; observing that request needs the same call.
 			return component({ requestRender: () => (renderRequests += 1) }, fakeTheme).render(width);
 		},
 		renderRequests: () => renderRequests,
 		clickWidgetRow: (y: number) => {
 			const factory = [...widgetComponents.values()].at(-1);
 			assert.ok(factory, "a widget must be installed before it can be clicked");
-			// A fresh instance from the installed factory: pi calls the factory once and
-			// keeps the instance, so this is the same code with the same per-install
-			// state (none survives between the press and the click beyond the closure).
 			const instance = factory({ requestRender: () => (renderRequests += 1) }, fakeTheme) as unknown as {
 				handleMouse?: (event: Record<string, unknown>) => unknown;
 			};
@@ -438,23 +571,24 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 			instance.handleMouse?.({ ...base, type: "click" });
 		},
 		shutdown: async () => {
+			for (const overlay of customOverlays) overlay.done();
 			await fire("session_shutdown");
 		},
-		call: async (tool, params) => {
+		call: async (tool, params, signal) => {
 			const definition = tools.get(tool);
 			assert.ok(definition, `tool ${tool} must be registered`);
 			const execute = definition.execute as (
 				id: string,
 				params: unknown,
-				signal: undefined,
+				signal: AbortSignal | undefined,
 				onUpdate: undefined,
 				ctx: unknown,
 			) => Promise<{ content: { type: string; text: string }[]; details: Record<string, unknown> }>;
-			const result = await execute(`call-${tool}`, params, undefined, undefined, ctx);
+			const result = await execute(`call-${tool}`, params, signal, undefined, ctx);
 			return { text: result.content[0]?.text ?? "", details: result.details ?? {} };
 		},
 		events: orchestrationEvents,
-		readRuns: async () => JSON.parse(await readFile(runsIndex, "utf8")) as RunRecord[],
+		readRuns,
 		readPlans: async () => {
 			try {
 				return JSON.parse(await readFile(plansIndex, "utf8")) as PlanRecord[];
@@ -462,35 +596,15 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 				return [];
 			}
 		},
-		writeResult: async (run, result) => {
-			await writeFile(run.resultPath, `${JSON.stringify(result)}\n`, "utf8");
-		},
-		writeActivity: async (run, activity) => {
-			await writeFile(getActivityFilePath(run.runDir), `${JSON.stringify(activity)}\n`, "utf8");
-		},
-		writeInterrupt: async (run, overrides = {}) => {
-			await writeFile(
-				getInterruptFilePath(run.runDir),
-				`${JSON.stringify({
-					version: 1,
-					runId: run.id,
-					interruptedAt: Date.now(),
-					interrupts: 1,
-					stopReason: "aborted",
-					...overrides,
-				})}\n`,
-				"utf8",
-			);
-		},
+		rpcChildren,
+		spawnedRpc,
+		waitForChild,
+		completeRun: completeRunImpl,
+		failRun: failRunImpl,
+		emitRpcEvent: emitRpcEventImpl,
 	};
 }
 
-/**
- * Wait for a run to reach `status`, reporting WHY it did not if it never does.
- *
- * A plain timeout on a watcher-driven assertion cannot distinguish "the watcher
- * stopped" from "the machine was slow", and those are completely different bugs.
- */
 export async function waitForRunStatus(h: Harness, status: string, note = ""): Promise<RunRecord> {
 	const deadline = Date.now() + 30_000;
 	let last: RunRecord | undefined;
@@ -499,29 +613,9 @@ export async function waitForRunStatus(h: Harness, status: string, note = ""): P
 		if (last?.status === status) return last;
 		await new Promise((resolve) => setTimeout(resolve, 25));
 	}
-	const panes = h.execCalls.filter((call) => call.args.includes("capture-pane")).length;
-	const displays = h.execCalls.filter((call) => call.args.includes("display-message")).length;
-	assert.fail(
-		`run never reached "${status}"${note ? ` (${note})` : ""}; last record=${JSON.stringify(last)}; ` +
-			`since the target was broken: ${panes} capture-pane, ${displays} display-message, ${h.execCalls.length} exec calls total`,
-	);
+	assert.fail(`run never reached "${status}"${note ? ` (${note})` : ""}; last record=${JSON.stringify(last)}`);
 }
 
-/**
- * Wait for the completion message a settled run reports, and return it.
- *
- * The persisted status and the session transcript are two separate observables.
- * `settleRun` writes the status first — `await persist()` — and calls
- * `notifyCompletion` only afterwards, so a run can be observed as `completed`
- * while `sendMessage` has not been called yet. A test that waits for the status
- * and reads `messages` on the very next statement is asserting a simultaneity
- * the product never promises: that shape flaked on `dev` in CI run 44714766416,
- * with the status recorded correctly and `messages.length` still 0.
- *
- * Waits for the message rather than assuming it, and says which half is missing
- * when it never arrives, so a run that genuinely stops notifying still fails and
- * fails with the record rather than with a bare `0 !== 1`.
- */
 export async function waitForCompletionMessage(h: Harness): Promise<CompletionMessage> {
 	const deadline = Date.now() + 30_000;
 	while (Date.now() < deadline) {
@@ -529,23 +623,10 @@ export async function waitForCompletionMessage(h: Harness): Promise<CompletionMe
 		if (first) return first;
 		await new Promise((resolve) => setTimeout(resolve, 25));
 	}
-	// readRuns() lists runs in file order; these tests create one, so [0] is the
-	// run under test. Named for what it is rather than "last", which would be a
-	// trap for the first caller that has more than one.
 	const record = (await h.readRuns())[0];
-	assert.fail(
-		`the run reached "${record?.status}" but reported no completion message; the record=${JSON.stringify(record)}; ` +
-			`${h.execCalls.length} exec calls total`,
-	);
+	assert.fail(`the run reached "${record?.status}" but reported no completion message; the record=${JSON.stringify(record)}`);
 }
 
-/**
- * Write a child session file under the run dir, as a standalone child would.
- *
- * The parent does not learn this path until the child reports a result, so a run
- * stopped before that — cancel, tmux failure — has to discover it to report the
- * usage it burned.
- */
 export async function writeChildSession(
 	run: RunRecord,
 	usage: { input: number; output: number; cost?: number }[],
@@ -567,55 +648,11 @@ export async function writeChildSession(
 	return file;
 }
 
-/**
- * A failed run must stop the watcher, not keep polling tmux every 500ms.
- *
- * Counts pane probes only: a failed run still reaps its tmux session (one
- * kill-session, which may land after this snapshot), and that is not a poll.
- */
-export async function assertWatcherStopped(h: Harness): Promise<void> {
-	const probes = () =>
-		h.execCalls.filter((call) => call.args.includes("capture-pane") || call.args.includes("display-message")).length;
-	const settled = probes();
-	await new Promise((resolve) => setTimeout(resolve, 1_200));
-	assert.equal(probes(), settled, "the watcher must stop with the run instead of polling forever");
-}
-
-/**
- * Write a `result.json` this parent cannot use and assert it fails the run.
- *
- * The file protocol crosses extension versions — a child may run another
- * branch's build, via trusted-copy resolution — so a shape the parent does not
- * understand is expected rather than a hypothetical. It must end the run with a
- * visible error, once: before, `finalizeRun` threw inside the watch tick, the
- * error was logged, the tick rescheduled, and the run stayed `running` forever
- * while its result was never consumed.
- *
- * The invalid read is tolerated for MAX_TRANSIENT_RESULT_FAILURES ticks, so this
- * waits rather than assuming the first tick fails it. Only the canonical
- * unparseable-JSON test asserts the watcher stops afterwards; the property is the
- * same for every shape, and re-proving it in each case costs seconds.
- */
-export async function assertUnusableResultFailsRun(h: Harness, raw: string, expected: RegExp): Promise<void> {
-	const run = (await h.call("subagent", { task: "unusable result" })).details as unknown as RunRecord;
-	await writeFile(run.resultPath, raw, "utf8");
-	const failed = await waitForRunStatus(h, "failed", "an unusable result.json must fail the run, not stall it");
-	assert.match(failed.error ?? "", expected);
-	assert.ok((failed.error ?? "").includes(run.resultPath), "the failure names the file a human must inspect");
-	// The session is reaped the moment the run settles, so the last captured pane
-	// is the only readable trace of what the child was doing when its result file
-	// turned out unusable. It must ride in the error, not live only in a record a
-	// fan-out wait no longer renders.
-	assert.ok((failed.error ?? "").includes("child working"), "the failure carries the last pane");
-}
-
 export async function withHarness<T>(
 	options: HarnessOptions | undefined,
 	fn: (harness: Harness, agentDir: string) => Promise<T>,
 ): Promise<T> {
 	return withTempAgentDir(async (agentDir) => {
-		// withTempAgentDir already points PI_CODING_AGENT_DIR at a fresh temp
-		// directory and restores the previous value afterwards.
 		const harness = await createHarness(options);
 		try {
 			return await fn(harness, agentDir);
@@ -625,26 +662,6 @@ export async function withHarness<T>(
 	});
 }
 
-export function activitySnapshot(run: RunRecord, overrides: Record<string, unknown> = {}): Record<string, unknown> {
-	return {
-		version: 1,
-		runningChildId: run.id,
-		createdAt: Date.now(),
-		updatedAt: Date.now(),
-		activeSince: Date.now(),
-		sequence: 3,
-		latestEvent: "tool_execution_start",
-		phase: "active",
-		agentActive: true,
-		providerActive: false,
-		toolActive: true,
-		activeScope: "tool",
-		toolName: "bash",
-		...overrides,
-	};
-}
-
-/** A parent session manager presenting a live branch whose last-written entry is a different branch. */
 export function liveBranchSessionManager(agentDir: string) {
 	const parentFile = path.join(agentDir, "parent.jsonl");
 	const entries = [
@@ -652,24 +669,15 @@ export function liveBranchSessionManager(agentDir: string) {
 		{ type: "message", id: "e2", parentId: "e1", message: { role: "assistant", content: [{ type: "text", text: "live answer" }] } },
 		{ type: "message", id: "e3", parentId: "e1", message: { role: "assistant", content: [{ type: "text", text: "ABANDONED SIBLING" }] } },
 	];
-	// The live leaf is e2; the file's last line is e3. getLeafId() must be
-	// consulted, never "the last entry".
 	return {
 		getSessionId: () => SESSION_ID,
 		getSessionFile: () => parentFile,
 		getLeafId: () => "e2",
 		getBranch: (leafId?: string) => entries.filter((entry) => entry.id === "e1" || entry.id === (leafId ?? "e2")),
+		getEntries: () => entries,
 	};
 }
 
-/** Complete a run the way the child would, so it is eligible for resume. */
 export async function completeRun(h: Harness, run: RunRecord): Promise<void> {
-	await h.writeResult(run, {
-		version: 1,
-		status: "completed",
-		output: "ok",
-		finishedAt: Date.now(),
-		sessionFile: run.sessionFile,
-	});
-	await waitFor(async () => (await h.readRuns()).find((candidate) => candidate.id === run.id)?.status === "completed");
+	await h.completeRun(run);
 }

@@ -23,6 +23,7 @@ import {
 	explainReadOnlyBashBlock,
 	extractEditInfo,
 	formatDelegationSection,
+	formatTurnDirective,
 	isCommitOrPrCommand,
 	isReadOnlyBashAllowed,
 	isReviewFile,
@@ -40,7 +41,6 @@ import {
 	resetTurnState,
 	type TurnMode,
 } from "../../orchestrator/delegation.ts";
-import { DEFAULT_CONFIG as VIBE_DEFAULT_CONFIG } from "../../../../vibe-plugin/ai.mistral.vibe/scripts/lib/config.mjs";
 import { DEFAULT_GATE_CONFIG, readGateConfig } from "../../orchestrator/config.ts";
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import { GATE_OVERRIDE_TOOL } from "../../orchestrator/gate.ts";
@@ -91,7 +91,7 @@ async function startOrchestrator(
 		sessionId: "delegation-test",
 		cwd,
 		trusted: options.trusted ?? true,
-		model: options.model ?? { provider: "anthropic", id: "claude-opus-4-6" },
+		model: options.model ?? { provider: "dbx-claude", id: "model_service.models.1adp-opus-5-5" },
 		modelRegistry: options.modelRegistry,
 		exec: options.exec as never,
 		branch,
@@ -155,8 +155,8 @@ test("readDelegationConfig uses enforce default and merges global, trusted proje
 		const baseline = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
 		assert.equal(baseline.config.mode, "enforce");
 		assert.equal(baseline.warnings.length, 0);
-		assert.equal(baseline.config.roles.explore?.provider, "opencode-go");
-		assert.equal(baseline.config.roles.explore?.model, "deepseek-v4.1-flash");
+		assert.equal(baseline.config.roles.explore?.provider, "dbx");
+		assert.equal(baseline.config.roles.explore?.model, "model_service.models.1adp-deepseek-4-1-flash");
 		assert.equal(baseline.config.roles.explore?.configuredByUser, false);
 		assert.equal(baseline.config.roles.reviewer?.inheritModel, true);
 
@@ -167,15 +167,15 @@ test("readDelegationConfig uses enforce default and merges global, trusted proje
 				mode: "warn",
 				maxEditLines: 30,
 				roles: {
-					coder: { provider: "openrouter", model: "qwen/qwen3-coder", thinking: "medium" },
+					coder: { provider: "dbx-claude", model: "model_service.models.1adp-sonnet-5-5", thinking: "medium" },
 				},
 			}),
 		);
 		const withGlobal = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
 		assert.equal(withGlobal.config.mode, "warn");
 		assert.equal(withGlobal.config.maxEditLines, 30);
-		assert.equal(withGlobal.config.roles.coder?.provider, "openrouter");
-		assert.equal(withGlobal.config.roles.coder?.model, "qwen/qwen3-coder");
+		assert.equal(withGlobal.config.roles.coder?.provider, "dbx-claude");
+		assert.equal(withGlobal.config.roles.coder?.model, "model_service.models.1adp-sonnet-5-5");
 		assert.equal(withGlobal.config.roles.coder?.configuredByUser, true);
 		assert.equal(withGlobal.config.roles.coder?.inheritModel, false);
 		// Unmodified built-in role remains configuredByUser: false
@@ -369,40 +369,6 @@ test("readDelegationConfig warns (never throws) on invalid roundtrip-reduction k
 		assert.match(globalInvalid.warnings.join(" "), /softFirstOffense must be a boolean/);
 		assert.match(globalInvalid.warnings.join(" "), /block is not a delegation key/);
 	});
-});
-
-test("pi and Vibe delegation configs expose identical roundtrip-reduction key names (defaults identical except pi-only discoveryReclassifyRefill; pi's waitForSubagents lives on the gate config, Vibe keeps its inert parity key)", () => {
-	const pi = DEFAULT_DELEGATION_CONFIG;
-	// Key names exist on both sides under the same names.
-	assert.ok("softFirstOffense" in VIBE_DEFAULT_CONFIG);
-	assert.ok("maxEditedFilesPerTurn" in VIBE_DEFAULT_CONFIG);
-	assert.ok("discoveryReclassifyRefill" in VIBE_DEFAULT_CONFIG);
-	assert.ok("block" in VIBE_DEFAULT_CONFIG && "waitForSubagents" in VIBE_DEFAULT_CONFIG.block);
-	// Defaults match key for key; ticket 02 flipped softFirstOffense to true and
-	// ticket 03 raised maxEditedFilesPerTurn to 2 on both sides.
-	assert.equal(pi.softFirstOffense, VIBE_DEFAULT_CONFIG.softFirstOffense);
-	assert.equal(pi.maxEditedFilesPerTurn, VIBE_DEFAULT_CONFIG.maxEditedFilesPerTurn);
-	// discoveryReclassifyRefill is pi-only (Vibe has no discovery budgets, so it
-	// only accepts the key for schema parity): ticket 04 flipped pi's default to
-	// true (spec R3) while Vibe keeps its behavior-preserving default false.
-	assert.equal(pi.discoveryReclassifyRefill, true);
-	assert.equal(VIBE_DEFAULT_CONFIG.discoveryReclassifyRefill, false);
-	// block.waitForSubagents (ticket 08 / F4): pi's delegation config no longer
-	// carries a block at all — the effective key is the top-level `block` of
-	// `.pi/orchestrator.json`, owned by the gate config (default true since
-	// ticket 05, spec R4). Vibe has no subagent-run tracking, so it keeps its
-	// inert parity key at false (documented pi-only behavior).
-	assert.equal("block" in pi, false);
-	assert.equal(DEFAULT_GATE_CONFIG.block.waitForSubagents, true);
-	assert.equal(VIBE_DEFAULT_CONFIG.block.waitForSubagents, false);
-	assert.deepEqual(
-		{
-			softFirstOffense: pi.softFirstOffense,
-			maxEditedFilesPerTurn: pi.maxEditedFilesPerTurn,
-			discoveryReclassifyRefill: pi.discoveryReclassifyRefill,
-		},
-		{ softFirstOffense: true, maxEditedFilesPerTurn: 2, discoveryReclassifyRefill: true },
-	);
 });
 
 // --- 2. Turn classifier ----------------------------------------------------
@@ -1168,6 +1134,9 @@ test("isReadOnlyBashAllowed enforces strict shell allowlist", () => {
 		"ls",
 		"ls -la src",
 		"wc -l src/index.ts",
+		"stat foo",
+		"stat -c '%a %n' src/index.ts",
+		"stat foo | head -n 5",
 		"git status",
 		"git status --porcelain",
 		"git diff --stat",
@@ -1218,6 +1187,9 @@ test("isReadOnlyBashAllowed enforces strict shell allowlist", () => {
 		"git log `whoami`",
 		"ls <(echo hi)",
 		"ls\nrm -rf /",
+		"stat foo && rm -rf /",
+		"stat foo > out.txt",
+		"stat foo | grep size",
 		"git log | xargs rm",
 		"git checkout -b foo",
 	];
@@ -1377,11 +1349,13 @@ test("RB-7: classifyCommitOrPrCommand and delegation-runtime gate gh pr merge th
 			finishedAt: t0 + 200,
 		});
 
-		const allowedMerge = await host.fire("tool_call", {
-			toolName: "bash",
-			input: { command: "gh pr merge 42 --merge" },
+		await withEnv({ PI_ALLOW_CAPABILITIES: "gh:write" }, async () => {
+			const allowedMerge = await host.fire("tool_call", {
+				toolName: "bash",
+				input: { command: "gh pr merge 42 --merge" },
+			});
+			assert.equal(allowedMerge, undefined);
 		});
-		assert.equal(allowedMerge, undefined);
 	});
 });
 
@@ -1405,7 +1379,7 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		const host = await startOrchestrator(cwd, {
 			modelRegistry: {
 				getProviderAuthStatus: (provider: string) =>
-					provider === "opencode-go" ? { configured: true } : { configured: false },
+					provider === "dbx" ? { configured: true } : { configured: false },
 			},
 		});
 		await runPrompt(host, "Implement the feature");
@@ -1413,10 +1387,10 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		// Single-run explore role injects provider/model/thinking/tools
 		const exploreInput: Record<string, unknown> = { role: "explore", task: "find routes" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: exploreInput }), undefined);
-		assert.equal(exploreInput.provider, "opencode-go");
-		assert.equal(exploreInput.model, "deepseek-v4.1-flash");
+		assert.equal(exploreInput.provider, "dbx");
+		assert.equal(exploreInput.model, "model_service.models.1adp-deepseek-4-1-flash");
 		assert.equal(exploreInput.thinking, "medium");
-		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls"]);
+		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls", "bash"]);
 
 		// Single-run reviewer role inherits parent model (no provider/model set)
 		const reviewerInput: Record<string, unknown> = { role: "reviewer", task: "review diff" };
@@ -1435,12 +1409,12 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: planInput }), undefined);
 		const tasks = planInput.tasks as Record<string, unknown>[];
-		assert.equal(tasks[0]?.provider, "opencode-go");
-		assert.equal(tasks[0]?.model, "deepseek-v4.1-flash");
+		assert.equal(tasks[0]?.provider, "dbx");
+		assert.equal(tasks[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
 		assert.equal(tasks[0]?.thinking, "low");
-		assert.deepEqual(tasks[0]?.tools, ["read", "grep", "find", "ls"]);
-		assert.equal(tasks[1]?.provider, "opencode-go");
-		assert.equal(tasks[1]?.model, "hy4-flash-free");
+		assert.deepEqual(tasks[0]?.tools, ["read", "grep", "find", "ls", "bash"]);
+		assert.equal(tasks[1]?.provider, "dbx");
+		assert.equal(tasks[1]?.model, "model_service.models.1adp-gemini-4-hydrogen");
 		assert.equal(tasks[1]?.thinking, "high");
 
 		// Unknown role rejected cleanly
@@ -1455,7 +1429,7 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		// Explicit provider/model with role denied when prompt has no model mention
 		const overrideRes = (await host.fire("tool_call", {
 			toolName: "subagent",
-			input: { role: "explore", provider: "anthropic", model: "claude-opus-4-6", task: "search" },
+			input: { role: "explore", provider: "dbx-claude", model: "model_service.models.1adp-opus-5-5", task: "search" },
 		})) as { block?: boolean; reason?: string } | undefined;
 		assert.equal(overrideRes?.block, true);
 		assert.match(overrideRes?.reason ?? "", /Omit provider\/model/);
@@ -1464,35 +1438,35 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		await runPrompt(host, "Use opus for explore on this search");
 		const allowedWithMention: Record<string, unknown> = {
 			role: "explore",
-			provider: "anthropic",
-			model: "claude-opus-4-6",
+			provider: "dbx-claude",
+			model: "model_service.models.1adp-opus-5-5",
 			task: "search",
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: allowedWithMention }), undefined);
-		assert.equal(allowedWithMention.provider, "anthropic");
-		assert.equal(allowedWithMention.model, "claude-opus-4-6");
+		assert.equal(allowedWithMention.provider, "dbx-claude");
+		assert.equal(allowedWithMention.model, "model_service.models.1adp-opus-5-5");
 
 		// Allowed when !direct AND role routing still resolves when provider/model omitted
 		await runPrompt(host, "!direct Run a check");
 		const directOverride: Record<string, unknown> = {
 			role: "explore",
-			provider: "anthropic",
-			model: "claude-opus-4-6",
+			provider: "dbx-claude",
+			model: "model_service.models.1adp-opus-5-5",
 			task: "search",
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: directOverride }), undefined);
 		const directRouted: Record<string, unknown> = { role: "explore", task: "search" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: directRouted }), undefined);
-		assert.equal(directRouted.provider, "opencode-go");
-		assert.equal(directRouted.model, "deepseek-v4.1-flash");
+		assert.equal(directRouted.provider, "dbx");
+		assert.equal(directRouted.model, "model_service.models.1adp-deepseek-4-1-flash");
 
 		// Role routing still resolves even when mode: "off"
 		await host.runCommand("delegation", "off");
 		await runPrompt(host, "Normal prompt");
 		const offRouted: Record<string, unknown> = { role: "coder", task: "write code" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: offRouted }), undefined);
-		assert.equal(offRouted.provider, "opencode-go");
-		assert.equal(offRouted.model, "hy4-flash-free");
+		assert.equal(offRouted.provider, "dbx");
+		assert.equal(offRouted.model, "model_service.models.1adp-gemini-4-hydrogen");
 	});
 });
 
@@ -1524,7 +1498,7 @@ test("built-in default missing auth falls back to inherited model while user-con
 		assert.equal("provider" in exploreInput, false);
 		assert.equal("model" in exploreInput, false);
 		assert.equal(exploreInput.thinking, "medium");
-		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls"]);
+		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls", "bash"]);
 		assert.equal(host.notifications.filter((n) => /falling back/i.test(n.message)).length, 1);
 
 		// Second explore call does not duplicate fallback notification
@@ -1787,7 +1761,11 @@ test("before_agent_start injects sections.delegation on user prompts without set
 	await withTempDir(async (cwd) => {
 		const host = await startOrchestrator(cwd);
 		const { event, res, sections } = await runPrompt(host, "Implement a new module");
-		assert.equal(res, undefined);
+		const returned = res as { systemPrompt?: unknown; message?: { customType?: string; content?: string; display?: boolean } } | undefined;
+		assert.equal(returned?.systemPrompt, undefined);
+		assert.equal(returned?.message?.customType, "orchestrator-delegation-turn");
+		assert.equal(returned?.message?.display, false);
+		assert.match(returned?.message?.content ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
 		assert.equal(event.systemPrompt, "base system prompt");
 		assert.equal(typeof sections[DELEGATION_SECTION], "string");
 		assert.match(sections[DELEGATION_SECTION]!, /explore/);
@@ -1799,7 +1777,7 @@ test("before_agent_start injects sections.delegation on user prompts without set
 
 // --- 10. /delegation command -----------------------------------------------
 
-test("/delegation command toggles modes and outputs status and --json", async () => {
+test("/delegation command toggles modes, reloads on-disk config, and outputs status and --json", async () => {
 	await withTempDir(async (cwd) => {
 		const host = await startOrchestrator(cwd);
 		await runPrompt(host, "Implement task");
@@ -1809,6 +1787,23 @@ test("/delegation command toggles modes and outputs status and --json", async ()
 		assert.match(statusText, /enforce/);
 		assert.match(statusText, /explore/);
 
+		// On-disk config updates must be reflected immediately on /delegation and /delegation --json
+		await mkdir(path.join(cwd, ".pi"), { recursive: true });
+		await writeFile(
+			path.join(cwd, ".pi", "orchestrator.json"),
+			JSON.stringify({
+				version: 1,
+				delegation: {
+					roles: {
+						explore: { provider: "custom-reloaded", model: "fast-reloaded", thinking: "low" },
+					},
+				},
+			}),
+		);
+		await host.runCommand("delegation");
+		const reloadedText = String(host.messages.at(-1)?.message.content ?? "");
+		assert.match(reloadedText, /custom-reloaded\/fast-reloaded/);
+
 		await host.runCommand("delegation", "warn");
 		assert.match(String(host.messages.at(-1)?.message.content ?? ""), /warn/);
 
@@ -1816,11 +1811,56 @@ test("/delegation command toggles modes and outputs status and --json", async ()
 		const parsed = JSON.parse(String(host.messages.at(-1)?.message.content ?? "")) as {
 			mode: string;
 			state: { turnMode: string };
-			roles: Record<string, unknown>;
+			roles: Record<string, { provider?: string; model?: string }>;
 		};
 		assert.equal(parsed.mode, "warn");
 		assert.equal(parsed.state.turnMode, "implement");
-		assert.ok(parsed.roles.explore);
+		assert.equal(parsed.roles.explore?.provider, "custom-reloaded");
+		assert.equal(parsed.roles.explore?.model, "fast-reloaded");
+	});
+});
+
+test("/delegation reloads orchestrator-delegation.json on disk immediately after session_start without before_agent_start", async () => {
+	await withTempDir(async (cwd) => {
+		const agentDir = process.env.PI_CODING_AGENT_DIR!;
+		await mkdir(agentDir, { recursive: true });
+		const globalConfigPath = path.join(agentDir, DELEGATION_CONFIG_BASENAME);
+		await writeFile(
+			globalConfigPath,
+			JSON.stringify({
+				roles: {
+					explore: { provider: "initial-prov", model: "initial-model", thinking: "low" },
+				},
+			}),
+		);
+
+		const host = await startOrchestrator(cwd);
+
+		// Modify orchestrator-delegation.json on disk after session_start without firing before_agent_start
+		await writeFile(
+			globalConfigPath,
+			JSON.stringify({
+				roles: {
+					explore: { provider: "updated-prov", model: "updated-model", thinking: "high" },
+					"custom-role": { provider: "custom-p", model: "custom-m", thinking: "medium", description: "Added on disk" },
+				},
+			}),
+		);
+
+		await host.runCommand("delegation");
+		const statusText = String(host.messages.at(-1)?.message.content ?? "");
+		assert.match(statusText, /updated-prov\/updated-model/);
+		assert.match(statusText, /custom-role: custom-p\/custom-m/);
+		assert.doesNotMatch(statusText, /initial-prov\/initial-model/);
+
+		await host.runCommand("delegation", "--json");
+		const parsed = JSON.parse(String(host.messages.at(-1)?.message.content ?? "")) as {
+			roles: Record<string, { provider?: string; model?: string; thinking?: string }>;
+		};
+		assert.equal(parsed.roles.explore?.provider, "updated-prov");
+		assert.equal(parsed.roles.explore?.model, "updated-model");
+		assert.equal(parsed.roles.explore?.thinking, "high");
+		assert.equal(parsed.roles["custom-role"]?.provider, "custom-p");
 	});
 });
 
@@ -1856,7 +1896,7 @@ test("pure delegation helpers verify commands and gate state accurately", () => 
 	});
 	assert.deepEqual(evaluateCompletionGate(state, cfg).pending, []);
 
-	recordSteer(state, cfg, "subagent_answer", { id: "r1" });
+	recordSteer(state, cfg, "subagent_interrupt", { id: "r1" });
 	assert.equal(state.escalationUnlocked, false);
 	clearDirtyState(state);
 	assert.equal(state.testsRequired, false);
@@ -2035,7 +2075,7 @@ test("Fix 2b: verification.command passing on agent_before_settle satisfies dele
 	});
 });
 
-test("Fix 4: recordSteer tracks resumeOf lineage, includes subagent_answer, and rejects unknown run IDs", async () => {
+test("Fix 4: recordSteer tracks resumeOf lineage and rejects unknown run IDs", async () => {
 	await withTempDir(async (cwd) => {
 		await pinHardFirstOffense(cwd);
 		const host = await startOrchestrator(cwd);
@@ -2044,19 +2084,7 @@ test("Fix 4: recordSteer tracks resumeOf lineage, includes subagent_answer, and 
 		await host.fire("tool_result", { toolName: "read", input: { path: "src/a.ts" }, isError: false, content: [] });
 
 		// Unrecognized run IDs must NOT increment or unlock
-		await host.fire("tool_call", {
-			toolName: "subagent_answer",
-			toolCallId: "sa-unk",
-			input: { id: "unknown-run", answer: "yes" },
-		});
-		await host.fire("tool_result", {
-			toolName: "subagent_answer",
-			toolCallId: "sa-unk",
-			input: { id: "unknown-run", answer: "yes" },
-			isError: false,
-			content: [{ type: "text", text: "Answer delivered to subagent unknown-run." }],
-			details: { id: "unknown-run" },
-		});
+		await host.fire("tool_call", { toolName: "subagent_resume", input: { id: "unknown-run", task: "continue" } });
 		await host.fire("tool_call", { toolName: "subagent_interrupt", input: { id: "unknown-run" } });
 		const blockedAfterUnknown = (await host.fire("tool_call", {
 			toolName: "write",
@@ -2064,25 +2092,13 @@ test("Fix 4: recordSteer tracks resumeOf lineage, includes subagent_answer, and 
 		})) as { block?: boolean } | undefined;
 		assert.equal(blockedAfterUnknown?.block, true);
 
-		// Register run1, then mix delivered subagent_answer + resumeOf lineage interrupt to unlock
+		// Register run1, then mix subagent_resume + resumeOf lineage interrupt to unlock
 		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
 			runId: "run1",
 			status: "running",
 			at: Date.now(),
 		});
-		await host.fire("tool_call", {
-			toolName: "subagent_answer",
-			toolCallId: "sa-1",
-			input: { id: "req-run1", answer: "use postgres" },
-		});
-		await host.fire("tool_result", {
-			toolName: "subagent_answer",
-			toolCallId: "sa-1",
-			input: { id: "req-run1", answer: "use postgres" },
-			isError: false,
-			content: [{ type: "text", text: "Answer delivered to subagent run1." }],
-			details: { id: "run1" },
-		});
+		await host.fire("tool_call", { toolName: "subagent_resume", input: { id: "run1", task: "continue" } });
 		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
 			runId: "run2",
 			status: "running",
@@ -2391,8 +2407,8 @@ test("Fix 3 (review): evaluateSubagentCall allows role + explicit provider/model
 
 	const coderInput: Record<string, unknown> = {
 		role: "coder",
-		provider: "opencode-go",
-		model: "hy4-flash-free",
+		provider: "dbx",
+		model: "model_service.models.1adp-gemini-4-hydrogen",
 		task: "implement ticket",
 	};
 
@@ -2414,13 +2430,13 @@ test("Fix 3 (review): evaluateSubagentCall allows role + explicit provider/model
 	// Role with tools default still patches missing tools while preserving explicit provider/model
 	const exploreInput: Record<string, unknown> = {
 		role: "explore",
-		provider: "mistral",
-		model: "zai-glm-5-3-flash",
+		provider: "dbx",
+		model: "model_service.models.1adp-gemini-4-neon",
 		task: "triage",
 	};
 	const allowedExplore = evaluateSubagentCall(state, cfg, exploreInput, { allowExplicitModelOverride: true });
 	assert.equal(allowedExplore.allowed, true);
-	assert.deepEqual(allowedExplore.patches[0]?.tools, ["read", "grep", "find", "ls"]);
+	assert.deepEqual(allowedExplore.patches[0]?.tools, ["read", "grep", "find", "ls", "bash"]);
 	assert.equal(allowedExplore.patches[0]?.thinking, "medium");
 });
 
@@ -2567,8 +2583,8 @@ test("Ticket 02 (RB-2): warn and off modes preserve valid sibling patches in tas
 		assert.equal(unknownFirst.allowed, true);
 		assert.equal(unknownFirst.patches.length, 1);
 		assert.equal(unknownFirst.patches[0]?.role, "explore");
-		assert.equal(unknownFirst.patches[0]?.provider, "opencode-go");
-		assert.equal(unknownFirst.patches[0]?.model, "deepseek-v4.1-flash");
+		assert.equal(unknownFirst.patches[0]?.provider, "dbx");
+		assert.equal(unknownFirst.patches[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
 		assert.match(unknownFirst.reason ?? "", /wizard/);
 
 		// Valid role BEFORE unknown role
@@ -2599,10 +2615,10 @@ test("Ticket 02 (RB-2): warn and off modes preserve valid sibling patches in tas
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: warnInput }), undefined);
 		const warnTasks = warnInput.tasks as Record<string, unknown>[];
-		assert.equal(warnTasks[1]?.provider, "opencode-go");
-		assert.equal(warnTasks[1]?.model, "deepseek-v4.1-flash");
+		assert.equal(warnTasks[1]?.provider, "dbx");
+		assert.equal(warnTasks[1]?.model, "model_service.models.1adp-deepseek-4-1-flash");
 		assert.equal(warnTasks[1]?.thinking, "medium");
-		assert.deepEqual(warnTasks[1]?.tools, ["read", "grep", "find", "ls"]);
+		assert.deepEqual(warnTasks[1]?.tools, ["read", "grep", "find", "ls", "bash"]);
 		assert.ok(host.notifications.some((n) => n.type === "warning" && /wizard/.test(n.message)));
 
 		await host.runCommand("delegation", "off");
@@ -2615,8 +2631,8 @@ test("Ticket 02 (RB-2): warn and off modes preserve valid sibling patches in tas
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: offInput }), undefined);
 		const offTasks = offInput.tasks as Record<string, unknown>[];
-		assert.equal(offTasks[0]?.provider, "opencode-go");
-		assert.equal(offTasks[0]?.model, "deepseek-v4.1-flash");
+		assert.equal(offTasks[0]?.provider, "dbx");
+		assert.equal(offTasks[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
 	});
 });
 
@@ -2700,16 +2716,16 @@ test("Ticket 02 (RB-3): handoff: 'fork' is gated in enforce mode unless !direct 
 
 		const allowedLineage: Record<string, unknown> = { role: "explore", task: "search", handoff: "lineage" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: allowedLineage }), undefined);
-		assert.equal(allowedLineage.provider, "opencode-go");
+		assert.equal(allowedLineage.provider, "dbx");
 
 		await runPrompt(host, "!direct fork worker");
 		const allowedDirect: Record<string, unknown> = { role: "explore", task: "search", handoff: "fork" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: allowedDirect }), undefined);
-		assert.equal(allowedDirect.provider, "opencode-go");
+		assert.equal(allowedDirect.provider, "dbx");
 	});
 });
 
-test("Ticket 06 (RB-4): formatDelegationSection renders full Pragmatic Orchestrator persona, role-split, delegation rules, and distinct per-mode directives across all 6 turn modes", () => {
+test("Ticket 06 (RB-4): formatDelegationSection is cache-stable per config and formatTurnDirective renders distinct per-mode directives across all 6 turn modes", () => {
 	const cfg = DEFAULT_DELEGATION_CONFIG;
 	const modePrompts: Record<TurnMode, string> = {
 		security: "Audit auth flow for XSS and SQL injection vulnerabilities",
@@ -2720,6 +2736,7 @@ test("Ticket 06 (RB-4): formatDelegationSection renders full Pragmatic Orchestra
 		qa: "How does the delegation runtime work?",
 	};
 
+	const renderedSections = new Set<string>();
 	const modeDirectives = new Set<string>();
 
 	for (const [expectedMode, prompt] of Object.entries(modePrompts) as [TurnMode, string][]) {
@@ -2727,7 +2744,8 @@ test("Ticket 06 (RB-4): formatDelegationSection renders full Pragmatic Orchestra
 		resetTurnState(state, classifyTurn(prompt, cfg));
 		assert.equal(state.turnMode, expectedMode);
 
-		const section = formatDelegationSection(state, cfg);
+		const section = formatDelegationSection(cfg);
+		renderedSections.add(section);
 
 		// Full Pragmatic Orchestrator persona & role split
 		assert.match(section, /Pragmatic Orchestrator/i);
@@ -2740,43 +2758,67 @@ test("Ticket 06 (RB-4): formatDelegationSection renders full Pragmatic Orchestra
 		assert.match(section, /reviewer/i);
 		assert.match(section, /security-reviewer/i);
 
-		// Delegation rules
+		// Delegation rules + coder brief scoping & output-bounding guidance
 		assert.match(section, /Always pass `role`/i);
 		assert.match(section, /self-contained briefs/i);
+		assert.match(section, /<30 turns/);
+		assert.match(section, /--test-reporter=dot/);
+		assert.match(section, /grep -n/);
+		assert.match(section, /codemode/);
 		assert.match(section, /Parallelize/i);
 		assert.match(section, /Steer/i);
 		assert.match(section, /Verify before claiming done/i);
 		assert.match(section, /Skill override:.*enforce.*subagent/);
 
-		// Per-mode directive header + unique directive line
+		// Per-mode directive is rendered by formatTurnDirective (not in the cached section)
+		assert.doesNotMatch(section, /^Mode:/m);
 		const expectedBudget = cfg.discoveryBudgets[expectedMode];
-		const directiveLine = section
-			.split("\n")
-			.find((line) => line.startsWith(`Mode: ${expectedMode} (direct discovery budget: ${expectedBudget}).`));
-		assert.ok(directiveLine, `expected per-mode directive line for mode "${expectedMode}"`);
-		modeDirectives.add(directiveLine);
+		const directive = formatTurnDirective(state, cfg);
+		assert.ok(
+			directive.startsWith(`Mode: ${expectedMode} (direct discovery budget: ${expectedBudget}).`),
+			`expected per-mode directive line for mode "${expectedMode}"`,
+		);
+		modeDirectives.add(directive);
 
 		if (expectedMode === "security") {
-			assert.match(directiveLine, /security-reviewer/);
+			assert.match(directive, /security-reviewer/);
 		} else if (expectedMode === "review") {
-			assert.match(directiveLine, /reviewer/);
-			assert.match(directiveLine, /explore/);
+			assert.match(directive, /reviewer/);
+			assert.match(directive, /explore/);
 		} else if (expectedMode === "debug") {
-			assert.match(directiveLine, /explore/);
-			assert.match(directiveLine, /coder/);
+			assert.match(directive, /explore/);
+			assert.match(directive, /coder/);
 		} else if (expectedMode === "implement") {
-			assert.match(directiveLine, /explore/);
-			assert.match(directiveLine, /coder/);
+			assert.match(directive, /explore/);
+			assert.match(directive, /coder/);
 		} else if (expectedMode === "quick-fix") {
-			assert.match(directiveLine, /surgical/i);
-			assert.match(directiveLine, /coder/);
+			assert.match(directive, /surgical/i);
+			assert.match(directive, /coder/);
 		} else if (expectedMode === "qa") {
-			assert.match(directiveLine, /small lookups/i);
-			assert.match(directiveLine, /explore/);
+			assert.match(directive, /small lookups/i);
+			assert.match(directive, /explore/);
 		}
 	}
 
 	assert.equal(modeDirectives.size, 6, "all 6 turn modes must render distinct directive sentences");
+	assert.equal(renderedSections.size, 1, "formatDelegationSection must be byte-identical across all turn modes");
+
+	// Also verify invariance across differing discoveryBudget and directBypass values
+	const stateA = createDelegationState();
+	stateA.turnMode = "implement";
+	stateA.discoveryBudget = 4;
+	stateA.directBypass = false;
+
+	const stateB = createDelegationState();
+	stateB.turnMode = "security";
+	stateB.discoveryBudget = 99;
+	stateB.directBypass = true;
+
+	assert.equal(formatDelegationSection(cfg), formatDelegationSection(cfg));
+	assert.doesNotMatch(formatDelegationSection(cfg), /!direct active/);
+	assert.match(formatTurnDirective(stateB, cfg), /^Mode: security \(direct discovery budget: 99\)\./);
+	assert.match(formatTurnDirective(stateB, cfg), /!direct active for this turn/);
+	assert.doesNotMatch(formatTurnDirective(stateA, cfg), /!direct active/);
 });
 
 // --- Ticket #07: main-model recordMainModelReview & unconditional post-review dirty reset ---
@@ -3018,9 +3060,7 @@ test("explainReadOnlyBashBlock routes read-only search/inspection commands to di
 });
 
 test("formatDelegationSection states the single-command, no-chaining, and pipe-sink restriction concisely", () => {
-	const state = createDelegationState();
-	resetTurnState(state, classifyTurn("Investigate codebase", DEFAULT_DELEGATION_CONFIG));
-	const section = formatDelegationSection(state, DEFAULT_DELEGATION_CONFIG);
+	const section = formatDelegationSection(DEFAULT_DELEGATION_CONFIG);
 	assert.match(section, /single simple commands only/i);
 	assert.match(section, /&&/);
 	assert.match(section, /\|\|/);
@@ -3028,6 +3068,17 @@ test("formatDelegationSection states the single-command, no-chaining, and pipe-s
 	assert.match(section, /redirects/i);
 	assert.match(section, /\| head\|tail\|wc\|cat/);
 	assert.match(section, /explore/);
+});
+
+test("formatDelegationSection separates worktrees from orchestrator_reserve and includes wait/codemode/edit-retry guidance", () => {
+	const section = formatDelegationSection(DEFAULT_DELEGATION_CONFIG);
+	assert.match(section, /worktree/i);
+	assert.match(section, /orchestrator_workspace|orchestrator_reserve/);
+	assert.match(section, /cross-session/i);
+	assert.match(section, /timeoutMs/);
+	assert.match(section, /600_000|600000/);
+	assert.match(section, /JSON\.stringify/);
+	assert.match(section, /read.*before retrying|read the target/i);
 });
 
 

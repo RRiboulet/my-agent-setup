@@ -21,16 +21,12 @@ This document states the exact invariants that make the `/btw` side request reus
    - Continuation after a tool call: 80,073 input / 1,768,704 cache read.  
    - Tools stay declared for prefix parity; the `BTW_INSTRUCTION` user message asks the model not to use them.
 
-3. **Session routing header**  
-   `x-opencode-session` (and `x-opencode-client: "pi"`) are sent with the **main** session id.  
-   - opencode-go refuses requests without this header (`MissingSessionID`).  
-   - It is also what pins the prompt-cache lineage to the main conversation.  
-   - A raw `modelRegistry.streamSimple` call skips the SDK's per-request client identity, so `runBtwRequest` adds the headers itself. That identity lives in pi-ai (`pi-ai/dist/utils/identity.js`); since pi 1.7.0 pi-coding-agent attaches it unconditionally (`dist/core/client-identity.js` → `getClientIdentity` — the old `isInstallTelemetryEnabled` gate and its `PI_TELEMETRY` override are gone). pi-ai derives `x-opencode-session` from the request's own `sessionId` — which this request already carries — so the header is set here as well, and the routing does not depend on that staying true.  
-   - The attribution headers (OpenRouter / NVIDIA NIM) the main loop's identity sends are reproduced too — unconditionally, the way pi 1.7.0 always sends them. Cloudflare has no header of its own any more: pi 1.4.0 gives every provider its detailed `User-Agent` from the identity instead of the old `pi-coding-agent` one, so there is nothing left to mirror.
+3. **Session affinity**  
+   `sessionId` is passed to `streamSimple` with the **main** session id so provider prompt-cache affinity stays pinned to the main conversation.
 
 4. **Thinking level mirrored correctly**  
    The session's thinking level is forwarded as `reasoning`.  
-   - `"off"` must be dropped to `undefined` — the literal string `"off"` makes the Anthropic adapter enable a 1024-token thinking budget the main request lacks.  
+   - `"off"` must be dropped to `undefined` — the literal string `"off"` can enable a default thinking budget the main request lacks.  
    - `reasoningOption()` handles this mapping.  
    - The level is the **resolved** session level (pi's `getThinkingLevel()`), not the projection's: `buildSessionContext` reads `"off"` when the branch carries no `thinking_level_change` entry, while the main request resolves through settings. A diverging `reasoning` can pin a different cache lineage.
 
@@ -52,10 +48,10 @@ This document states the exact invariants that make the `/btw` side request reus
 
 - **`transformContext` divergence** — The agent loop applies extension `context` handlers, the hidden-declarations projection, and (for active `/goal`) a forced system prompt **before** streaming. No extension API runs that chain. The side request matches a session without context-rewriting state; on a session with an active `/goal` the forced system prompt differs at byte 0, so the cache misses and the conversation is re-billed, and goal UI messages the main request strips are visible to the side model.
 - **Idle gap** — The provider's cache only stays warm for a few minutes of idle time. The first question after a gap pays full price once (and warms the cache for the next main turn).
-- **Provider behavior not publicly documented** — The numbers above are measured against opencode-go (Anthropic-compatible). They depend on internal cache keying that is not guaranteed by any public spec.
-- **Extension `before_provider_headers` handlers do not run** — pi's main path assembles headers through `transformHeaders` → the extension `before_provider_headers` event. `streamSimple` never runs that chain, so no handler fires on a side request — including the opencode-go provider's. `runBtwRequest` supplies the opencode session headers itself; any *other* extension that adds a routing-relevant header would break cache parity on side requests only.
+- **Provider behavior not publicly documented** — The numbers above are measured against a prompt-caching provider. They depend on internal cache keying that is not guaranteed by any public spec.
+- **Extension `before_provider_headers` handlers do not run** — pi's main path assembles headers through `transformHeaders` → the extension `before_provider_headers` event. `streamSimple` never runs that chain, so no handler fires on a side request. Any extension that adds a routing-relevant header would break cache parity on side requests only.
 
-## Measured numbers (opencode-go, warm ~800k session)
+## Measured numbers (warm ~800k session)
 
 | Scenario | Input | Cache Read | Output |
 |---|---|---|---|
@@ -87,8 +83,6 @@ A structural test in `.pi/extensions/subagent/test/btw-request.test.ts` asserts 
 ```typescript
 assert.equal(sent.options["toolChoice"], undefined, "tool_choice would invalidate the message cache");
 assert.equal(sent.options["sessionId"], SESSION_ID, "session affinity uses the main session id");
-const headers = sent.options["headers"] as Record<string, string>;
-assert.equal(headers["x-opencode-session"], SESSION_ID, "the request carries the main session id");
 assert.deepEqual(
   sent.context.messages.slice(0, -1),
   buildBtwContext(ENTRIES, "cm1", "why?").messages.slice(0, -1),
@@ -98,7 +92,7 @@ assert.deepEqual(
 
 These assertions fail if:
 - `toolChoice` is ever set,
-- `x-opencode-session` header is missing or points to the wrong session,
+- `sessionId` is missing or points to the wrong session,
 - the context prefix diverges from `convertToLlm(buildSessionContext(...))`.
 
 Runtime smoke check: the answer footer prints `cache read N`. When an answer reports `cache read 0`, a warning is also notified (implementation in `appendFooter`) — but only when `input` is large enough that a cache read was clearly expected (≥ 20,000 tokens). A short session, or the first question after an idle gap, cold-starts with a small `input` that the footer already shows, and warning those would train the user to distrust the warning.
