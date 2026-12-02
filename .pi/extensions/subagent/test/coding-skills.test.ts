@@ -56,7 +56,7 @@ const PORTED = ["grilling", "teach", "writing-for-agents"];
 
 // This repository's own skills. They carry no upstream classification, but a
 // missing description or a dead reference breaks them the same way.
-const OURS = ["prevent-recurrence"];
+const OURS = ["add-model", "native-web-search", "prevent-recurrence"];
 
 const ALL = [...ADAPTED, ...PORTED, ...OURS];
 
@@ -96,7 +96,7 @@ function frontmatter(dir: string): Record<string, string> {
 test("every skill is classified in this test", () => {
 	// A new skill added to the tree without updating this test would otherwise
 	// escape the frontmatter assertions below.
-	const known = new Set([...ALL, "add-model", "commit", "devcontainer", "github", "librarian", "native-web-search", "prevent-recurrence", "tmux", "update-changelog", "worktree"]);
+	const known = new Set([...ALL, "commit", "devcontainer", "github", "librarian", "prevent-recurrence", "tmux", "update-changelog", "worktree"]);
 	for (const dir of skillDirs()) {
 		assert.ok(known.has(dir), `unclassified skill skills/${dir}: add it to this test`);
 	}
@@ -198,8 +198,8 @@ const MODEL_INVOKED_CAP = 250;
 const USER_INVOKED_CAP = 150;
 
 // How many lines a body that was split for size may keep. `worktree` was 630
-// lines / 32 KB before its split; `add-model` is the second, deferred one.
-const BODY_BUDGET: Record<string, number> = { "add-model": 150, worktree: 150 };
+// lines / 32 KB before its split.
+const BODY_BUDGET: Record<string, number> = { worktree: 150 };
 
 function descriptionOf(dir: string): string {
 	return rawDescriptionLine(dir)
@@ -421,4 +421,21 @@ test("tdd's own body stays small enough to load on a whim", () => {
 	// growing it back - loading a method is only worth it while it is cheap.
 	const bytes = readFileSync(path.join(SKILLS_ROOT, "tdd", "SKILL.md")).length;
 	assert.ok(bytes <= 3000, `skills/tdd/SKILL.md is ${bytes} B; the cap is 3000 - move detail to references/`);
+});
+
+test("idempotent-operations defines the read-only deploy pre-flight checklist", () => {
+	const text = readFileSync(path.join(SKILLS_ROOT, "idempotent-operations", "SKILL.md"), "utf8");
+	assert.match(text, /pre-flight/i);
+	assert.match(text, /-x|executable/i);
+	assert.match(text, /bash\s/i);
+	assert.match(text, /PYTHONPATH|environment variable/i);
+	assert.match(text, /HTTP_PROXY|\.docker\/config\.json|proxy/i);
+	assert.match(text, /:latest/);
+	assert.match(text, /digest/i);
+});
+
+test("instructions/AGENTS.md retires mandatory prose permission preambles", () => {
+	const text = readFileSync(path.join(REPO_ROOT, "instructions", "AGENTS.md"), "utf8");
+	assert.doesNotMatch(text, /## Explaining permission requests/);
+	assert.doesNotMatch(text, /\*\*About to run:\*\*/);
 });

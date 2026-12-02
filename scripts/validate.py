@@ -15,6 +15,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SKILLS = REPO / "skills"
 PACKAGE_JSON = REPO / "package.json"
+CHANGELOG = REPO / "CHANGELOG.md"
 SNIPPET = REPO / "instructions" / "AGENTS.md"
 README = REPO / "README.md"
 
@@ -23,6 +24,7 @@ NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 LOAD_RE = re.compile(r"[Ll]oad the `([^`]+)` skill")
 SLASH_RE = re.compile(r"`/([a-z0-9-]+)`")
 BARE_RE = re.compile(r"`([a-z0-9-]+)`")
+BULLET_RHS_SKILL_RE = re.compile(r"`(/?)([a-z0-9-]+)`(?=\W|$)")
 LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 MAX_BODY_LINES = 500
 MAX_DESCRIPTION = 1024
@@ -227,6 +229,11 @@ def check_links(errors: list[str]) -> None:
                 errors.append(f"{md.relative_to(REPO).as_posix()}: broken link {target!r}")
 
 
+def extract_coding_skills_section(text: str) -> str:
+    match = re.search(r"^## Coding skills\b.*?\n(.*?)(?=^## |\Z)", text, flags=re.M | re.S)
+    return match.group(1) if match else ""
+
+
 def check_coverage(skills: dict[str, Skill], errors: list[str]) -> None:
     for doc in (SNIPPET, README):
         if not doc.is_file():
@@ -237,15 +244,36 @@ def check_coverage(skills: dict[str, Skill], errors: list[str]) -> None:
             for target in BARE_RE.findall(text):
                 if target in skills and user_invoked(skills[target]):
                     errors.append(f"instructions/AGENTS.md: write user-invoked `{target}` as `/{target}`")
+            coding_skills = extract_coding_skills_section(text)
+            if not coding_skills.strip():
+                errors.append("instructions/AGENTS.md: missing or empty '## Coding skills' section")
+            else:
+                reported: set[str] = set()
+                for line in coding_skills.splitlines():
+                    if not re.match(r"^\s*-\s+", line) or ":" not in line:
+                        continue
+                    _, rhs = line.split(":", 1)
+                    for match in BULLET_RHS_SKILL_RE.finditer(rhs):
+                        slash, target = match.group(1), match.group(2)
+                        if slash and target == "name":
+                            continue
+                        if target not in skills:
+                            token = f"/{target}" if slash else target
+                            if token not in reported:
+                                reported.add(token)
+                                errors.append(f"instructions/AGENTS.md: references unknown skill `{token}`")
+                for target in SLASH_RE.findall(coding_skills):
+                    if target == "name":
+                        continue
+                    if target not in skills:
+                        token = f"/{target}"
+                        if token not in reported:
+                            reported.add(token)
+                            errors.append(f"instructions/AGENTS.md: references unknown skill `{token}`")
         for name, skill in skills.items():
             token = f"`/{name}`" if user_invoked(skill) else f"`{name}`"
             if token not in text:
                 errors.append(f"{doc.relative_to(REPO).as_posix()}: does not mention {token}")
-
-
-
-
-
 
 
 def check_package_manifest(skills: dict[str, Skill], errors: list[str]) -> None:

@@ -20,15 +20,14 @@
 //     demand. There is deliberately no blocking `wait`: the widget shows a human
 //     the same thing, and a tool the model polls is cheaper than one that blocks
 //     a turn open. Pruned for the first iteration.
-//  4. OpenRouter default: the child provider defaults to OpenRouter (with parent
+//  4. dbx default: the child provider defaults to `dbx` (with parent
 //     inheritance and explicit overrides preserved), so children work in the
 //     same provider setup as the parent session. Model defaults to the parent model id.
 //  5. Run state is persisted under <agentDir>/tmux-subagents/<session-id>/
 //     runs.json and incomplete runs are resumed after a reload.
-//  6. Lifecycle: finished runs auto-reap their tmux sessions
-//     (PI_SUBAGENT_AUTO_REAP, default true; PI_SUBAGENT_REAP_DELAY_MS), old run
+//  6. Lifecycle: finished RPC worker processes exit on settlement, old run
 //     directories are garbage-collected (PI_SUBAGENT_GC_DAYS, default 7), and
-//     `subagent_clean` reaps/deletes finished artifacts on demand.
+//     `subagent_clean` deletes finished artifacts on demand.
 //  7. Cost/usage: child session JSONL is parsed to report tokens, turns, and
 //     cost per run in `subagent_status`, notifications, and the dashboard.
 //  8. `/subagents` dashboard: live overlay listing runs with pane/output
@@ -67,7 +66,7 @@
 //     `usageFromLine` baseline so inherited turns are not billed to the child.
 //     `subagent_clean` retains a run dir that still owns a live run's session
 //     file, because a resumed run keeps its ancestor's transcript.
-// 13. Turn-level interrupt (see interrupt.ts): `subagent_interrupt({ id })`
+// 13. Turn-level interrupt: `subagent_interrupt({ id })`
 //     sends Escape (`app.interrupt`) to the child's pane, which aborts the
 //     in-flight turn but leaves the child alive at its prompt. The child then
 //     writes `<runDir>/interrupt.json` on `turn_end`/`agent_settled` instead of
@@ -127,36 +126,14 @@
 //     path, and no flag may make it cheaper. With one or two runs in the session
 //     the output is unchanged.
 //
-// 17. Click-to-open panel (see panel.ts and popup.ts): a click on a live run's widget row
-//     opens a tmux popup over pi's client that runs a nested `tmux attach`
-//     client against the subagent server. panel.ts builds the argv and the
-//     quoting (pure, unit-tested), popup.ts the launcher and the shared
-//     window/client probe; `openSubagentPanel` here does the guards and the
-//     launch. The guards matter as much as the launch: the run must still
-//     show a pane (`showsPane`, so a queued run is told to wait rather than
-//     handed a popup with nothing in it) and an interrupted one is still
-//     openable; pi must itself be inside tmux, on a server OTHER than the
-//     subagent one, and a client viewing pi's pane must exist. All clients are
-//     listed and filtered by the pane's window, then the most recently active
-//     one is passed as `-c <client>` to display-popup: tmux's own `-t <pane>`
-//     client resolution falls back to the most recently active client on the
-//     pane's session (not the window), and `list-clients -t <session>` misses a
-//     client viewing a grouped session linked to the same window. `-c` also
-//     validates the target. Only then is the Escape binding applied and the
-//     popup launched detached and unref'd — never awaited, because tmux's
-//     display-popup CLI blocks until the popup closes, and never held as a
-//     child handle, because that would keep pi alive after the panel closed.
-//     The popup command unbinds Escape when it exits: the binding is in the
-//     subagent server's root table, so left in place it would swallow Escape for
-//     every client of that server for the server's lifetime, including a direct
-//     `pi --attach-subagent` session.
-// 18. Validated child results (see result.ts): `result.json` is a file protocol
-//     spoken across extension versions — a child may run a different build from
-//     its parent (trusted-copy resolution, another branch's checkout) — so the
-//     watcher validates it instead of casting the parse. Before, a child that
-//     renamed `output` made `finalizeRun` throw inside every tick: the error was
-//     logged, the tick rescheduled, and the run stayed `running` forever while
-//     its result was never consumed. The shape (status, output, the optional
+// 17. Live Inspector (see inspector.ts, attach-cli.ts): a click on a live
+//     or settled run's widget row opens the in-process Live Inspector overlay
+//     (`ctx.ui.custom`), and `pi --attach-subagent <id>` runs `attach-cli.ts`
+//     synchronously to print or tail `stream.jsonl`.
+// 18. RPC supervision (see rpc-supervisor.ts): subagents run as `pi --mode rpc`
+//     subprocesses; `stream.jsonl` records events, `extension_ui_request`
+//     prompts are forwarded to the parent UI, and `deliveryState` ensures
+//     single-owner completion delivery.
 //     strings, finishedAt) is the gate; `version` is advisory and is quoted when
 //     a shape failure is likely skew, so a newer protocol version with a
 //     compatible shape still reports instead of being thrown away. An unusable
@@ -223,37 +200,11 @@
 //     event is published after the state is persisted, so a subscriber that
 //     reads `runs.json`/`plans.json` sees the settlement it was told about.
 //
-// 23. Escalated questions (see escalation.ts): a child can ask its parent a
-//     blocking question and receive the answer as its tool result, or send a
-//     non-blocking progress update. The channel is a pair of atomic files per
-//     request id under `<runDir>/escalation/`, and it is a file protocol across
-//     builds like `result.json`/`interrupt.json`, so the shape is the gate and
-//     the version is advisory. Three rules carry the feature and are easy to
-//     undo by accident:
-//       - The child registers `subagent_ask` ONLY in child mode and ONLY when
-//         the parent named a channel (`PI_TMUX_SUBAGENT_ESCALATION`), so a
-//         parent turn pays nothing for a tool it can never call; a child of an
-//         older parent registers nothing and simply cannot ask.
-//       - The parent polls the channel from the watcher tick it already runs
-//         (no second timer), surfaces a question as a session message and on
-//         `RunRecord.pendingRequest`, and refreshes a heartbeat while anything
-//         waits. The human gate lives in `subagent_answer` — a normal tool call
-//         that uses `ctx.ui.confirm` — never in the tick, which runs mid-run.
-//         With no UI the answer is REFUSED and the child times out: a model
-//         answering its own child's decision is the failure mode, not the
-//         feature.
-//       - Every non-answer exit (deadline, no parent, aborted turn) tells the
-//         child to report the blocker and its partial result and stop, and it
-//         can never hang: the deadline bounds the wait, the parent's heartbeat
-//         catches a shut-down parent in seconds, and the tool's own signal ends
-//         it at once. A blocked child still holds its concurrency slot, and
-//         `subagent_status` says so as "waiting on a question", distinctly from
-//         a stalled or interrupted run.
-//
-// The child reporter (CHILD_ENV) still reports completion the same way; patch 11
-// only adds the activity snapshot to it, patch 13 only diverts the aborted
-// settle onto the marker, patch 20 adds the report field, patch 22 adds the two
-// events, and patch 23 adds the asking tool.
+// 23. Escalated questions: a child asks its parent a blocking question and
+//     receives the answer as its tool result; a live child's RPC
+//     `extension_ui_request` prompts are serialized and forwarded to the
+//     parent's `ctx.ui`, and when no UI is attached, prompts are declined
+//     immediately rather than hanging.
 
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -262,9 +213,13 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/p
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+	openSubagentInspector,
+	type InspectorScrollState,
+} from "./inspector.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
-	buildChildPiArgs,
+	buildChildRpcPiArgs,
 	countSessionLines,
 	forkLiveBranch,
 	getPiInvocationParts,
@@ -275,6 +230,16 @@ import {
 	type LaunchMode,
 	type ParentBranchEntry,
 } from "./handoff.ts";
+import {
+	defaultSpawnRpc,
+	startRpcWorker,
+	type RpcStreamEvent,
+	type RpcWorkerHandle,
+	type RpcWorkerUiHooks,
+	type SpawnRpcFn,
+	type SubagentActivityPhase,
+	type SubagentActivityScope,
+} from "./rpc-supervisor.ts";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
@@ -289,37 +254,12 @@ import {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
-	createInterruptMarkerWriter,
-	getInterruptFilePath,
-	readInterruptMarker,
-	type SubagentInterruptMarker,
-} from "./interrupt.ts";
-import {
-	clearEscalationHeartbeat,
-	consumeEscalationExchange,
-	DEFAULT_QUESTION_GRACE_MS,
-	DEFAULT_QUESTION_TIMEOUT_MS,
-	ESCALATION_VERSION,
-	escalationDir,
-	listEscalationRequests,
-	readEscalationReply,
-	readEscalationRequest,
-	replyPath,
-	touchEscalationHeartbeat,
-	waitForEscalationReply,
-	writeEscalationReply,
-	writeEscalationRequest,
-	type EscalationRequest,
-	type PendingQuestion,
-} from "./escalation.ts";
-import {
 	advanceStatusState,
 	classifyStatus,
 	createStatusState,
 	DEFAULT_STALL_AFTER_MS,
 	DEFAULT_TOOL_STALL_AFTER_MS,
 	formatElapsedDuration,
-	observationFromActivity,
 	observeStatus,
 	withRunStatus,
 	type LiveRunStatus,
@@ -327,17 +267,10 @@ import {
 	type StatusSnapshot,
 	type SubagentStatusState,
 } from "./status.ts";
-import { createStatusWidget, type StatusRow } from "./widget.ts";
-import {
-	createActivityRecorder,
-	getActivityFilePath,
-	readActivityFile,
-	type ActivityReadResult,
-	type SubagentActivityPhase,
-	type SubagentActivityScope,
-} from "./activity.ts";
+import { createStatusWidget, type PlanHeaderSummary, type StatusRow } from "./widget.ts";
+import { renderLifecycleCall, renderLifecycleResult } from "./cards.ts";
+import { formatRunLabel } from "./tui-format.ts";
 import { formatUsage, readSessionUsage, type RunUsage } from "./usage.ts";
-import { CHILD_RESULT_VERSION, readChildResultFile, type ChildResult } from "./result.ts";
 import {
 	buildChildTaskPrompt,
 	buildRunReport,
@@ -350,8 +283,7 @@ import {
 	type ReportHead,
 	type RunReport,
 } from "./report.ts";
-import { renderRunList, runHeadline, type ListRow } from "./listview.ts";
-import { buildEscapeBindArgs, buildPanelLaunch } from "./panel.ts";
+import { MAX_RECENT_SETTLED, renderRunList, runHeadline, type ListRow } from "./listview.ts";
 import {
 	buildPlan,
 	cancelPlan,
@@ -361,6 +293,7 @@ import {
 	queuedStopCandidates,
 	readyStepIds,
 	reconcilePlan,
+	resolvePlan,
 	settlePlanStep,
 	type FailurePolicy,
 	type PlanRecord,
@@ -368,43 +301,47 @@ import {
 	type PlanStepSpec,
 	type PlanStepState,
 } from "./plan.ts";
-import { currentTmuxPointer, currentTmuxSocket, defaultPanelLauncher, resolvePaneClient, type PanelLauncher } from "./popup.ts";
 import { shellQuote } from "./shell.ts";
 import {
+	ALL_CAPABILITIES,
+	LOOP_BLOCKS_PER_TURN,
 	ORCHESTRATION_EVENTS,
+	createLoopState,
+	createPolicySession,
+	discoverUserOnlySkills,
+	evaluateLoop,
+	explainWorkerReadOnlyBashBlock,
+	invocationLabel,
+	isReadOnlyBashAllowed,
+	loopSignature,
 	publishOrchestrationEvent,
+	recordCall,
+	recordResult,
+	resetLoopTurn,
 	subscribeOrchestrationEvent,
+	type Capability,
 	type ChildActivitySummary,
 	type SubagentDispatchPayload,
 } from "../orchestrator/events.ts";
 
 const ATTACH_FLAG = "attach-subagent";
 const CHILD_ENV = "PI_TMUX_SUBAGENT_CHILD";
-const RESULT_ENV = "PI_TMUX_SUBAGENT_RESULT";
-/** Marker path the child writes when a turn was interrupted (local patch 13). */
-const INTERRUPT_ENV = "PI_TMUX_SUBAGENT_INTERRUPT";
-/**
- * The escalation channel directory, or nothing (local patch 23).
- *
- * Presence is the handshake: a parent that sets it has a watcher tick that reads
- * requests, so the child registers the asking tool. An older parent does not set
- * it and the child registers nothing — the feature degrades to "a child cannot
- * ask", which is exactly what an older parent can support.
- */
-const ESCALATION_ENV = "PI_TMUX_SUBAGENT_ESCALATION";
-/** Custom message type for a pending question delivered to the parent session. */
-const QUESTION_MESSAGE_TYPE = "subagent-question";
-/** Custom message type for a child's non-blocking progress update. */
-const PROGRESS_MESSAGE_TYPE = "subagent-progress";
+const CAPABILITIES_ENV = "PI_SUBAGENT_CAPABILITIES";
+const DEFAULT_MAX_TURNS_CODER = 30;
+const DEFAULT_MAX_TURNS_READONLY_OR_REVIEW = 20;
+const ROLE_BASELINE_SKILLS: Readonly<Record<string, readonly string[]>> = {
+	coder: ["tdd", "commit", "prove-it-works"],
+	reviewer: ["review-change"],
+	"security-reviewer": ["interrogate"],
+	explore: [],
+	research: [],
+};
 const RUNS_DIR = "tmux-subagents";
-const POLL_INTERVAL_MS = 500;
-const TMUX_EXEC_TIMEOUT_MS = 5_000;
-const PANE_PREVIEW_LINES = 18;
 const FALLBACK_TAIL_LINES = 12;
 const FALLBACK_TAIL_BYTES = 1_200;
 const REPORT_SUMMARY_DIGEST_CHARS = 500;
 const DIGEST_LIST_MAX_ITEMS = 8;
-const DEFAULT_PROVIDER = "openrouter";
+const DEFAULT_PROVIDER = "dbx";
 const DEFAULT_MAX_CONCURRENT = 4;
 const GC_DAYS = 7;
 /** Default grace period for confirming an interrupt before reporting "requested". */
@@ -413,8 +350,10 @@ const DEFAULT_INTERRUPT_CONFIRM_MS = 3_000;
 const DEFAULT_STALL_SECONDS = DEFAULT_STALL_AFTER_MS / 1000;
 /** Same, for a run inside a tool call, which is silent by construction. */
 const DEFAULT_TOOL_STALL_SECONDS = DEFAULT_TOOL_STALL_AFTER_MS / 1000;
-/** How often the live widget re-renders when nothing else asks it to. */
-const WIDGET_TICK_MS = 1_000;
+/** How often the live widget re-renders while any run is active or starting. */
+const WIDGET_ACTIVE_TICK_MS = 200;
+/** How often the live widget re-renders when no run is active/starting (e.g. queued/interrupted). */
+const WIDGET_IDLE_TICK_MS = 1_000;
 /**
  * Default bound for one `subagent_wait` call (local patch 19).
  *
@@ -423,47 +362,10 @@ const WIDGET_TICK_MS = 1_000;
  * normal result, never an error.
  */
 const DEFAULT_WAIT_TIMEOUT_MS = 600_000;
-/**
- * How long a child's blocking question waits for an answer (local patch 23).
- *
- * Long enough for a human to notice the parent's question, short enough that an
- * unattended parent does not hold a concurrency slot for an hour. Overridable
- * through `PI_SUBAGENT_QUESTION_TIMEOUT_SECONDS`.
- */
-const DEFAULT_QUESTION_TIMEOUT_SECONDS = DEFAULT_QUESTION_TIMEOUT_MS / 1000;
-/**
- * How long a blocked child accepts parent silence before giving up.
- *
- * The parent rewrites its heartbeat on every 500 ms watcher tick while a request
- * is pending, so this is ten missed ticks: enough not to fire on a slow tick,
- * short enough that a shut-down parent is noticed in seconds.
- */
-const DEFAULT_QUESTION_GRACE_SECONDS = DEFAULT_QUESTION_GRACE_MS / 1000;
 /** Widget key, so pi can replace and clear our widget without touching others. */
 const WIDGET_KEY = "subagent-status";
-
-/** How many consecutive unclassifiable tmux failures mean the child is gone. */
-const MAX_TRANSIENT_TMUX_FAILURES = 3;
-/**
- * How many consecutive unusable `result.json` reads mean the file will never
- * parse.
- *
- * Not one: a child from another build may publish the file non-atomically, and a
- * read can land mid-write; `EMFILE`, `ESTALE` and a permission blip look the same
- * as bad bytes. Only a run of them distinguishes "caught it in flight" from
- * "this file is unusable", and the same policy already governs tmux failures. A
- * missing file and a usable one both clear the count, so a good result still wins
- * at any point.
- */
-const MAX_TRANSIENT_RESULT_FAILURES = 3;
 /** Poll cadence while waiting for a child to confirm an interrupt. */
 const INTERRUPT_POLL_MS = 100;
-/**
- * pi treats two Escapes within this window on an idle child as its
- * "double escape action" (the session tree by default), so the extension must
- * never send two of its own inside it.
- */
-const DOUBLE_ESCAPE_WINDOW_MS = 500;
 const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 /** Selectable handoff modes for the `subagent` tool; `resume` is not selectable. */
 const HANDOFF_MODES = ["standalone", "lineage", "fork"] as const;
@@ -471,20 +373,37 @@ const EXTENSION_PATH = fileURLToPath(import.meta.url);
 const RESULT_MESSAGE_TYPE = "subagent-result";
 
 type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+export type DeliveryState = "unconsumed" | "wait_claimed" | "consumed";
 
 /**
  * The `subagent` tool's description, as a value because `prepareLoadout` appends
  * to it when — and only when — the management tools are hidden from the model.
  */
 const SUBAGENT_DESCRIPTION =
-	"Start a non-blocking delegated task in tmux (max 4, OpenRouter default). Pass task or tasks[] plan (dependsOn, failurePolicy: continue/stop, retryLimit), handoff (standalone|lineage|fork), role (explore|research|coder|reviewer|security-reviewer). Wait once via subagent_wait.";
+	"Start a non-blocking delegated RPC subagent (max 4, dbx default). Pass task or tasks[] plan (dependsOn, failurePolicy: continue/stop, retryLimit), handoff (standalone|lineage|fork), role (explore|research|coder|reviewer|security-reviewer). Wait once via subagent_wait.";
 
 interface RunActivity {
 	phase: SubagentActivityPhase;
 	scope?: SubagentActivityScope;
 	toolName?: string;
+	turns?: number;
 	sequence: number;
 	updatedAt: number;
+}
+
+export interface ChildResult {
+	version: number;
+	status: "completed" | "failed";
+	output: string;
+	error?: string;
+	stopReason?: string;
+	sessionFile?: string;
+	provider?: string;
+	model?: string;
+	thinking?: string;
+	finishedAt: number;
+	report?: ChildReportValidation;
+	activitySummary?: ChildActivitySummary;
 }
 
 interface RunRecord {
@@ -497,11 +416,12 @@ interface RunRecord {
 	tmuxSession: string;
 	tmuxTarget: string;
 	attachCommand: string;
-	captureCommand: string;
+	captureCommand?: string;
 	runDir: string;
 	resultPath: string;
 	trusted: boolean;
 	status: RunStatus;
+	deliveryState?: DeliveryState;
 	createdAt: number;
 	startedAt?: number;
 	finishedAt?: number;
@@ -554,25 +474,14 @@ interface RunRecord {
 	tools?: string[];
 	/** Optional explicit skill paths/directories passed to child `pi --skill`. */
 	skills?: string[];
+	/** Bounded capability allowlist delegated to child worker. */
+	capabilities?: Capability[];
+	/** Per-run turn ceiling before wrap-up steer and hard abort. */
+	maxTurns?: number;
 	/** Structured summary of child file edits and passing commands, when reported. */
 	activitySummary?: ChildActivitySummary;
-	/**
-	 * Whether this run's child was given an escalation channel (local patch 23).
-	 *
-	 * Absent or false means the run predates the channel, or was recorded by a
-	 * build that did not launch one; the watcher then does not poll a channel
-	 * directory that can never hold anything.
-	 */
-	escalation?: boolean;
-	/**
-	 * A child's question that still needs a human-confirmed answer.
-	 *
-	 * Persisted in `runs.json` rather than derived from the channel directory: it
-	 * is what `subagent_status` renders as "waiting on a question" (distinctly from
-	 * a stalled or interrupted run), what `subagent_answer` finds by request id, and
-	 * what survives a reload with the run it belongs to.
-	 */
-	pendingRequest?: PendingQuestion;
+	/** Set on session_shutdown when an active RPC child was killed without killOnShutdown. */
+	rpcTerminatedOnShutdown?: boolean;
 }
 
 /**
@@ -607,17 +516,6 @@ function readNonNegativeIntEnv(name: string, fallback: number): number {
 	return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-// This extension owns its own tmux server: one socket in the agent dir, and the
-// reserved `pi-agent-*` session-name space. The vendored tmux skill
-// (skills/tmux/) drives interactive CLIs on a SEPARATE socket under
-// PI_TMUX_SOCKET_DIR (default ${TMPDIR:-/tmp}/pi-tmux-sockets) with `pi-<slug>`
-// names, and documents this socket and name space as off-limits. Keep the two
-// sockets distinct: sharing one would let the skill's `kill-server` take down
-// every running child.
-function tmuxSocketPath(): string {
-	return path.join(getAgentDir(), "tmux-subagents.sock");
-}
-
 function tmuxSessionName(sessionId: string): string {
 	return `pi-agent-${sessionId}`;
 }
@@ -636,18 +534,8 @@ function attachFlagValue(argv: string[]): string | undefined {
 	return undefined;
 }
 
-function tmuxCommandPrefix(): string {
-	return `tmux -S ${shellQuote(tmuxSocketPath())}`;
-}
-
-function tmuxArgs(...args: string[]): string[] {
-	return ["-S", tmuxSocketPath(), ...args];
-}
-
-function updateTmuxCommands(run: RunRecord): void {
-	const tmux = tmuxCommandPrefix();
+function updateAttachCommand(run: RunRecord): void {
 	run.attachCommand = `pi --${ATTACH_FLAG} ${shellQuote(run.id)}`;
-	run.captureCommand = `${tmux} capture-pane -p -J -t ${shellQuote(run.tmuxTarget)}`;
 }
 
 function attachToSubagentAndExit(rawTarget: string): never {
@@ -657,49 +545,13 @@ function attachToSubagentAndExit(rawTarget: string): never {
 		process.exit(2);
 	}
 
-	let socket = tmuxSocketPath();
-	let session: string;
-	// LEGACY, kept with no expiry gate: session targets recorded before this
-	// extension printed session-id targets. No current code path produces a
-	// `v1.` blob — attachCommand is always `--attach-subagent <run.id>`, and
-	// run.id is a UUID — so this branch only fires on a hand-typed or very old
-	// recorded target. Left in place rather than removed because the file stays
-	// close to upstream; the cut-off is noted here so a reader does not mistake
-	// it for live plumbing.
-	if (target.startsWith("v1.")) {
-		// Keep attachment working for sessions started before session-id targets.
-		try {
-			const legacy = JSON.parse(Buffer.from(target.slice(3), "base64url").toString("utf8")) as {
-				s?: unknown;
-				p?: unknown;
-			};
-			if (typeof legacy.s !== "string" || !legacy.s || typeof legacy.p !== "string" || !legacy.p) {
-				throw new Error("missing tmux session or socket");
-			}
-			session = legacy.s;
-			socket = legacy.p;
-		} catch (error) {
-			console.error(`Error: invalid legacy subagent target: ${error instanceof Error ? error.message : String(error)}`);
-			process.exit(2);
-		}
-	} else {
-		if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target)) {
-			console.error(`Error: invalid subagent session id: ${target}`);
-			process.exit(2);
-		}
-		session = tmuxSessionName(target);
+	const cliPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "attach-cli.ts");
+	const result = spawnSync(process.execPath, [cliPath, target], { stdio: "inherit" });
+	if (result.error) {
+		console.error(`Error attaching to subagent: ${result.error.message}`);
+		process.exit(1);
 	}
-
-	const sameServer = currentTmuxSocket() === socket;
-	const args = ["-S", socket, sameServer ? "switch-client" : "attach-session", "-t", session];
-	const env = { ...process.env };
-	if (!sameServer) {
-		delete env.TMUX;
-		delete env.TMUX_PANE;
-	}
-	const result = spawnSync("tmux", args, { stdio: "inherit", env });
-	if (result.error) console.error(`Failed to run tmux: ${result.error.message}`);
-	process.exit(result.status ?? 1);
+	process.exit(result.status ?? (result.signal ? 1 : 0));
 }
 
 /**
@@ -782,17 +634,6 @@ function textFromAssistant(message: Record<string, unknown>): string {
 		.join("\n");
 }
 
-function findLastAssistant(ctx: ExtensionContext): Record<string, unknown> | undefined {
-	const branch = ctx.sessionManager.getBranch();
-	for (let index = branch.length - 1; index >= 0; index--) {
-		const entry = branch[index];
-		if (entry.type !== "message") continue;
-		const message = entry.message as unknown as Record<string, unknown>;
-		if (message.role === "assistant") return message;
-	}
-	return undefined;
-}
-
 async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
 	const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
 	await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
@@ -806,6 +647,11 @@ function sanitizeRole(role: string | undefined): string | undefined {
 	if (typeof role !== "string") return undefined;
 	const trimmed = role.trim();
 	return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isReadOnlySubagentRole(role?: string): boolean {
+	const normalized = sanitizeRole(role)?.toLowerCase();
+	return normalized === "explore" || normalized === "research";
 }
 
 function sanitizeTools(tools: readonly string[] | undefined): string[] | undefined {
@@ -824,6 +670,128 @@ function sanitizeSkills(skills: readonly string[] | undefined): string[] | undef
 		.map((skill) => skill.trim())
 		.filter((skill) => skill.length > 0);
 	return cleaned.length > 0 ? [...new Set(cleaned)] : undefined;
+}
+
+function sanitizeCapabilities(capabilities: readonly string[] | undefined): Capability[] | undefined {
+	if (!Array.isArray(capabilities)) return undefined;
+	const cleaned: Capability[] = [];
+	const seen = new Set<Capability>();
+	for (const raw of capabilities) {
+		if (typeof raw !== "string") continue;
+		const trimmed = raw.trim();
+		if (!trimmed) continue;
+		if (!(ALL_CAPABILITIES as readonly string[]).includes(trimmed)) {
+			throw new Error(`Unknown capability "${trimmed}". Allowed capabilities: ${ALL_CAPABILITIES.join(", ")}.`);
+		}
+		const cap = trimmed as Capability;
+		if (!seen.has(cap)) {
+			seen.add(cap);
+			cleaned.push(cap);
+		}
+	}
+	return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function parseChildCapabilitiesEnv(raw: string | undefined): Set<Capability> {
+	const allowed = new Set<Capability>();
+	if (!raw || typeof raw !== "string") return allowed;
+	for (const part of raw.split(",")) {
+		const trimmed = part.trim();
+		if ((ALL_CAPABILITIES as readonly string[]).includes(trimmed)) {
+			allowed.add(trimmed as Capability);
+		}
+	}
+	return allowed;
+}
+
+function resolveMaxTurns(explicit: number | undefined, role: string | undefined): number {
+	if (explicit !== undefined) {
+		if (!Number.isInteger(explicit) || explicit < 1) {
+			throw new Error(`maxTurns must be an integer >= 1 (got ${String(explicit)}).`);
+		}
+		return explicit;
+	}
+	const normalized = role?.trim().toLowerCase();
+	if (
+		normalized === "explore" ||
+		normalized === "research" ||
+		normalized === "reviewer" ||
+		normalized === "security-reviewer"
+	) {
+		return DEFAULT_MAX_TURNS_READONLY_OR_REVIEW;
+	}
+	return DEFAULT_MAX_TURNS_CODER;
+}
+
+function extractSkillNameFromEntry(entry: string): string | null {
+	const normalized = path.posix.normalize(entry.replace(/\\/g, "/")).replace(/\/+$/, "");
+	if (!normalized || normalized === "." || normalized === "..") return null;
+	if (!normalized.includes("/")) return normalized.toLowerCase();
+	const base = path.posix.basename(normalized);
+	if (base.toLowerCase() === "skill.md") {
+		const parent = path.posix.basename(path.posix.dirname(normalized));
+		return parent && parent !== "." && parent !== "/" ? parent.toLowerCase() : null;
+	}
+	return base.toLowerCase();
+}
+
+function isSkillsRootEntry(entry: string): boolean {
+	const normalized = path.posix.normalize(entry.replace(/\\/g, "/")).replace(/\/+$/, "");
+	return normalized === "skills" || normalized.endsWith("/skills");
+}
+
+function resolveSkillFileSync(skillName: string, cwd: string): string | undefined {
+	const localSkill = path.join(cwd, "skills", skillName, "SKILL.md");
+	if (existsSync(localSkill)) return localSkill;
+	const harnessRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+	const harnessSkill = path.join(harnessRoot, "skills", skillName, "SKILL.md");
+	if (existsSync(harnessSkill)) return harnessSkill;
+	return undefined;
+}
+
+function resolveWorkerSkills(
+	role: string | undefined,
+	explicitSkills: readonly string[] | undefined,
+	cwd: string,
+): string[] | undefined {
+	const cleanedExplicit = sanitizeSkills(explicitSkills) ?? [];
+	const userOnly = discoverUserOnlySkills(cwd);
+
+	for (const entry of cleanedExplicit) {
+		if (isSkillsRootEntry(entry) && userOnly.size > 0) {
+			throw new Error(
+				"Cannot mount entire skills directory on subagent workers because it contains user-only (disable-model-invocation: true) skills.",
+			);
+		}
+		const candidateName = extractSkillNameFromEntry(entry);
+		if (candidateName && userOnly.has(candidateName)) {
+			throw new Error(
+				`Skill "${candidateName}" is user-only (disable-model-invocation: true) and cannot be mounted on subagent workers.`,
+			);
+		}
+	}
+
+	const baselineNames = ROLE_BASELINE_SKILLS[role?.trim().toLowerCase() ?? ""] ?? [];
+	const merged: string[] = [];
+	const seenCanonical = new Set<string>();
+
+	for (const name of baselineNames) {
+		const resolved = resolveSkillFileSync(name, cwd);
+		if (!resolved) continue;
+		const canonical = path.resolve(resolved);
+		if (seenCanonical.has(canonical)) continue;
+		seenCanonical.add(canonical);
+		merged.push(resolved);
+	}
+
+	for (const entry of cleanedExplicit) {
+		const canonical = path.resolve(cwd, entry);
+		if (seenCanonical.has(canonical)) continue;
+		seenCanonical.add(canonical);
+		merged.push(entry);
+	}
+
+	return merged.length > 0 ? merged : undefined;
 }
 
 const WORKER_EXTENSION_SCHEME_RE = /^(?:builtin|npm|git|https?|file)$/i;
@@ -852,19 +820,7 @@ function parseWorkerExtensionsEnv(raw: string | undefined): string[] {
 	return entries.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
 }
 
-function resolveOpenCodeGoExtensionPath(cwd: string, trusted: boolean): string | undefined {
-	if (trusted) {
-		const localCandidate = path.join(path.resolve(cwd), ".pi", "extensions", "opencode-go-provider", "index.ts");
-		if (existsSync(localCandidate)) return localCandidate;
-	}
-	const siblingCandidate = path.resolve(path.dirname(EXTENSION_PATH), "..", "opencode-go-provider", "index.ts");
-	return existsSync(siblingCandidate) ? siblingCandidate : undefined;
-}
-
-function resolveWorkerExtensions(
-	run: Pick<RunRecord, "provider" | "cwd" | "trusted">,
-	childExtensionPath: string,
-): string[] {
+function resolveWorkerExtensions(childExtensionPath: string): string[] {
 	const seen = new Set<string>([childExtensionPath]);
 	const extras: string[] = [];
 	const add = (candidate: string | undefined): void => {
@@ -878,398 +834,7 @@ function resolveWorkerExtensions(
 	for (const configured of parseWorkerExtensionsEnv(process.env.PI_SUBAGENT_WORKER_EXTENSIONS)) {
 		add(configured);
 	}
-	if (run.provider === "opencode-go") {
-		add(resolveOpenCodeGoExtensionPath(run.cwd, run.trusted));
-	}
 	return extras;
-}
-
-function countTextLines(text: unknown): number {
-	if (typeof text !== "string" || text.length === 0) return 0;
-	const lines = text.split("\n");
-	if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-	return lines.length;
-}
-
-function createChildActivityTracker(now: () => number = Date.now) {
-	const inFlight = new Map<string, { toolName: string; args: unknown }>();
-	const editedFiles = new Map<string, { changedLines: number; lastEditAt: number }>();
-	const passedCommands: { command: string; at: number }[] = [];
-	let lastEditAt: number | undefined;
-
-	return {
-		onStart(event: { toolCallId?: unknown; toolName?: unknown; args?: unknown }): void {
-			if (typeof event.toolCallId !== "string" || event.toolCallId.length === 0) return;
-			const toolName = typeof event.toolName === "string" ? event.toolName : "";
-			inFlight.set(event.toolCallId, { toolName, args: event.args });
-		},
-		onEnd(event: { toolCallId?: unknown; toolName?: unknown; isError?: unknown }): void {
-			if (typeof event.toolCallId !== "string" || event.toolCallId.length === 0) return;
-			const started = inFlight.get(event.toolCallId);
-			inFlight.delete(event.toolCallId);
-			if (!started || event.isError === true) return;
-			const toolName = typeof event.toolName === "string" && event.toolName.length > 0 ? event.toolName : started.toolName;
-			const args = started.args;
-			if (!args || typeof args !== "object" || Array.isArray(args)) return;
-			const record = args as Record<string, unknown>;
-
-			if (toolName === "edit" || toolName === "write") {
-				const filePath = typeof record.path === "string" ? record.path.trim() : "";
-				if (!filePath) return;
-				let changedLines = 0;
-				if (toolName === "edit") {
-					if (Array.isArray(record.edits)) {
-						for (const item of record.edits) {
-							if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-							const editItem = item as Record<string, unknown>;
-							changedLines += Math.max(countTextLines(editItem.oldText), countTextLines(editItem.newText));
-						}
-					} else {
-						changedLines = Math.max(countTextLines(record.oldText), countTextLines(record.newText));
-					}
-				} else {
-					changedLines = countTextLines(record.content);
-				}
-				const editedAt = now();
-				const prev = editedFiles.get(filePath);
-				editedFiles.set(filePath, {
-					changedLines: (prev?.changedLines ?? 0) + changedLines,
-					lastEditAt: editedAt,
-				});
-				lastEditAt = editedAt;
-				return;
-			}
-
-			if (toolName === "bash" || toolName === "powershell") {
-				const rawCommand = typeof record.command === "string" ? record.command.trim() : "";
-				if (!rawCommand) return;
-				passedCommands.push({
-					command: rawCommand.slice(0, MAX_COMMAND_LENGTH),
-					at: now(),
-				});
-				if (passedCommands.length > MAX_PASSED_COMMANDS) {
-					passedCommands.splice(0, passedCommands.length - MAX_PASSED_COMMANDS);
-				}
-			}
-		},
-		getSummary(): ChildActivitySummary | undefined {
-			if (editedFiles.size === 0 && passedCommands.length === 0) return undefined;
-			return {
-				editedFiles: Array.from(editedFiles, ([filePath, info]) => ({
-					path: filePath,
-					changedLines: info.changedLines,
-					lastEditAt: info.lastEditAt,
-				})),
-				passedCommands: [...passedCommands],
-				...(lastEditAt !== undefined ? { lastEditAt } : {}),
-			};
-		},
-	};
-}
-
-function registerChildReporter(pi: ExtensionAPI, resultPath: string, runId: string, interruptPath: string | undefined): void {
-	let reported = false;
-	// The aborted turn currently in flight, latched by `turn_end` and consumed by
-	// `agent_settled`. `agent_settled` carries no payload and fires for aborted
-	// runs too, so the outcome has to be remembered across the two events.
-	let abortedTurn: { stopReason?: string } | undefined;
-	const activityTracker = createChildActivityTracker();
-
-	// Liveness snapshot (local patch 11). The path is derived from the result
-	// path the child was already given, so nothing new crosses the environment
-	// boundary. A recorder failure must never affect the run, so every handler
-	// only awaits the recorder and swallows its errors.
-	const recorder = createActivityRecorder({
-		filePath: getActivityFilePath(path.dirname(resultPath)),
-		childId: runId,
-		write: writeJsonAtomic,
-		onError: (error) => {
-			console.error(`[tmux-subagent] activity write failed: ${error instanceof Error ? error.message : String(error)}`);
-		},
-	});
-
-	// Written only on an aborted settle, so a run that is never interrupted never
-	// has the file and the parent keeps seeing a plain running child. A child
-	// launched without the env var (an older parent, a stripped environment) keeps
-	// the previous behaviour of reporting an abort as a failed result, which is
-	// strictly better than writing a marker nobody will read.
-	const interruptWriter = interruptPath
-		? createInterruptMarkerWriter({
-				filePath: interruptPath,
-				runId,
-				write: writeJsonAtomic,
-				onError: (error) => {
-					console.error(
-						`[tmux-subagent] interrupt marker write failed: ${error instanceof Error ? error.message : String(error)}`,
-					);
-				},
-			})
-		: undefined;
-
-	const report = async (ctx: ExtensionContext, fallbackError?: string): Promise<void> => {
-		if (reported) return;
-		reported = true;
-
-		const assistant = findLastAssistant(ctx);
-		const stopReason = typeof assistant?.stopReason === "string" ? assistant.stopReason : undefined;
-		const assistantError = typeof assistant?.errorMessage === "string" ? assistant.errorMessage : undefined;
-		const failed = !assistant || stopReason === "error" || stopReason === "aborted" || Boolean(fallbackError);
-		const output = assistant ? textFromAssistant(assistant) : "";
-		// The child parses its own envelope while it still has the text; the
-		// parent validates it again (report.ts). Omitted when the child did not
-		// end with a usable block — the text is still in `output`, and an older
-		// parent ignores the field entirely.
-		const parsedReport = parseChildReportText(output);
-		const activitySummary = activityTracker.getSummary();
-		const result: ChildResult = {
-			version: CHILD_RESULT_VERSION,
-			status: failed ? "failed" : "completed",
-			output,
-			error: fallbackError ?? assistantError ?? (!assistant ? "Subagent exited without an assistant response." : undefined),
-			stopReason,
-			sessionFile: ctx.sessionManager.getSessionFile(),
-			provider: typeof assistant?.provider === "string" ? assistant.provider : ctx.model?.provider,
-			model: typeof assistant?.model === "string" ? assistant.model : ctx.model?.id,
-			thinking: pi.getThinkingLevel(),
-			finishedAt: Date.now(),
-			...(parsedReport.ok ? { report: parsedReport.report } : {}),
-			...(activitySummary ? { activitySummary } : {}),
-		};
-
-		try {
-			// Ownership (the second defence against the nested-pi hijack; the first
-			// is the env scrub in the child branch above). result.json belongs to the
-			// run's own child, and the record carries the writer's sessionFile, so a
-			// record naming a DIFFERENT session was written by someone else — an
-			// impostor's finished record must not be replaced. An unusable read
-			// (missing, partial, corrupt) is not a finished record, so a good result
-			// still publishes over it, and the run's own file is always writable by
-			// its child. The one-shot `reported` latch is what makes "overwrite when
-			// the session matches" safe: this child reports at most once.
-			const existing = await readChildResultFile(resultPath);
-			const writer = ctx.sessionManager.getSessionFile();
-			if (existing.ok && existing.result.sessionFile !== writer) {
-				console.error(
-					`[tmux-subagent] ${resultPath} already holds a record from ${existing.result.sessionFile ?? "an unknown session"}; not replacing it with a report from ${writer}`,
-				);
-				return;
-			}
-			await writeJsonAtomic(resultPath, result);
-		} catch (error) {
-			console.error(`[tmux-subagent] Failed to write result: ${error instanceof Error ? error.message : String(error)}`);
-		}
-	};
-
-	pi.on("session_start", () => recorder.sessionStart());
-	pi.on("input", () => recorder.input());
-	pi.on("before_provider_request", () => recorder.providerRequest());
-	pi.on("after_provider_response", () => recorder.providerResponse());
-	pi.on("message_update", () => recorder.messageUpdate());
-	pi.on("tool_execution_start", (event) => {
-		activityTracker.onStart(event);
-		return recorder.toolStart(event.toolName);
-	});
-	pi.on("tool_execution_update", (event) => recorder.toolUpdate(event.toolName));
-	pi.on("tool_execution_end", (event) => {
-		activityTracker.onEnd(event);
-		return recorder.toolEnd(event.toolName);
-	});
-
-	// Turn-level interrupt (local patch 13). An aborted turn is not a failed run:
-	// the child survives at its prompt with its session file intact, so reporting
-	// a failure and shutting down — the behaviour below — would throw away a run
-	// the user only wanted to steer. Latch the outcome here because `turn_end`
-	// carries it and `agent_settled` does not.
-	pi.on("turn_end", (event) => {
-		if (event.outcome !== "aborted") return;
-		// `message` is an AgentMessage union; only the assistant member carries a
-		// stopReason, so it is read through a narrowing shape rather than a cast.
-		const stopReason = (event.message as { stopReason?: unknown } | undefined)?.stopReason;
-		abortedTurn = {
-			...(typeof stopReason === "string" ? { stopReason } : {}),
-		};
-	});
-
-	// agent_settled was added after older peer type declarations but is present
-	// in the Pi runtime this extension targets.
-	(
-		pi.on as unknown as (
-			event: "agent_settled",
-			handler: (event: unknown, ctx: ExtensionContext) => void | Promise<void>,
-		) => void
-	)("agent_settled", async (_event, ctx) => {
-		if (abortedTurn && interruptWriter) {
-			const aborted = abortedTurn;
-			abortedTurn = undefined;
-			// The child lives on, so the snapshot must not claim a terminal "done"
-			// phase: "waiting" is what the parent should see while the prompt is
-			// idle. The recorder forces a write on a phase change, and the marker is
-			// only written after this await returns, so the parent cannot see the
-			// interrupt before the phase it belongs to. (It may still render the
-			// previous `active` phase for one tick, since the watcher reads
-			// activity.json first; that is a display detail, not a wrong status.)
-			await recorder.agentEnd().catch(() => undefined);
-			await interruptWriter?.mark(aborted);
-			// Deliberately no report and no ctx.shutdown(): the parent learns about
-			// the interrupt from the marker and keeps watching for a later result.
-			// A child with no marker path falls through to the report below, because
-			// it cannot be steered and must not go silent.
-			return;
-		}
-		// Flush the terminal snapshot first: the parent treats result.json as the
-		// completion signal, so the "done" phase must be on disk before it lands.
-		await recorder.settled().catch(() => undefined);
-		await report(ctx);
-		ctx.shutdown();
-	});
-
-	pi.on("session_shutdown", async (_event, ctx) => {
-		if (!reported) await recorder.shutdown().catch(() => undefined);
-		if (!reported) await report(ctx, "Subagent session shut down before the task settled.");
-	});
-}
-
-/**
- * What a blocked child is told when no answer arrives (local patch 23).
- *
- * The point of the escalation channel is that a decision comes from a HUMAN. A
- * model answering its own child's decision request is the failure this text
- * exists to prevent, so every exit that is not an answer ends the same way: stop,
- * say what blocked you, and leave a readable partial result. The envelope is the
- * one from report.ts, whose `blocked` status is distinct from `failed` because
- * nothing here went wrong — a decision was simply not available.
- */
-const ESCALATION_FAILURE_INSTRUCTION =
-	"Do not wait again and do not guess an answer yourself." +
-	" Report the blocker and everything you did complete, then stop:" +
-	' end with a ```subagent-report block whose status is "blocked", and put the open question in `unresolved`.';
-
-/**
- * Register the child's escalation tools (local patch 23).
- *
- * Only ever called in child mode, and only when the parent gave this child a
- * channel (ESCALATION_ENV). Everything it needs — the channel directory, the run
- * id the parent verifies, the deadline and the no-parent grace — is passed in, so
- * this registers nothing on the parent and costs a parent turn nothing.
- *
- * A blocking call here holds the child's TURN, not the parent: the parent keeps
- * whatever it was doing, its watcher delivers the question to the session, and a
- * human-confirmed `subagent_answer` writes the reply this call is polling for. It
- * is the one deliberate exception to "delegation is non-blocking".
- */
-function registerChildEscalation(
-	pi: ExtensionAPI,
-	options: { dir: string; runId: string; timeoutMs: number; graceMs: number },
-): void {
-	pi.registerTool({
-		name: "subagent_ask",
-		label: "Subagent Ask",
-		description:
-			"Ask the parent session a question and WAIT for the answer, or send it a progress update without waiting. A question is delivered to the parent, surfaces to the human there, and comes back as this tool's result — usually the same turn, but a person has to answer it, so it can take a while. A decision is never answered by a model: if no human is available the answer is refused and this call ends with instructions to report the blocker. Call this when the task genuinely cannot continue without a choice or a missing fact; do not use it to ask permission for a step the task already authorises.",
-		promptSnippet: "Ask the parent (a human) a blocking question, or send it a progress update",
-		parameters: Type.Object({
-			question: Type.String({
-				description:
-					"The question, stated so it can be answered in one or two sentences. With kind 'progress', the update to send instead (no answer comes back).",
-			}),
-			kind: Type.Optional(
-				StringEnum(["question", "progress"] as const, {
-					description:
-						"'question' (default) blocks until the parent answers. 'progress' is fire-and-forget: it is delivered to the parent session and this call returns at once.",
-				}),
-			),
-			options: Type.Optional(
-				Type.Array(Type.String(), {
-					description:
-						"Suggested answers shown to the human, e.g. [\"Postgres\", \"SQLite\"]. Optional, and never binding: the human may answer anything. Questions only.",
-				}),
-			),
-		}),
-
-		async execute(_toolCallId, params, signal, _onUpdate, _ctx) {
-			const kind = params.kind === "progress" ? "progress" : "question";
-			const text = params.question?.trim() ?? "";
-			if (!text) {
-				return escalationToolResult(`subagent_ask needs a non-empty question${kind === "progress" ? " (or progress message)" : ""}.`, {
-					outcome: "rejected",
-				});
-			}
-			const id = `ask-${randomUUID()}`;
-			const askedAt = Date.now();
-			const request: EscalationRequest = {
-				version: ESCALATION_VERSION,
-				id,
-				runId: options.runId,
-				kind,
-				text,
-				...(kind === "question" && params.options && params.options.length > 0 ? { options: params.options } : {}),
-				askedAt,
-				...(kind === "question" ? { deadlineAt: askedAt + options.timeoutMs } : {}),
-			};
-			try {
-				await writeEscalationRequest(options.dir, request);
-			} catch (error) {
-				// The shape was refused (an oversized question, an unusable id) or the run
-				// dir is not writable. Either way the parent will never see it, so saying
-				// "sent" would be a lie.
-				return escalationToolResult(
-					`Could not send this to the parent: ${error instanceof Error ? error.message : String(error)}`,
-					{ outcome: "failed", id },
-				);
-			}
-			if (kind === "progress") {
-				return escalationToolResult(
-					"Progress update delivered to the parent session. It needs no answer: carry on with the task.",
-					{ outcome: "delivered", id },
-				);
-			}
-
-			const outcome = await waitForEscalationReply({
-				dir: options.dir,
-				id,
-				runId: options.runId,
-				deadlineAt: request.deadlineAt ?? askedAt,
-				signal,
-				graceMs: options.graceMs,
-			});
-
-			if (outcome.state === "aborted") {
-				// The turn is being aborted, so there is nothing to continue with; the
-				// request is left in place for the run dir's history rather than consumed.
-				throw new Error("subagent_ask was cancelled before the parent answered.");
-			}
-			if (outcome.state === "answered") {
-				// Consumed here, once: the request and reply both go, so a replay of these
-				// bytes can never answer this child twice.
-				await consumeEscalationExchange(options.dir, id).catch(() => undefined);
-				return escalationToolResult(
-					`Answer from the parent (confirmed by a human): ${outcome.answer}\n\nContinue with the task, or stop if the answer says so.`,
-					{ outcome: "answered", id },
-				);
-			}
-			await consumeEscalationExchange(options.dir, id).catch(() => undefined);
-			const why =
-				outcome.state === "expired"
-					? `No answer arrived within ${Math.round(options.timeoutMs / 1000)}s (the request's deadline).`
-					: `No parent session is there to answer: ${outcome.detail}.`;
-			return escalationToolResult(`${why} ${ESCALATION_FAILURE_INSTRUCTION}`, { outcome: outcome.state, id });
-		},
-	});
-}
-
-/** One tool result for `subagent_ask`, with a `details` shape that never varies. */
-function escalationToolResult(
-	text: string,
-	details: { outcome: string; id?: string },
-): { content: { type: "text"; text: string }[]; details: { outcome: string; id?: string } } {
-	return { content: [{ type: "text", text }], details };
-}
-
-function trimPane(output: string): string {
-	const lines = output.replace(/\r/g, "").split("\n");
-	while (lines.length > 0 && !lines[0]?.trim()) lines.shift();
-	while (lines.length > 0 && !lines[lines.length - 1]?.trim()) lines.pop();
-	return lines.slice(-PANE_PREVIEW_LINES).join("\n");
 }
 
 function formatDuration(startedAt: number | undefined, finishedAt = Date.now()): string | undefined {
@@ -1305,34 +870,6 @@ function resolveWaitTimeout(timeoutMs: number | undefined): number {
 	// setTimeout clamps anything above 2^31-1 to 1 ms, which would report a
 	// 24-day wait as an instant timeout.
 	return Math.min(timeoutMs, 2_147_483_647);
-}
-
-/**
- * True when a tmux call failed because its target is gone, rather than for a
- * transient reason. `pane_dead` cannot report this case: it needs a live pane to
- * ask, so a session killed by hand (a natural response to a wedged subagent)
- * otherwise leaves the watcher polling a target that cannot exist.
- */
-function isMissingTmuxTarget(result: { code: number; stdout: string; stderr: string }): boolean {
-	if (result.code === 0) return false;
-	return /can't find|no such (?:pane|window|session|target)|unknown session|server (?:exited|not found|terminated)/i.test(
-		`${result.stderr}\n${result.stdout}`,
-	);
-}
-
-/**
- * Whether an interrupt marker is NEWER than the baseline captured just before an
- * Escape was sent.
- *
- * Confirmation is decided by this, never by whether `noteInterrupt` changed the
- * record. The watcher folds the same marker on its 500ms tick, so if it gets
- * there first `noteInterrupt` reports "no change" for an interrupt that
- * genuinely landed — the tool would then call a real stop "stale". A marker that
- * is not newer than the baseline is the PREVIOUS interrupt's, because the marker
- * file is never deleted (local patch 13).
- */
-function markerIsNewerThan(marker: SubagentInterruptMarker, since: { interrupts: number; at: number }): boolean {
-	return marker.interrupts > since.interrupts || marker.interruptedAt > since.at;
 }
 
 /** The parse error behind an unusable snapshot, if it has one worth showing. */
@@ -1383,21 +920,6 @@ function statusDetail(snapshot: StatusSnapshot): string {
 		default:
 			return "starting";
 	}
-}
-
-/** Feed the classifier from the activity read: the snapshot, or why there is none. */
-function observationFromRead(read: ActivityReadResult): StatusObservation {
-	if (!read.ok) return { snapshot: read.reason, snapshotError: read.error };
-	const snapshot = read.activity;
-	return observationFromActivity({
-		phase: snapshot.phase,
-		updatedAt: snapshot.updatedAt,
-		sequence: snapshot.sequence,
-		scope: snapshot.activeScope,
-		toolName: snapshot.toolName,
-		activeSince: snapshot.activeSince,
-		waitingSince: snapshot.waitingSince,
-	});
 }
 
 /**
@@ -1463,96 +985,6 @@ function showsPane(status: RunStatus): boolean {
 }
 
 // A module-level binding rather than a direct call so the tests never start a
-// real popup (`__test__.setPanelLauncher`, local patch 9). The extension reads
-// it at click time, so a test can substitute it without reloading the factory.
-// The launcher itself is shared with `/btw` (see popup.ts).
-let panelLauncher: PanelLauncher = defaultPanelLauncher;
-
-/** The slice of the extension `openSubagentPanel` needs, so the guards can be tested without a TUI. */
-interface OpenPanelDeps {
-	/** The context to notify through; undefined outside the TUI. */
-	ui: ExtensionContext | undefined;
-	getRun: (runId: string) => RunRecord | undefined;
-	isShuttingDown: () => boolean;
-	exec: ExtensionAPI["exec"];
-	launch: PanelLauncher;
-}
-
-/**
- * Open a tmux popup attached to a live run's pane (local patch 17).
- *
- * Every guard below exists because the failure it prevents is silent or
- * confusing: a popup over a nonexistent run, a popup with no pane to show, a
- * popup with no attached client to draw over, or a popup that flashes open and
- * immediately closes because the session is gone. The popup itself is launched
- * last and never awaited — it blocks until closed.
- */
-async function openSubagentPanel(deps: OpenPanelDeps, runId: string): Promise<void> {
-	const ui = deps.ui;
-	if (!ui || ui.mode !== "tui" || deps.isShuttingDown()) return;
-	const notify = (message: string, type: "info" | "warning" | "error" = "info"): void => ui.ui.notify(message, type);
-	const short = runId.slice(0, 8);
-
-	const run = deps.getRun(runId);
-	if (!run || !holdsChild(run.status)) {
-		// Completed, failed, cancelled or unknown: the child (and its pane) is gone.
-		// NOT `isTerminal`, which also counts `interrupted` — that run is sitting at
-		// a prompt with a pane, and `showsPane` below admits it.
-		notify(`Subagent ${short} is no longer running.`);
-		return;
-	}
-	if (!showsPane(run.status)) {
-		// Only `queued` reaches here: it holds a slot but has no child and no pane.
-		notify(`Subagent ${short} is still queued for a slot — there is no pane to open yet.`);
-		return;
-	}
-
-	const outer = currentTmuxPointer();
-	if (!outer) {
-		notify(`Not running inside tmux. Attach with: ${run.attachCommand}`);
-		return;
-	}
-	const socket = tmuxSocketPath();
-	// A pi running inside a subagent pane has currentTmuxSocket() === the subagent
-	// socket; the global Escape binding would then land on pi's own server.
-	if (outer.socket === socket) {
-		notify("The panel is not available from inside a subagent pane.");
-		return;
-	}
-
-	// The client has to be one actually looking at the pane; popup.ts explains
-	// why the window filter, not `-t <session>`, is what finds it.
-	const resolved = await resolvePaneClient(deps.exec, outer.socket, outer.pane, { timeoutMs: TMUX_EXEC_TIMEOUT_MS });
-	if (resolved.kind === "pane-gone") {
-		notify("That tmux pane is gone.");
-		return;
-	}
-	if (resolved.kind === "no-client") {
-		notify("No attached tmux client viewing this pane to open the panel in. Attach first, then click again.");
-		return;
-	}
-	const client = resolved.client;
-
-	// Bind only while the server is known to hold the session: the binding is
-	// global to the subagent server, and an empty server would exit and drop it.
-	const alive = await deps.exec("tmux", tmuxArgs("has-session", "-t", run.tmuxSession), { timeout: TMUX_EXEC_TIMEOUT_MS });
-	if (alive.code !== 0) {
-		notify(`Subagent ${short} has no live tmux session.`);
-		return;
-	}
-
-	const bound = await deps.exec("tmux", buildEscapeBindArgs(socket), { timeout: TMUX_EXEC_TIMEOUT_MS });
-	if (bound.code !== 0) {
-		notify(`Could not set up the panel's Escape binding: ${bound.stderr.trim() || `tmux exited ${bound.code}`}`, "warning");
-		return;
-	}
-
-	const launch = buildPanelLaunch({ outerSocket: outer.socket, pane: outer.pane, client, socket, session: run.tmuxSession, runId: run.id });
-	deps.launch(launch.command, launch.args, { detached: true, stdio: "ignore" }, (message) => {
-		ui.ui.notify(`Could not open panel: ${message}`, "error");
-	});
-}
-
 /**
  * A delay that gives up when its tool call is cancelled.
  *
@@ -1636,15 +1068,14 @@ function resolveModel(
 	let provider = explicitProvider || ctx.model?.provider || DEFAULT_PROVIDER;
 	let model = explicitModel || ctx.model?.id || process.env.PI_MODEL?.trim() || "";
 
-	// Accept the canonical `openrouter/<id>` form for explicit overrides, but
-	// never split inherited model ids whose slash belongs to the id itself
-	// (OpenRouter's `deepseek/...`, `openai/...` style ids).
-	const openRouterPrefix = `${DEFAULT_PROVIDER}/`;
-	if (explicitModel && !explicitProvider && explicitModel.startsWith(openRouterPrefix)) {
+	// Accept the canonical `dbx/<id>` form for explicit overrides, but
+	// never split inherited model ids whose slash belongs to the id itself.
+	const defaultProviderPrefix = `${DEFAULT_PROVIDER}/`;
+	if (explicitModel && !explicitProvider && explicitModel.startsWith(defaultProviderPrefix)) {
 		provider = DEFAULT_PROVIDER;
-		model = explicitModel.slice(openRouterPrefix.length);
-	} else if (explicitModel && explicitProvider === DEFAULT_PROVIDER && model.startsWith(openRouterPrefix)) {
-		model = model.slice(openRouterPrefix.length);
+		model = explicitModel.slice(defaultProviderPrefix.length);
+	} else if (explicitModel && explicitProvider === DEFAULT_PROVIDER && model.startsWith(defaultProviderPrefix)) {
+		model = model.slice(defaultProviderPrefix.length);
 	}
 
 	if (!provider) provider = DEFAULT_PROVIDER;
@@ -1748,35 +1179,17 @@ function formatActivity(activity: RunActivity | undefined): string | undefined {
  * Durations and usage are formatted HERE rather than in listview.ts, which stays
  * structural so the budget policy can be tested without a run record.
  */
-/** A question that is still waiting for an answer, or nothing once its deadline has passed. */
-function liveQuestion(run: RunRecord, now = Date.now()): PendingQuestion | undefined {
-	const pending = run.pendingRequest;
-	if (!pending || pending.deadlineAt <= now) return undefined;
-	return pending;
-}
-
-/** A pending question's one-line note, or nothing. */
-function pendingQuestionNote(run: RunRecord): string | undefined {
-	const pending = liveQuestion(run);
-	if (!pending) return undefined;
-	const text = oneLineNote(pending.text, 90);
-	return text === undefined ? "? waiting on a question" : `? waiting on a question: ${text}`;
-}
-
 function listRow(run: RunRecord): ListRow {
 	const durationText = formatDuration(run.startedAt, run.finishedAt);
 	const usageText = formatUsage(run.usage);
-	// The note is what has to survive onto a one-line row, because everything else
-	// the full block carries is one `subagent_status({ id })` away. A pending
-	// question comes first: it is the only note that needs a HUMAN to act, and a
-	// run holding its slot until a deadline is the one thing a row must not hide.
-	const note = pendingQuestionNote(run) ?? interruptedAttachNote(run) ?? errorNote(run);
+	const note = interruptedAttachNote(run) ?? errorNote(run);
 	return {
 		id: run.id,
 		status: run.status,
 		...(durationText === undefined ? {} : { durationText }),
 		...(usageText === undefined ? {} : { usageText }),
 		createdAt: run.createdAt,
+		...(run.finishedAt === undefined ? {} : { finishedAt: run.finishedAt }),
 		detailWorthy: showsPane(run.status),
 		...(note === undefined ? {} : { note }),
 	};
@@ -1838,6 +1251,7 @@ function planListRow(plan: PlanRecord): ListRow {
 		status: plan.status,
 		...(durationText === undefined ? {} : { durationText }),
 		createdAt: plan.createdAt,
+		...(plan.finishedAt === undefined ? {} : { finishedAt: plan.finishedAt }),
 		// A running plan competes with the live runs for the same budget slots;
 		// a finished one is a one-liner unless nothing better is on offer.
 		detailWorthy: plan.status === "running",
@@ -1949,19 +1363,6 @@ function runSummary(run: RunRecord, options: { pane?: boolean; output?: boolean 
 	if (activity) lines.push(`  activity: ${activity}`);
 	const activitySummaryLine = formatActivitySummaryLine(run.activitySummary);
 	if (activitySummaryLine) lines.push(`  activity summary: ${activitySummaryLine}`);
-	const question = liveQuestion(run);
-	if (question) {
-		// Local patch 23. Deliberately its own line, in front of the interrupt notes:
-		// a run blocked on a question is neither stalled nor interrupted, and an
-		// operator has to be able to tell "waiting on a human" from "child wedged"
-		// from "turn aborted". The request id is what subagent_answer takes.
-		const blocks = question.options?.length ? ` · proposed: ${question.options.join(" / ")}` : "";
-		lines.push(
-			`  question: ${oneLineNote(question.text, 200) ?? "(empty)"}${blocks}`,
-			`  waiting on: a human-confirmed answer since ${new Date(question.askedAt).toISOString()}` +
-				` (request ${question.id}, deadline ${new Date(question.deadlineAt).toISOString()})`,
-		);
-	}
 	lines.push(`  tmux: ${run.tmuxSession}`, `  attach: ${run.attachCommand}`);
 	if (run.sessionFile) lines.push(`  child session: ${run.sessionFile}`);
 	if (run.report) {
@@ -2040,68 +1441,134 @@ function runSummary(run: RunRecord, options: { pane?: boolean; output?: boolean 
 	return lines.join("\n");
 }
 
-export default function subagentExtension(pi: ExtensionAPI): void {
-	pi.registerFlag(ATTACH_FLAG, {
-		description: "Attach using the child session id printed by the subagent tool",
-		type: "string",
-	});
-	const attachTarget = attachFlagValue(process.argv);
-	if (attachTarget !== undefined) attachToSubagentAndExit(attachTarget);
+export interface SubagentExtensionDeps {
+	spawnRpc?: SpawnRpcFn;
+	uiHooks?: RpcWorkerUiHooks;
+	attachAndExit?: (target: string) => never;
+}
 
-	if (process.env[CHILD_ENV] === "1") {
-		const resultPath = process.env[RESULT_ENV];
-		if (!resultPath) {
-			console.error(`[tmux-subagent] ${RESULT_ENV} is required in child mode.`);
+export default function subagentExtension(pi: ExtensionAPI): void {
+	createSubagentExtension()(pi);
+}
+
+export function createSubagentExtension(deps: SubagentExtensionDeps = {}): (pi: ExtensionAPI) => void {
+	return (pi: ExtensionAPI): void => {
+		const spawnRpc = deps.spawnRpc ?? defaultSpawnRpc;
+		pi.registerFlag(ATTACH_FLAG, {
+			description: "Attach using the child session id printed by the subagent tool",
+			type: "string",
+		});
+		const attachTarget = attachFlagValue(process.argv);
+		if (attachTarget !== undefined) {
+			(deps.attachAndExit ?? attachToSubagentAndExit)(attachTarget);
 			return;
 		}
-		// The run id is the run directory name: <agentDir>/tmux-subagents/<session>/<run>/result.json.
-		const runId = path.basename(path.dirname(resultPath));
-		registerChildReporter(pi, resultPath, runId, process.env[INTERRUPT_ENV]?.trim() || undefined);
-		// Escalation (local patch 23). Registered only when the parent named a
-		// channel, which is also how a run launched by a build that has none keeps
-		// the old behaviour instead of writing requests nobody reads.
-		const escalationPath = process.env[ESCALATION_ENV]?.trim();
-		if (escalationPath) {
-			registerChildEscalation(pi, {
-				dir: escalationPath,
-				runId,
-				timeoutMs: readIntEnv("PI_SUBAGENT_QUESTION_TIMEOUT_SECONDS", DEFAULT_QUESTION_TIMEOUT_SECONDS) * 1000,
-				graceMs: readIntEnv("PI_SUBAGENT_QUESTION_GRACE_SECONDS", DEFAULT_QUESTION_GRACE_SECONDS) * 1000,
+
+		if (process.env[CHILD_ENV] === "1") {
+			// Latch the child role and delegated capabilities before scrubbing env vars.
+			// Because buildChildPiArgs launches workers with --no-extensions and only this
+			// extension, orchestrator/index.ts is not loaded in real worker processes; enforce
+			// read-only bash, shared capability policy, and loop-breaker directly here
+			// (both top-level and nested codemode tool calls carrying parentToolCallId).
+			const childRole = sanitizeRole(process.env.PI_SUBAGENT_ROLE);
+			const allowedCapabilities = parseChildCapabilitiesEnv(process.env[CAPABILITIES_ENV]);
+			const childPolicy = createPolicySession({ allowedCapabilities });
+			const childLoop = createLoopState();
+			const workerToolResultText = (content: unknown): string => {
+				if (typeof content === "string") return content;
+				if (!Array.isArray(content)) return "";
+				return content
+					.filter((b): b is { type: string; text: string } => Boolean(b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string"))
+					.map((b) => b.text)
+					.join("\n");
+			};
+
+			pi.on("session_start", (_event, ctx) => {
+				childPolicy.reconstruct(ctx);
+				delete process.env.PI_ORCHESTRATOR_ROLE;
+				delete process.env.PI_SUBAGENT_ROLE;
 			});
+			pi.on("turn_start", () => resetLoopTurn(childLoop));
+			pi.on("agent_start", () => resetLoopTurn(childLoop));
+
+			pi.on("tool_call", async (event, ctx) => {
+				const toolName = typeof event.toolName === "string" ? event.toolName : "";
+				const input = event.input;
+				const cmd =
+					input !== null &&
+					typeof input === "object" &&
+					!Array.isArray(input) &&
+					typeof (input as Record<string, unknown>).command === "string"
+						? ((input as Record<string, unknown>).command as string)
+						: "";
+
+				if (isReadOnlySubagentRole(childRole) && (toolName === "bash" || toolName === "powershell")) {
+					if (!isReadOnlyBashAllowed(cmd)) {
+						return { block: true, reason: explainWorkerReadOnlyBashBlock(cmd, childRole) };
+					}
+				}
+
+				const policyBlock = await childPolicy.evaluateToolCall(
+					event as unknown as Record<string, unknown>,
+					ctx,
+				);
+				if (policyBlock) return policyBlock;
+
+				const toolCallId = typeof event.toolCallId === "string" && event.toolCallId ? event.toolCallId : undefined;
+				const loopCall = {
+					...(toolCallId ? { toolCallId } : {}),
+					tool: toolName,
+					signature: loopSignature(toolName, input),
+					invocation: invocationLabel(toolName, input),
+				};
+				const evidence = evaluateLoop(childLoop, loopCall);
+				if (!evidence) {
+					recordCall(childLoop, loopCall);
+					return;
+				}
+				if (childLoop.blocksTheTurn >= LOOP_BLOCKS_PER_TURN) {
+					recordCall(childLoop, loopCall);
+					return;
+				}
+				childLoop.blocksTheTurn += 1;
+				const seen =
+					evidence.kind === "repeated-failure"
+						? `the same failure ${evidence.count} times: ${evidence.detail}`
+						: `the same result ${evidence.count} times with nothing edited in between`;
+				const called = evidence.invocation ? `\`${evidence.tool} ${evidence.invocation}\`` : `\`${evidence.tool}\``;
+				return {
+					block: true,
+					reason:
+						`Blocked by the subagent loop breaker: ${called} was called with the same input and ${seen}. ` +
+						`Nothing changes by repeating it. Change the input, edit something, or explain the blocker and report back to the parent.`,
+				};
+			});
+
+			pi.on("tool_result", (event) => {
+				const toolName = typeof event.toolName === "string" ? event.toolName : "";
+				if (!toolName) return;
+				const toolCallId = typeof event.toolCallId === "string" && event.toolCallId ? event.toolCallId : undefined;
+				const loopCall = {
+					...(toolCallId ? { toolCallId } : {}),
+					tool: toolName,
+					signature: loopSignature(toolName, event.input),
+					invocation: invocationLabel(toolName, event.input),
+				};
+				recordResult(childLoop, loopCall, {
+					isError: event.isError === true,
+					text: workerToolResultText(event.content),
+				});
+			});
+
+			delete process.env[CHILD_ENV];
+			delete process.env.PI_SUBAGENT_RPC;
+			delete process.env[CAPABILITIES_ENV];
+			return;
 		}
-		// Scrub the child-mode variables out of this process once they are read:
-		// every bash-tool subprocess inherits process.env, so a surviving variable
-		// makes any `pi` the child runs from a tool re-enter child mode on the SAME
-		// result.json and overwrite the run's record with its own answer — recorded
-		// as run c2428902-… being reported completed/"ok" by a nested pi spawned
-		// from the child's bash tool while the run was still going. The parent's
-		// launch path below writes the variables into the tmux command as literals,
-		// not by reading the environment, so nothing reads them after this point.
-		delete process.env[CHILD_ENV];
-		delete process.env[RESULT_ENV];
-		delete process.env[INTERRUPT_ENV];
-		delete process.env[ESCALATION_ENV];
-		// The orchestrator's worker marker is scrubbed at session_start, not here.
-		// It is a literal this launcher writes into the child command, and the
-		// orchestrator resolves it once at module load to decide whether this
-		// process may act at a settlement boundary. Removing it in this factory
-		// would depend on the orchestrator having loaded first; session_start runs
-		// after every factory, so the marker is read wherever the orchestrator sits
-		// in the load order. Leaving it in place would be the same inheritance
-		// hazard as the child-mode variables above, with a different consequence: a
-		// `pi` launched from this worker's shell would resolve as a worker and skip
-		// its own gate and advisor.
-		pi.on("session_start", () => {
-			delete process.env.PI_ORCHESTRATOR_ROLE;
-		});
-		return;
-	}
 
 	const maxConcurrent = readIntEnv("PI_SUBAGENT_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT);
 	const notifyOnCompletion = readBooleanEnv("PI_SUBAGENT_NOTIFY", true);
 	const killOnShutdown = readBooleanEnv("PI_SUBAGENT_KILL_ON_SHUTDOWN", false);
-	const autoReap = readBooleanEnv("PI_SUBAGENT_AUTO_REAP", true);
-	const reapDelayMs = readNonNegativeIntEnv("PI_SUBAGENT_REAP_DELAY_MS", 0);
 	const gcDays = readNonNegativeIntEnv("PI_SUBAGENT_GC_DAYS", GC_DAYS);
 	// How long subagent_interrupt waits for the child to confirm the interrupt
 	// before reporting "requested" instead of "interrupted".
@@ -2115,6 +1582,228 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	const toolStallAfterMs = readIntEnv("PI_SUBAGENT_TOOL_STALL_SECONDS", DEFAULT_TOOL_STALL_SECONDS) * 1000;
 
 	const runs = new Map<string, RunRecord>();
+	const rpcHandles = new Map<string, RpcWorkerHandle>();
+	const streamSubscribers = new Map<string, Set<(event: RpcStreamEvent) => void>>();
+	const subscribeRunStream = (runId: string, listener: (event: RpcStreamEvent) => void): (() => void) => {
+		let set = streamSubscribers.get(runId);
+		if (!set) {
+			set = new Set();
+			streamSubscribers.set(runId, set);
+		}
+		set.add(listener);
+		return () => {
+			set?.delete(listener);
+			if (set?.size === 0) streamSubscribers.delete(runId);
+		};
+	};
+	const promptInterruptedRun = async (run: RunRecord, handle: RpcWorkerHandle, message: string): Promise<void> => {
+		const res = await handle.prompt(message);
+		if (res && res.success === false) {
+			throw new Error(res.error ?? "RPC prompt failed");
+		}
+		run.status = "running";
+		announcedRuns.delete(run.id);
+		await persist();
+		refreshStatusWidget();
+	};
+	const steerRun = async (runId: string, message: string): Promise<boolean> => {
+		const handle = rpcHandles.get(runId);
+		if (!handle || !handle.alive) return false;
+		const run = runs.get(runId);
+		if (run?.status === "interrupted") {
+			await promptInterruptedRun(run, handle, message);
+		} else {
+			await handle.steer(message);
+		}
+		return true;
+	};
+	const followUpRun = async (runId: string, message: string): Promise<boolean> => {
+		const handle = rpcHandles.get(runId);
+		if (!handle || !handle.alive) return false;
+		const run = runs.get(runId);
+		if (run?.status === "interrupted") {
+			await promptInterruptedRun(run, handle, message);
+		} else {
+			await handle.followUp(message);
+		}
+		return true;
+	};
+
+	let activeInspector: {
+		runId: string;
+		close: () => void;
+		getScrollState: () => InspectorScrollState;
+		getRunId?: () => string;
+	} | null = null;
+	let suspendedInspector: { runId: string; scroll: InspectorScrollState } | null = null;
+	let pendingWorkerUiPrompts = 0;
+	let uiPromptLock: Promise<void> = Promise.resolve();
+	const uiPromptReleases = new Map<string, () => void>();
+
+	const openInspectorForRun = async (runId: string, initialScroll?: InspectorScrollState): Promise<void> => {
+		const uiCtx = sessionContext ?? statusUi;
+		if (!uiCtx || uiCtx.mode !== "tui" || !uiCtx.hasUI || shuttingDown) return;
+		const run = runs.get(runId);
+		if (!run) {
+			uiCtx.ui.notify(`Subagent ${runId.slice(0, 8)} not found.`, "warning");
+			return;
+		}
+		if (pendingWorkerUiPrompts > 0) {
+			suspendedInspector = {
+				runId,
+				scroll: initialScroll ?? { scrollOffset: 0, autoFollow: true },
+			};
+			return;
+		}
+		if (activeInspector) {
+			activeInspector.close();
+			activeInspector = null;
+		}
+		await openSubagentInspector({
+			ctx: uiCtx,
+			getRun: (id) => runs.get(id),
+			runId,
+			listRunIds: () => {
+				const now = Date.now();
+				const entries = [...runs.values()].map((r) => ({
+					id: r.id,
+					...toWidgetRunEntry(r, now),
+				}));
+				entries.sort(compareWidgetEntries);
+				return entries.map((e) => e.id);
+			},
+			subscribeStream: subscribeRunStream,
+			onSteer: steerRun,
+			onAbort: async (id) => {
+				const handle = rpcHandles.get(id);
+				if (!handle || !handle.alive) return false;
+				await handle.interrupt();
+				return true;
+			},
+			initialScroll,
+			onMount: (controls) => {
+				activeInspector = { runId, ...controls };
+			},
+			onClose: () => {
+				if (activeInspector?.runId === runId) {
+					activeInspector = null;
+				}
+			},
+		});
+	};
+
+	const coordinatedUiHooks: RpcWorkerUiHooks = {
+		onWorkerUiPromptStart: async (info) => {
+			const prev = uiPromptLock;
+			let release!: () => void;
+			uiPromptLock = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			await prev;
+			uiPromptReleases.set(`${info.runId}:${info.requestId}`, release);
+			pendingWorkerUiPrompts += 1;
+			if (activeInspector) {
+				suspendedInspector = {
+					runId: activeInspector.getRunId?.() ?? activeInspector.runId,
+					scroll: activeInspector.getScrollState(),
+				};
+				const toClose = activeInspector;
+				activeInspector = null;
+				toClose.close();
+			}
+			await deps.uiHooks?.onWorkerUiPromptStart?.(info);
+		},
+		onWorkerUiPromptEnd: async (info) => {
+			pendingWorkerUiPrompts = Math.max(0, pendingWorkerUiPrompts - 1);
+			try {
+				await deps.uiHooks?.onWorkerUiPromptEnd?.(info);
+				if (pendingWorkerUiPrompts === 0 && suspendedInspector && !shuttingDown) {
+					const restore = suspendedInspector;
+					suspendedInspector = null;
+					void openInspectorForRun(restore.runId, restore.scroll);
+				}
+			} finally {
+				const key = `${info.runId}:${info.requestId}`;
+				const release = uiPromptReleases.get(key);
+				if (release) {
+					uiPromptReleases.delete(key);
+					release();
+				}
+			}
+		},
+	};
+
+	pi.registerCommand("subagent-inspect", {
+		description: "Open the live in-process inspector overlay for a subagent run",
+		handler: async (args, ctx) => {
+			if (ctx.mode !== "tui" || !ctx.hasUI) {
+				ctx.ui.notify("subagent-inspect requires interactive TUI mode.", "error");
+				return;
+			}
+			const query = (args ?? "").trim();
+			const allRuns = [...runs.values()].sort((a, b) => b.createdAt - a.createdAt);
+			if (allRuns.length === 0) {
+				ctx.ui.notify("No subagent runs found.", "info");
+				return;
+			}
+			let targetId: string | undefined;
+			if (query) {
+				const q = query.toLowerCase();
+				const exact = allRuns.find((r) => r.id.toLowerCase() === q);
+				if (exact) {
+					targetId = exact.id;
+				} else {
+					const prefixMatches = allRuns.filter((r) => r.id.toLowerCase().startsWith(q));
+					if (prefixMatches.length === 1) {
+						targetId = prefixMatches[0]!.id;
+					} else if (prefixMatches.length > 1) {
+						ctx.ui.notify(`Ambiguous run id prefix '${query}'.`, "warning");
+						return;
+					} else {
+						ctx.ui.notify(`Subagent run '${query}' not found.`, "warning");
+						return;
+					}
+				}
+			} else if (allRuns.length === 1) {
+				targetId = allRuns[0]!.id;
+			} else {
+				const liveRuns = allRuns.filter((r) => holdsChild(r.status));
+				const recentSettledRuns = allRuns
+					.filter((r) => !holdsChild(r.status))
+					.sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt))
+					.slice(0, MAX_RECENT_SETTLED);
+				const pickerRuns = [...liveRuns, ...recentSettledRuns];
+				const labels = pickerRuns.map(
+					(r) => `${r.id.slice(0, 8)} [${r.status}] ${r.role ?? "worker"} — ${r.task.replace(/\s+/g, " ").trim().slice(0, 60)}`,
+				);
+				const chosen = await ctx.ui.select("Inspect subagent run", labels);
+				if (!chosen) return;
+				const idx = labels.indexOf(chosen);
+				if (idx >= 0) targetId = pickerRuns[idx]!.id;
+			}
+			if (targetId) {
+				await openInspectorForRun(targetId);
+			}
+		},
+	});
+
+	pi.registerShortcut?.("alt+s", {
+		description: "Open the subagent inspector on the highest-priority run",
+		handler: async (ctx) => {
+			if (ctx.mode !== "tui" || !ctx.hasUI || shuttingDown) return;
+			const target = highestPriorityRun(Date.now());
+			if (!target) {
+				ctx.ui.notify("No subagent runs found.", "info");
+				return;
+			}
+			void openInspectorForRun(target.id).catch((error) => {
+				ctx.ui.notify(
+					`Could not open inspector: ${error instanceof Error ? error.message : String(error)}`,
+					"error",
+				);
+			});
+		},
+	});
 	/**
 	 * Runs the queue has ADMITTED (status `running`) but whose child command has
 	 * not been submitted yet. A stop-policy abort uses this to tell "reserved a
@@ -2163,32 +1852,6 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	 * it.
 	 */
 	const reservedResumes = new Set<string>();
-	const timers = new Map<string, ReturnType<typeof setTimeout>>();
-	// The last activity string written to runs.json, so a chatty child does not
-	// rewrite the index when nothing visible changed.
-	const activitySignatures = new Map<string, string>();
-	const reapTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	/**
-	 * Consecutive ticks on which tmux could not be reached at all. One success
-	 * clears it, so only a sustained outage ever counts.
-	 */
-	const tmuxFailures = new Map<string, number>();
-	/**
-	 * Consecutive ticks whose `result.json` read was unusable. Cleared by a
-	 * missing file and by a usable one, so only a sustained run of failures can
-	 * fail the run; see MAX_TRANSIENT_RESULT_FAILURES.
-	 */
-	const resultFailures = new Map<string, number>();
-	/**
-	 * Escalation requests this parent has already acted on, per run (local patch 23).
-	 *
-	 * A request file stays on disk until the child consumes the exchange, so without
-	 * this every 500 ms tick would deliver the same progress update again and
-	 * re-surface the same question. The persisted `run.pendingRequest` covers a
-	 * question across a reload; this set is the per-tick memory that makes a replayed
-	 * request exactly one delivery.
-	 */
-	const handledRequests = new Map<string, Set<string>>();
 	/**
 	 * Resolvers for pending `subagent_wait` calls (local patch 19), keyed by run id.
 	 *
@@ -2223,25 +1886,12 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	let widgetTui: { requestRender: () => void } | undefined;
 	// Stopping the ticker, not the timer handle: see startRepeatingRefresh.
 	let widgetTimer: (() => void) | undefined;
+	let widgetTimerIntervalMs: number | undefined;
+	let spinnerTick = 0;
 	// The context that owns the widget. Held so the ticker can clear the widget
 	// when the last run finishes; TUI-only, and dropped at shutdown.
 	let statusUi: ExtensionContext | undefined;
 	let widgetInstalled = false;
-
-	const countTmuxFailure = (run: RunRecord): number => {
-		const next = (tmuxFailures.get(run.id) ?? 0) + 1;
-		tmuxFailures.set(run.id, next);
-		return next;
-	};
-	const clearTmuxFailures = (run: RunRecord): void => {
-		tmuxFailures.delete(run.id);
-	};
-
-	const countResultFailure = (run: RunRecord): number => {
-		const next = (resultFailures.get(run.id) ?? 0) + 1;
-		resultFailures.set(run.id, next);
-		return next;
-	};
 
 	/**
 	 * Release every `subagent_wait` call registered for `run` (local patch 19).
@@ -2288,12 +1938,56 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	 * rather than an error, a session end releases the call early, and an aborted
 	 * tool call rejects.
 	 */
+	const claimRunForWait = (run: RunRecord): void => {
+		if ((run.deliveryState ?? "unconsumed") === "unconsumed") {
+			run.deliveryState = "wait_claimed";
+		}
+	};
+
+	const claimPlanForWait = (plan: PlanRecord): void => {
+		for (const step of plan.steps) {
+			for (const runId of step.runIds) {
+				const run = runs.get(runId);
+				if (run) claimRunForWait(run);
+			}
+		}
+		for (const run of runs.values()) {
+			if (run.planId === plan.id) claimRunForWait(run);
+		}
+	};
+
+	const releaseUnsettledClaim = (run: RunRecord): void => {
+		if (isTerminal(run.status) || run.deliveryState !== "wait_claimed") return;
+		const heldByRunWaiter = (settleWaiters.get(run.id)?.size ?? 0) > 0;
+		const heldByPlanWaiter = run.planId ? (planWaiters.get(run.planId)?.size ?? 0) > 0 : false;
+		if (!heldByRunWaiter && !heldByPlanWaiter) {
+			run.deliveryState = "unconsumed";
+		}
+	};
+
+	const releaseSettledClaimOnAbort = (run: RunRecord): void => {
+		if (!isTerminal(run.status) || run.deliveryState !== "wait_claimed") return;
+		const heldByRunWaiter = (settleWaiters.get(run.id)?.size ?? 0) > 0;
+		const heldByPlanWaiter = run.planId ? (planWaiters.get(run.planId)?.size ?? 0) > 0 : false;
+		if (!heldByRunWaiter && !heldByPlanWaiter) {
+			run.deliveryState = "unconsumed";
+			void notifyCompletion(run);
+		}
+	};
+
+	const consumeSettledRun = (run: RunRecord): boolean => {
+		if (!isTerminal(run.status) || run.deliveryState === "consumed") return false;
+		run.deliveryState = "consumed";
+		return true;
+	};
+
 	const waitForPlanSettled = (
 		plan: PlanRecord,
 		timeoutMs: number,
 		signal: AbortSignal | undefined,
 	): Promise<{ timedOut: boolean; ended: boolean }> =>
 		new Promise<{ timedOut: boolean; ended: boolean }>((resolve, reject) => {
+			claimPlanForWait(plan);
 			if (plan.status !== "running") return resolve({ timedOut: false, ended: false });
 			let settled = false;
 			let sawEnded = false;
@@ -2307,6 +2001,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				endWaiters.delete(end);
 				clearTimeout(timer);
 				signal?.removeEventListener("abort", onAbort);
+				for (const step of plan.steps) {
+					for (const runId of step.runIds) {
+						const run = runs.get(runId);
+						if (run) releaseUnsettledClaim(run);
+					}
+				}
+				for (const run of runs.values()) {
+					if (run.planId === plan.id) releaseUnsettledClaim(run);
+				}
 			};
 			const timer = setTimeout(() => finish(true), Math.max(0, timeoutMs));
 			const end = (): void => {
@@ -2323,6 +2026,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				if (settled) return;
 				settled = true;
 				cleanup();
+				for (const step of plan.steps) {
+					for (const runId of step.runIds) {
+						const run = runs.get(runId);
+						if (run) releaseSettledClaimOnAbort(run);
+					}
+				}
+				for (const run of runs.values()) {
+					if (run.planId === plan.id) releaseSettledClaimOnAbort(run);
+				}
 				reject(new Error("Subagent wait aborted."));
 			};
 			if (signal?.aborted) {
@@ -2354,6 +2066,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		signal: AbortSignal | undefined,
 	): Promise<{ timedOut: boolean; ended: boolean }> =>
 		new Promise<{ timedOut: boolean; ended: boolean }>((resolve, reject) => {
+			for (const run of targets) claimRunForWait(run);
 			const pending = new Set(targets.filter((run) => !isTerminal(run.status)));
 			if (pending.size === 0) return resolve({ timedOut: false, ended: false });
 			let settled = false;
@@ -2370,6 +2083,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				endWaiters.delete(end);
 				clearTimeout(timer);
 				signal?.removeEventListener("abort", onAbort);
+				for (const run of targets) releaseUnsettledClaim(run);
 			};
 			const timer = setTimeout(() => finish(true), Math.max(0, timeoutMs));
 			let sawEnded = false;
@@ -2387,6 +2101,7 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 				if (settled) return;
 				settled = true;
 				cleanup();
+				for (const run of targets) releaseSettledClaimOnAbort(run);
 				reject(new Error("Subagent wait aborted."));
 			};
 			if (signal?.aborted) {
@@ -2425,6 +2140,8 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	// ever clear again. The flag lives in the factory closure, so it starts false
 	// again for every fresh extension load.
 	let shuttingDown = false;
+	let agentBusy = false;
+	const pendingNotificationIds = new Set<string>();
 	let sessionId = "";
 	let sessionRunsDir = "";
 	let runsIndexPath = "";
@@ -2463,44 +2180,22 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 		return count;
 	};
 
-	const clearTimer = (runId: string): void => {
-		const timer = timers.get(runId);
-		if (timer) clearTimeout(timer);
-		timers.delete(runId);
-	};
-
-	const killTmuxSession = async (run: RunRecord): Promise<void> => {
-		await pi
-			.exec("tmux", tmuxArgs("kill-session", "-t", run.tmuxSession), { timeout: TMUX_EXEC_TIMEOUT_MS })
-			.catch(() => undefined);
-	};
-
-	const reapSession = async (run: RunRecord): Promise<void> => {
-		reapTimers.delete(run.id);
-		if (!autoReap) return;
-		// holdsChild, not an isTerminal check: an interrupted run is terminal but
-		// its child is alive, and reaping it would destroy the only handle on a
-		// resumable session. It is released by subagent_cancel instead.
-		if (holdsChild(run.status)) return;
-		await killTmuxSession(run);
-	};
-
-	const scheduleReap = (run: RunRecord): void => {
-		if (!autoReap || shuttingDown) return;
-		const existing = reapTimers.get(run.id);
-		if (existing) clearTimeout(existing);
-		if (reapDelayMs <= 0) {
-			void reapSession(run);
+	const notifyCompletion = async (run: RunRecord, options?: { wakeClaimed?: boolean }): Promise<void> => {
+		if (!notifyOnCompletion) return;
+		if ((run.deliveryState ?? "unconsumed") !== "unconsumed") return;
+		if (options?.wakeClaimed) {
+			run.deliveryState = "consumed";
+			await persist();
+			refreshStatusWidget();
 			return;
 		}
-		const timer = setTimeout(() => {
-			void reapSession(run);
-		}, reapDelayMs);
-		reapTimers.set(run.id, timer);
-	};
-
-	const notifyCompletion = async (run: RunRecord): Promise<void> => {
-		if (!notifyOnCompletion) return;
+		if (agentBusy) {
+			pendingNotificationIds.add(run.id);
+			return;
+		}
+		run.deliveryState = "consumed";
+		await persist();
+		refreshStatusWidget();
 		const label = run.status === "completed" ? "finished" : run.status;
 		const usage = formatUsage(run.usage);
 		const text = [
@@ -2510,22 +2205,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			`Collect the result with subagent_status({ id: "${run.id}" }).`,
 		].join("\n");
 		try {
-			// Deliberately no `triggerTurn` and no `deliverAs`. Both make pi take the
-			// turn: `triggerTurn` starts one outright, and while the session is
-			// streaming `deliverAs: "followUp"` queues ANOTHER one via agent.followUp.
-			// Either way a finishing subagent interrupts whatever the main agent was
-			// doing and re-sends the whole conversation to say "done".
-			//
-			// With neither, pi appends the message to the transcript (idle) or queues
-			// it as a pending custom message flushed at the end of the current turn
-			// (streaming). It still lands in context, so the model learns of it the
-			// next time it acts, and the live widget is what tells the human meanwhile.
-			await pi.sendMessage({
-				customType: RESULT_MESSAGE_TYPE,
-				content: text,
-				display: true,
-				details: { id: run.id, status: run.status, error: run.error },
-			});
+			await pi.sendMessage(
+				{
+					customType: RESULT_MESSAGE_TYPE,
+					content: text,
+					display: true,
+					details: { id: run.id, status: run.status, error: run.error },
+				},
+				{ deliverAs: "followUp", triggerTurn: true },
+			);
 		} catch (error) {
 			// The session may be shutting down; state is still on disk.
 			console.error(`[tmux-subagent] Failed to notify about ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
@@ -2605,14 +2293,15 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	 * status. Total by construction: `publishOrchestrationEvent` never throws and
 	 * its result is deliberately ignored.
 	 */
-	const publishRunSettled = (run: RunRecord): void => {
-		if (announcedRuns.has(run.id)) return;
+	const publishRunSettled = (run: RunRecord): boolean => {
+		if (announcedRuns.has(run.id)) return false;
 		const status =
 			run.status === "completed" || run.status === "failed" || run.status === "cancelled" || run.status === "interrupted"
 				? run.status
 				: null;
-		if (!status) return;
+		if (!status) return false;
 		announcedRuns.add(run.id);
+		let wakeClaimed = false;
 		const startedAt = run.startedAt ?? run.createdAt;
 		publishOrchestrationEvent(pi, ORCHESTRATION_EVENTS.runSettled, {
 			runId: run.id,
@@ -2627,7 +2316,11 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			...(run.activitySummary ? { activitySummary: run.activitySummary } : {}),
 			...(run.error ? { error: run.error } : {}),
 			finishedAt: run.finishedAt ?? Date.now(),
+			claimWake: () => {
+				wakeClaimed = true;
+			},
 		});
+		return wakeClaimed;
 	};
 
 	/** Publish a plan's terminal transition at most once (patch 22). */
@@ -2652,15 +2345,13 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 	 * the main agent learns the run ended.
 	 */
 	const settleRun = async (run: RunRecord): Promise<void> => {
-		resultFailures.delete(run.id);
 		// The child may have spent real tokens even when it failed at the tmux
 		// level; a failure must not report none. See captureRunUsage.
 		await captureRunUsage(run);
 		await persist();
-		publishRunSettled(run);
-		await notifyCompletion(run);
+		const wakeClaimed = publishRunSettled(run);
+		await notifyCompletion(run, { wakeClaimed });
 		refreshStatusWidget();
-		scheduleReap(run);
 	};
 
 	/**
@@ -2698,14 +2389,11 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 
 	const finalizeRun = async (run: RunRecord, result: ChildResult): Promise<void> => {
 		if (isSettledRun(run)) return;
-		run.status = result.status === "completed" ? "completed" : "failed";
 		run.finishedAt = result.finishedAt || Date.now();
 		// The run is over one way or another, so an outstanding Escape is no longer
 		// news; leaving it would make subagent_status report a pending interrupt on
-		// a finished run. A question goes with it: there is no child left to answer
-		// (local patch 23).
+		// a finished run.
 		run.interruptRequestedAt = undefined;
-		run.pendingRequest = undefined;
 		// The child reports the path it actually opened. Keep the one we already
 		// recorded when it does not: a result without sessionFile must not erase
 		// the pointer subagent_resume depends on.
@@ -2720,10 +2408,13 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 			run.error = result.error.trim();
 		}
 		const reportText = output || "(no text output)";
+		run.output = truncateToolText(reportText);
+		await captureRunUsage(run);
 		// The artifact holds everything, including what `output` is about to lose to
 		// the display cap; the record keeps only a bounded head and the pointer.
 		run.report = await publishRunReport(run, reportText, resolveChildReport(result.report, result.output));
-		run.output = truncateToolText(reportText);
+		if (isSettledRun(run)) return;
+		run.status = result.status === "completed" ? "completed" : "failed";
 		await settleRun(run);
 		notifyWaiters(run);
 		await advancePlanForRun(run);
@@ -2732,14 +2423,12 @@ export default function subagentExtension(pi: ExtensionAPI): void {
 
 	const markRunFailed = async (run: RunRecord, message: string): Promise<void> => {
 		if (isSettledRun(run)) return;
-		clearTimer(run.id);
 		// Capture usage (and discover sessionFile) before flipping to "failed", so a
 		// persisted/observable "failed" run never lacks usage or its transcript
 		// pointer. persist() runs once, inside settleRun, after capture.
 		await captureRunUsage(run);
 		run.status = "failed";
 		run.interruptRequestedAt = undefined;
-		run.pendingRequest = undefined;
 		run.error = message;
 		run.finishedAt = Date.now();
 		// A run that failed before its child reported still leaves a readable
@@ -2874,26 +2563,195 @@ const statusStateFor = (run: RunRecord): SubagentStatusState => {
 	return withRunStatus(existing, runStatus);
 };
 
-const statusRows = (now: number): StatusRow[] =>
-	liveRuns().map((run) => {
+const currentSessionRunIds = new Set<string>();
+
+const statusPriority = (kind: SubagentStatusKind): number => {
+	switch (kind) {
+		case "active":
+		case "starting":
+		case "waiting":
+		case "question":
+		case "stalled":
+			return 0;
+		case "queued":
+			return 1;
+		case "interrupted":
+			return 2;
+		case "failed":
+			return 3;
+		case "completed":
+		case "cancelled":
+			return 4;
+	}
+};
+
+const isPlanChildVisibleKind = (kind: SubagentStatusKind): boolean =>
+	kind === "active" ||
+	kind === "starting" ||
+	kind === "waiting" ||
+	kind === "question" ||
+	kind === "stalled" ||
+	kind === "failed" ||
+	kind === "interrupted";
+
+const toWidgetRunEntry = (run: RunRecord, now: number): { row: StatusRow; priority: number; sortTime: number } => {
+	if (holdsChild(run.status)) {
 		// classifyStatus, not advanceStatusState: the stored state is already
 		// advanced by refreshStatusWidget, and rendering must not move it.
 		const snapshot = classifyStatus(statusStates.get(run.id) ?? statusStateFor(run), now);
-		// A blocked child (local patch 23) is a kind of its own, not "active with a
-		// tool" and not "stalled": its tool is alive and the parent holds the
-		// question, so only the run status plus the parent's own record can say why
-		// it stopped moving. `interrupted` keeps its authority: an Escape aborts the
-		// waiting call, and expected() clears the pending request with it.
-		const blocked = run.status === "running" && liveQuestion(run, now) !== undefined;
+		const priority = statusPriority(snapshot.kind);
 		return {
+			row: {
+				runId: run.id,
+				id: run.id.slice(0, 8),
+				role: run.role,
+				task: run.task,
+				kind: snapshot.kind,
+				elapsedText: snapshot.elapsedText,
+				detail: statusDetail(snapshot),
+				planId: run.planId,
+			},
+			priority,
+			sortTime: run.createdAt,
+		};
+	}
+	const kind = run.status as SubagentStatusKind;
+	return {
+		row: {
 			runId: run.id,
 			id: run.id.slice(0, 8),
+			role: run.role,
 			task: run.task,
-			kind: blocked ? "question" : snapshot.kind,
-			elapsedText: snapshot.elapsedText,
-			detail: blocked ? `waiting on a question ${formatElapsedDuration(now - (liveQuestion(run, now)?.askedAt ?? now))}` : statusDetail(snapshot),
+			kind,
+			elapsedText: formatDuration(run.startedAt ?? run.createdAt, run.finishedAt) ?? "0s",
+			detail: run.status,
+			planId: run.planId,
+		},
+		priority: statusPriority(kind),
+		sortTime: run.finishedAt ?? run.createdAt,
+	};
+};
+
+const compareWidgetEntries = (
+	a: { priority: number; sortTime: number },
+	b: { priority: number; sortTime: number },
+): number => {
+	if (a.priority !== b.priority) return a.priority - b.priority;
+	// Live runs (priority 0-2): oldest first; settled runs (3-4): newest first.
+	return a.priority <= 2 ? a.sortTime - b.sortTime : b.sortTime - a.sortTime;
+};
+
+const highestPriorityRun = (now: number): RunRecord | undefined => {
+	const entries = [...runs.values()].map((run) => ({
+		run,
+		...toWidgetRunEntry(run, now),
+	}));
+	entries.sort(compareWidgetEntries);
+	return entries[0]?.run;
+};
+
+const statusRows = (now: number): StatusRow[] => {
+	const candidateRuns = [...runs.values()].filter(
+		(run) =>
+			holdsChild(run.status) ||
+			(currentSessionRunIds.has(run.id) && (run.deliveryState ?? "unconsumed") !== "consumed"),
+	);
+
+	const standaloneGroups: Array<{ priority: number; sortTime: number; rows: StatusRow[] }> = [];
+	const planRuns = new Map<string, RunRecord[]>();
+
+	for (const run of candidateRuns) {
+		if (run.planId && plans.has(run.planId)) {
+			const list = planRuns.get(run.planId) ?? [];
+			list.push(run);
+			planRuns.set(run.planId, list);
+		} else {
+			const entry = toWidgetRunEntry(run, now);
+			standaloneGroups.push({
+				priority: entry.priority,
+				sortTime: entry.sortTime,
+				rows: [entry.row],
+			});
+		}
+	}
+
+	const planGroups: Array<{ priority: number; sortTime: number; rows: StatusRow[] }> = [];
+	for (const [planId, groupRuns] of planRuns.entries()) {
+		const plan = plans.get(planId)!;
+		let done = 0;
+		let failed = 0;
+		let active = 0;
+		let queued = 0;
+		let cancelled = 0;
+		for (const step of plan.steps) {
+			if (step.status === "completed") {
+				done += 1;
+			} else if (step.status === "failed") {
+				failed += 1;
+			} else if (step.status === "cancelled") {
+				cancelled += 1;
+			} else if (step.status === "pending") {
+				queued += 1;
+			} else if (step.status === "running") {
+				const latestRunId = step.runIds.at(-1);
+				const stepRun = latestRunId ? runs.get(latestRunId) : undefined;
+				if (stepRun?.status === "queued") queued += 1;
+				else active += 1;
+			}
+		}
+
+		const headerKind: SubagentStatusKind =
+			plan.status === "cancelled" || (cancelled > 0 && active === 0 && failed === 0 && queued === 0)
+				? "cancelled"
+				: failed > 0
+					? "failed"
+					: active > 0
+						? "active"
+						: done === plan.steps.length
+							? "completed"
+							: "queued";
+		const headerSummary: PlanHeaderSummary = {
+			planId,
+			done,
+			total: plan.steps.length,
+			active,
+			queued,
+			failed,
+			cancelled,
 		};
-	});
+		const headerRow: StatusRow = {
+			runId: "",
+			id: planId.slice(0, 8),
+			task: "",
+			kind: headerKind,
+			elapsedText: "",
+			detail: "",
+			planId,
+			planHeader: headerSummary,
+		};
+
+		const childEntries = groupRuns
+			.map((run) => toWidgetRunEntry(run, now))
+			.filter((entry) => isPlanChildVisibleKind(entry.row.kind))
+			.sort(compareWidgetEntries);
+
+		const childRows: StatusRow[] = childEntries.map((entry) => ({
+			...entry.row,
+			indent: true,
+		}));
+
+		const topPriority = childEntries[0]?.priority ?? statusPriority(headerKind);
+		const topSortTime = childEntries[0]?.sortTime ?? plan.createdAt;
+		planGroups.push({
+			priority: topPriority,
+			sortTime: topSortTime,
+			rows: [headerRow, ...childRows],
+		});
+	}
+
+	const allGroups = [...standaloneGroups, ...planGroups].sort(compareWidgetEntries);
+	return allGroups.flatMap((group) => group.rows);
+};
 
 /** Fold one observation into a run's classifier state and refresh the widget. */
 const observeRunStatus = (run: RunRecord, observation: StatusObservation): void => {
@@ -2902,6 +2760,7 @@ const observeRunStatus = (run: RunRecord, observation: StatusObservation): void 
 };
 
 const clearWidget = (): void => {
+	stopWidgetTimer();
 	widgetTui = undefined;
 	if (!widgetInstalled) return;
 	widgetInstalled = false;
@@ -2909,24 +2768,26 @@ const clearWidget = (): void => {
 };
 
 /**
- * Start the render ticker, once there is something to show.
+ * Start or adjust the render ticker, once there is something to show.
  *
- * The 500ms watcher already re-renders for a running child, but a watcher's tmux
- * calls can take seconds when tmux is slow, a QUEUED run has no watcher at all,
- * and elapsed times keep moving when nothing else happens — so the widget needs a
- * tick of its own. It is stopped as soon as no run is live, which keeps an idle
- * session's event loop empty (local patch 10).
+ * Uses 200 ms while any live run is active or starting (driving the Braille
+ * spinner), and 1000 ms otherwise (e.g. queued or interrupted). Stopped as
+ * soon as no run is live, keeping an idle session's event loop empty.
  */
-const startWidgetTimer = (): void => {
+const startWidgetTimer = (intervalMs: number): void => {
 	// Only TUI can render this, and installWidget is a no-op elsewhere, so a
 	// ticker in RPC or print would be a timer that re-renders nothing.
-	if (widgetTimer || shuttingDown || statusUi?.mode !== "tui") return;
-	widgetTimer = startRepeatingRefresh(() => refreshStatusWidget(), WIDGET_TICK_MS);
+	if (shuttingDown || statusUi?.mode !== "tui") return;
+	if (widgetTimer && widgetTimerIntervalMs === intervalMs) return;
+	stopWidgetTimer();
+	widgetTimerIntervalMs = intervalMs;
+	widgetTimer = startRepeatingRefresh(() => refreshStatusWidget(), intervalMs);
 };
 
 const stopWidgetTimer = (): void => {
 	widgetTimer?.();
 	widgetTimer = undefined;
+	widgetTimerIntervalMs = undefined;
 };
 
 /** Advance every live run's classifier and re-render the widget. */
@@ -2943,21 +2804,56 @@ const refreshStatusWidget = (now = Date.now()): void => {
 		statusStates.delete(runId);
 	}
 	const live = liveRuns();
+	let hasAnimatedRun = false;
 	for (const run of live) {
-		statusStates.set(run.id, advanceStatusState(statusStateFor(run), now).nextState);
+		const { nextState, snapshot } = advanceStatusState(statusStateFor(run), now);
+		statusStates.set(run.id, nextState);
+		if (snapshot.kind === "active" || snapshot.kind === "starting") {
+			hasAnimatedRun = true;
+		}
 	}
 
 	// Nothing to show: take the widget down rather than leaving an empty strip
 	// above the editor. Installed lazily, so an idle session never calls
 	// setWidget at all.
-	if (live.length === 0) {
+	const rows = statusRows(now);
+	if (rows.length === 0) {
 		stopWidgetTimer();
 		clearWidget();
 		return;
 	}
 	if (!widgetInstalled) installWidget();
-	startWidgetTimer();
+	if (live.length === 0) {
+		stopWidgetTimer();
+	} else {
+		if (hasAnimatedRun) {
+			spinnerTick = (spinnerTick + 1) % 10_000;
+		}
+		startWidgetTimer(hasAnimatedRun ? WIDGET_ACTIVE_TICK_MS : WIDGET_IDLE_TICK_MS);
+	}
 	widgetTui?.requestRender();
+};
+
+const openRunPicker = async (): Promise<void> => {
+	const uiCtx = sessionContext ?? statusUi;
+	if (!uiCtx || uiCtx.mode !== "tui" || !uiCtx.hasUI || shuttingDown) return;
+	const now = Date.now();
+	const pickerEntries = [...runs.values()]
+		.map((run) => ({ run, ...toWidgetRunEntry(run, now) }))
+		.sort(compareWidgetEntries);
+	if (pickerEntries.length === 0) {
+		uiCtx.ui.notify("No subagent runs found.", "info");
+		return;
+	}
+	const labels = pickerEntries.map(
+		({ run }) => `${formatRunLabel(run.id, run.role)} (${run.id.slice(0, 8)}) [${run.status}] — ${run.task.replace(/\s+/g, " ").trim().slice(0, 60)}`,
+	);
+	const chosen = await uiCtx.ui.select("Inspect subagent run", labels);
+	if (!chosen) return;
+	const idx = labels.indexOf(chosen);
+	if (idx >= 0) {
+		await openInspectorForRun(pickerEntries[idx]!.run.id);
+	}
 };
 
 /**
@@ -2973,25 +2869,27 @@ const installWidget = (): void => {
 		WIDGET_KEY,
 		createStatusWidget({
 			getRows: () => statusRows(Date.now()),
+			getSpinnerTick: () => spinnerTick,
 			onCreate: (tui) => {
 				widgetTui = tui;
 			},
 			onRowClick: (row) => {
-				void openSubagentPanel(
-					{
-						ui: statusUi,
-						getRun: (runId) => runs.get(runId),
-						isShuttingDown: () => shuttingDown,
-						exec: (command, args, opts) => pi.exec(command, args, { timeout: TMUX_EXEC_TIMEOUT_MS, ...opts }),
-						launch: panelLauncher,
-					},
-					row.runId,
-				).catch((error) => {
-					// The async guards get no caller to surface a throw, and openSubagentPanel
-					// is not allowed to reject into the void.
-					statusUi?.ui.notify(`Could not open panel: ${error instanceof Error ? error.message : String(error)}`, "error");
+				void openInspectorForRun(row.runId).catch((error) => {
+					statusUi?.ui.notify(
+						`Could not open inspector: ${error instanceof Error ? error.message : String(error)}`,
+						"error",
+					);
 				});
-			},		}),
+			},
+			onOverflowClick: () => {
+				void openRunPicker().catch((error) => {
+					statusUi?.ui.notify(
+						`Could not open run picker: ${error instanceof Error ? error.message : String(error)}`,
+						"error",
+					);
+				});
+			},
+		}),
 		{ placement: "aboveEditor" },
 	);
 	widgetInstalled = true;
@@ -3008,560 +2906,186 @@ const installWidget = (): void => {
 	 * *older* marker for this same run harmless — that is the caller's job, via
 	 * the `since` baseline.
 	 */
-const noteInterrupt = async (
-		run: RunRecord,
-		marker: SubagentInterruptMarker,
-		since?: { interrupts: number; at: number },
-	): Promise<boolean> => {
-		// A marker that lands after the run was finalized must not resurrect it as
-		// interrupted: the watcher has already stopped, so nothing would ever move
-		// it on from there.
-		if (isTerminal(run.status) && run.status !== "interrupted") return false;
-		// Stale by the caller's reckoning: this is the marker from an earlier
-		// interrupt that is still sitting in the run dir.
-		if (since && marker.interrupts <= since.interrupts && marker.interruptedAt <= since.at) return false;
-		const interrupts = Math.max(run.interrupts ?? 0, marker.interrupts);
-		const interruptedAt = Math.max(run.interruptedAt ?? 0, marker.interruptedAt);
-		if (run.status === "interrupted" && interrupts === run.interrupts && interruptedAt === run.interruptedAt) return false;
-		run.status = "interrupted";
-		run.interrupts = interrupts;
-		run.interruptedAt = interruptedAt;
-		// The request has been honoured; keeping it would make subagent_status
-		// report an unconfirmed interrupt for a run that is known to be stopped.
-		run.interruptRequestedAt = undefined;
-		// An Escape aborts the in-flight tool call, so a waiting question belongs to
-		// a call that no longer exists: clear it rather than leave subagent_status
-		// reporting a blocked run whose child is actually idle at its prompt.
-		run.pendingRequest = undefined;
-		// No finishedAt: the child is still running, so the elapsed time shown by
-		// formatDuration must keep counting rather than freezing.
-		await persist();
-		// Terminal for wait, and for a parked parent: an interrupt releases the park
-		// even though the tmux session may still need a cancel. Announced once per
-		// run id, so a marker folded again by the watcher is silent.
-		publishRunSettled(run);
-		// `interrupted` is a status the widget renders, and noteInterrupt is the
-		// only writer of it — without this the strip keeps claiming the run is
-		// active for up to a tick after the tool reported it stopped.
-		refreshStatusWidget();
-		// `interrupted` is terminal for wait too, so a pending subagent_wait on this
-		// run must return now rather than wait out its timeout.
-		notifyWaiters(run);
-		return true;
-	};
-
-	/** What the confirmation poll saw. */
-	type InterruptConfirmation =
-		| { state: "confirmed"; marker: SubagentInterruptMarker }
-		| { state: "stale"; marker: SubagentInterruptMarker }
-		| { state: "superseded"; marker: SubagentInterruptMarker; runStatus: RunStatus }
-		| { state: "unconfirmed"; aborted: boolean };
-
-	/**
-	 * Poll for a marker NEWER than `since`, for at most `timeoutMs`.
-	 *
-	 * The marker file is never deleted, so it survives the whole run. Without the
-	 * baseline a second interrupt would be "confirmed" instantly by the first
-	 * interrupt's marker, while the child kept streaming — the tool would then
-	 * report a stop that never happened.
-	 *
-	 * Confirmation comes from the marker's freshness (`markerIsNewerThan`), NOT
-	 * from `noteInterrupt`'s return value: the watcher folds the same marker on its
-	 * own tick, and if it wins the race `noteInterrupt` reports "no change" for an
-	 * interrupt that did land. Folding the marker here is still attempted, so a run
-	 * that is not already terminal is recorded; the boolean is simply not evidence
-	 * of staleness. A run that already ended refuses the fold, and is reported as
-	 * `superseded` rather than confirmed — the status stands.
-	 */
-	const awaitInterruptMarker = async (
-		run: RunRecord,
-		since: { interrupts: number; at: number },
-		timeoutMs: number,
-		signal: AbortSignal | undefined,
-	): Promise<InterruptConfirmation> => {
-		const deadline = Date.now() + timeoutMs;
-		// A marker that is valid but not newer than the baseline is the previous
-		// interrupt's: it is worth reporting as stale rather than as silence.
-		let stale: SubagentInterruptMarker | undefined;
-		for (;;) {
-			const marker = await readInterruptMarker(getInterruptFilePath(run.runDir), run.id);
-			if (marker.ok) {
-				if (markerIsNewerThan(marker.marker, since)) {
-					await noteInterrupt(run, marker.marker, since);
-					// A newer marker normally confirms — whether or not THIS call folded it,
-					// since the watcher may have. `noteInterrupt` refuses a run that is already
-					// terminal (completed/failed/cancelled), and then the marker is real while
-					// the status stands: claiming "confirmed" would assert a stop that is not
-					// the run's state. Report the supersession instead.
-					if (run.status === "interrupted") return { state: "confirmed", marker: marker.marker };
-					return { state: "superseded", marker: marker.marker, runStatus: run.status };
-				}
-				stale = marker.marker;
-			}
-			if (Date.now() >= deadline) return stale ? { state: "stale", marker: stale } : { state: "unconfirmed", aborted: false };
-			if (signal?.aborted) return { state: "unconfirmed", aborted: true };
-			await abortableDelay(INTERRUPT_POLL_MS, signal).catch(() => undefined);
-		}
-	};
-
-	/**
-	 * The child is gone: either its pane died, the tmux target no longer exists,
-	 * or tmux cannot be reached at all. `unreachable` marks the last case, which
-	 * says nothing about the child, so it must not be reported as an exit.
-	 *
-	 * Gives a result that raced in a moment earlier the last word before failing.
-	 */
-	const finalizeMissingChild = async (run: RunRecord, unreachable = false): Promise<void> => {
-		tmuxFailures.delete(run.id);
-		await abortableDelay(100, undefined);
-		const late = await readChildResultFile(run.resultPath);
-		if (late.ok) {
-			await finalizeRun(run, late.result);
-			return;
-		}
-		const reason = unreachable
-			? `Child Pi could not be reached over tmux for ${MAX_TRANSIENT_TMUX_FAILURES} consecutive checks, so its state is unknown. Inspect: ${run.captureCommand}`
-			: run.pane
-				? `Child Pi exited before reporting a result.\n\n${run.pane}\n\nInspect: ${run.captureCommand}`
-				: `Child Pi exited before reporting a result. Inspect: ${run.captureCommand}`;
-		// A result that is present but unusable is worth saying out loud: it is the
-		// difference between "the child died" and "the child reported something this
-		// parent could not read".
-		// `pane: false`: this branch's reason already carries the pane snapshot.
-		await markRunFailed(run, late.reason === "invalid" ? `${reason}\n\n${unusableResultMessage(run, late.error, { pane: false })}` : reason);
-		void drainQueue();
-	};
-
-	/**
-	 * Remember that this tick acted on a request, reporting whether it was the first.
-	 *
-	 * A request that could not be read is remembered too: it will never become
-	 * usable, so retrying it every tick would only repeat the same log line. The set
-	 * is capped because its job is deduplicating files that are still on disk; a
-	 * consumed exchange cannot be replayed at all, so dropping the oldest entry is
-	 * safe long before the cap is reached.
-	 */
-	const markRequestHandled = (run: RunRecord, id: string): boolean => {
-		const handled = handledRequests.get(run.id) ?? new Set<string>();
-		handledRequests.set(run.id, handled);
-		if (handled.has(id)) return false;
-		handled.add(id);
-		if (handled.size > 500) {
-			const oldest = handled.values().next().value;
-			if (oldest !== undefined) handled.delete(oldest);
-		}
-		return true;
-	};
-
-	/**
-	 * Read this run's escalation channel — on the watcher tick that already runs.
-	 *
-	 * This is the whole polling mechanism for escalated questions (R17): the tick
-	 * that reads `result.json`, `activity.json` and the interrupt marker reads the
-	 * request files too, so the feature starts no timer of its own and shutdown has
-	 * nothing extra to clear. The heartbeat is refreshed on the same tick, and only
-	 * while something is waiting on it, which is what lets a blocked child notice a
-	 * parent that went away instead of sitting on its deadline (R16).
-	 *
-	 * Nothing user-facing runs here: a question is surfaced as a session message,
-	 * never as a dialog, because the tick runs mid-run and prompting from it would
-	 * race the TUI (see "The human gate lives in the answering tool", spec).
-	 */
-	const handleEscalation = async (run: RunRecord): Promise<void> => {
-		if (!run.escalation) return;
-		const dir = escalationDir(run.runDir);
-		// No deadline cleanup here, deliberately. The child expires its own wait and
-		// then reports its blocker, which settles the run and clears the question with
-		// it; the renderers stop calling an expired question "waiting", and
-		// subagent_answer refuses it. Clearing it from the tick instead would race that
-		// report and lose the one record a human could still inspect.
-		const requests = await listEscalationRequests(dir);
-		if (requests.length > 0 || run.pendingRequest) {
-			try {
-				await touchEscalationHeartbeat(dir);
-			} catch (error) {
-				// A child will read this as "no parent" eventually; there is nothing else
-				// to do about it, and it must not fail the tick.
-				console.error(`[tmux-subagent] could not touch the escalation heartbeat for ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-		}
-		// Only a live child can be waiting. An interrupted run's question was cleared
-		// with the status change, and a settled one has no child left to answer.
-		if (run.status !== "running") return;
-		for (const entry of requests) {
-			const read = await readEscalationRequest(entry.file, { runId: run.id });
-			if (!read.ok) {
-				markRequestHandled(run, entry.id);
-				console.error(
-					`[tmux-subagent] ignoring an unusable escalation request ${entry.id} for ${run.id}: ${read.error ?? read.reason}`,
-				);
-				continue;
-			}
-			const request = read.value;
-			if (!markRequestHandled(run, request.id)) continue;
-			// The per-session set is the only thing that dedupes a file the child has not
-			// consumed yet, and a reload has no memory of it: a question already pending,
-			// or already answered (its reply is on disk, the child has not collected it),
-			// must not be surfaced a second time.
-			if (run.pendingRequest?.id === request.id) continue;
-			if (request.kind === "question") {
-				const answered = await readEscalationReply(replyPath(dir, request.id), { runId: run.id, id: request.id });
-				if (answered.ok) continue;
-			}
-			if (request.kind === "progress") {
-				await deliverProgressUpdate(run, request);
-				// The child never consumes a progress request, so nothing else would: without
-				// this a reload re-delivers it, because the handled-set is per process.
-				await consumeEscalationExchange(dir, request.id).catch(() => undefined);
-				continue;
-			}
-			// Expired before it was ever surfaced: not delivered, and not answered. The
-			// child is told by its own deadline, so answering here would be worse than
-			// doing nothing — a late answer is not an answer (R13, R16).
-			if ((request.deadlineAt ?? 0) <= Date.now()) continue;
-			await surfaceQuestion(run, request);
-		}
-	};
-
-	/**
-	 * Deliver a progress update, without a human gate and without taking a turn.
-	 *
-	 * Deliberately no `triggerTurn` and no `deliverAs`, for the same reason
-	 * `notifyCompletion` has none: an update is information, and a child that sends
-	 * one must never pull the parent into a turn to read it.
-	 */
-	const deliverProgressUpdate = async (run: RunRecord, request: EscalationRequest): Promise<void> => {
-		try {
-			await pi.sendMessage({
-				customType: PROGRESS_MESSAGE_TYPE,
-				content: `Subagent ${run.id} progress: ${request.text}`,
-				display: true,
-				details: { id: run.id, requestId: request.id },
-			});
-		} catch (error) {
-			console.error(`[tmux-subagent] could not deliver progress from ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
-		}
-	};
-
-	/**
-	 * Surface a pending decision on the run and in the parent session.
-	 *
-	 * The message DOES wake the parent, unlike every other watcher-driven message:
-	 * a question nobody is woken for is a child holding a concurrency slot until its
-	 * deadline, and the human who has to answer it never learns it was asked.
-	 * `followUp` rather than `steer` so it cannot pre-empt the parent's in-flight
-	 * tool calls; `triggerTurn` makes an idle parent read it at once.
-	 *
-	 * Recording it on the run is what makes it observable: `subagent_status` renders
-	 * "waiting on a question" from `pendingRequest`, and `subagent_answer` finds the
-	 * request by its id without re-reading the child's files.
-	 */
-	const surfaceQuestion = async (run: RunRecord, request: EscalationRequest): Promise<void> => {
-		run.pendingRequest = {
-			id: request.id,
-			text: request.text,
-			...(request.options === undefined ? {} : { options: request.options }),
-			askedAt: request.askedAt,
-			deadlineAt: request.deadlineAt ?? Date.now(),
-		};
-		await persist();
-		refreshStatusWidget();
-		const lines = [`Subagent ${run.id} is blocked on a question.`, "", request.text];
-		if (request.options && request.options.length > 0) lines.push("", `Proposed answers: ${request.options.join(" / ")}`);
-		lines.push(
-			"",
-			`Answer with subagent_answer({ id: "${request.id}", answer: "..." }). That tool asks a human to confirm; a decision is never answered by a model.`,
-			`The child waits until ${new Date(run.pendingRequest.deadlineAt).toISOString()}, then reports the blocker and stops.`,
-		);
-		try {
-			await pi.sendMessage(
-				{
-					customType: QUESTION_MESSAGE_TYPE,
-					content: lines.join("\n"),
-					display: true,
-					details: { id: run.id, requestId: request.id },
-				},
-				{ triggerTurn: true, deliverAs: "followUp" },
-			);
-		} catch (error) {
-			// The session may be shutting down; the question is still on the run and the
-			// child is still polling, so a lost message degrades to "nobody was woken".
-			console.error(`[tmux-subagent] could not surface the question from ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
-		}
-	};
-
-	const watchTick = async (run: RunRecord): Promise<void> => {
-		timers.delete(run.id);
-		if (shuttingDown) return;
-		// An interrupted run is terminal for every consumer, but its child is alive
-		// and may still finish, so the watcher keeps polling for a result.json. Every
-		// other terminal status has nothing left to observe.
-		if (isTerminal(run.status) && !holdsChild(run.status)) return;
-
-		try {
-			const result = await readChildResultFile(run.resultPath);
-			if (result.ok) {
-				resultFailures.delete(run.id);
-				await finalizeRun(run, result.result);
-				return;
-			}
-			if (result.reason === "invalid") {
-				// Retrying ONE bad read forever is the leak this validation exists to
-				// close: the tick would throw (or, worse, finalize a run from a shape
-				// it misread), log, and reschedule forever. But failing on the first one
-				// would kill a healthy child whose file was caught mid-write by a
-				// non-atomic writer, or whose read hit a transient errno. So a sustained
-				// run of them is required — the same policy as an unreachable tmux.
-				// markRunFailed clears the timer and this path returns without
-				// `scheduleWatch`, so the watcher stops here.
-				if (countResultFailure(run) >= MAX_TRANSIENT_RESULT_FAILURES) {
-					// Carry the retained pane (the last watcher capture) into the error.
-					// `settleRun` reaps the session immediately, so once this run is
-					// terminal the pane snapshot in the record is the only trace of what
-					// the child was doing; a fan-out wait no longer renders it separately.
-					await markRunFailed(run, unusableResultMessage(run, result.error, { pane: true }));
-					void drainQueue();
-					return;
-				}
-			} else {
-				resultFailures.delete(run.id);
-			}
-
-			// Liveness (local patch 11): the child's activity snapshot is advisory.
-			// A missing, malformed or mismatched file simply means "not observed".
-			const activity = await readActivityFile(getActivityFilePath(run.runDir), run.id);
-			if (activity.ok) {
-				const observed = activity.activity;
-				const clearedRequest =
-					run.interruptRequestedAt !== undefined && observed.updatedAt > run.interruptRequestedAt;
-				// Never regress: a stale snapshot from an earlier write, or one
-				// that survived a reload, must not overwrite newer state.
-				if (observed.sequence > (run.activity?.sequence ?? -1)) {
-					run.activity = {
-						phase: observed.phase,
-						scope: observed.activeScope,
-						toolName: observed.toolName,
-						sequence: observed.sequence,
-						updatedAt: observed.updatedAt,
-					};
-					// A request the child plainly ignored: an activity snapshot newer
-					// than the Escape proves the child kept (or resumed) working after
-					// it. Otherwise the run advertises "not confirmed yet" for an Escape
-					// that is now ancient, and subagent_interrupt's double-escape guard
-					// reasons from a stale timestamp.
-					if (clearedRequest) run.interruptRequestedAt = undefined;
-					// Persist only what the summary actually renders, so a chatty
-					// child does not rewrite runs.json twice a second.
-					const signature = formatActivity(run.activity) ?? "";
-					if (signature !== activitySignatures.get(run.id) || clearedRequest) {
-						activitySignatures.set(run.id, signature);
-						await persist();
-					}
-				}
-			}
-			// Its own try: a display problem must not be able to skip the interrupt
-			// marker or the liveness checks that follow.
-			try {
-				observeRunStatus(run, observationFromRead(activity));
-			} catch (error) {
-				console.error(`[tmux-subagent] status update failed for ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-
-			// Turn-level interrupt (local patch 13). The child writes this marker on
-			// an aborted settle instead of a result, so it is the only evidence that
-			// the run was steered rather than finished. It is read after result.json
-			// so a child that was interrupted and then completed still finalizes.
-			// Read on every tick, including for an already-interrupted run: a child
-			// that is driven again can be interrupted a second time, and noteInterrupt
-			// makes a repeat read of the same marker a no-op.
-			const marker = await readInterruptMarker(getInterruptFilePath(run.runDir), run.id);
-			if (marker.ok) await noteInterrupt(run, marker.marker);
-
-			// Escalated questions (local patch 23), read on this same tick: no extra
-			// timer, and a question is delivered within one poll of the child writing
-			// it. Its own try so a channel problem cannot skip the liveness checks that
-			// follow; nothing in it can finish or fail the run.
-			try {
-				await handleEscalation(run);
-			} catch (error) {
-				console.error(`[tmux-subagent] escalation read failed for ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
-			}
-
-			const paneResult = await pi.exec("tmux", tmuxArgs("capture-pane", "-p", "-J", "-t", run.tmuxTarget), {
-				timeout: TMUX_EXEC_TIMEOUT_MS,
-			});
-			if (paneResult.code === 0) {
-				clearTmuxFailures(run);
-				const pane = trimPane(paneResult.stdout);
-				if (pane && pane !== run.pane) {
-					run.pane = pane;
-					await persist();
-				}
-			} else if (isMissingTmuxTarget(paneResult)) {
-				// The session or pane is gone (killed by hand, or the tmux server
-				// died). Treating that as "still running" re-armed this tick forever
-				// and reported a child that no longer exists as interrupted.
-				await finalizeMissingChild(run);
-				return;
-			}
-
-			const dead = await pi.exec("tmux", tmuxArgs("display-message", "-p", "-t", run.tmuxTarget, "#{pane_dead}"), {
-				timeout: TMUX_EXEC_TIMEOUT_MS,
-			});
-			if (dead.code === 0) {
-				clearTmuxFailures(run);
-				if (dead.stdout.trim() === "1") {
-					await finalizeMissingChild(run);
-					return;
-				}
-			} else if (isMissingTmuxTarget(dead)) {
-				await finalizeMissingChild(run);
-				return;
-			} else if (paneResult.code !== 0 && countTmuxFailure(run) >= MAX_TRANSIENT_TMUX_FAILURES) {
-				// Neither tmux call could reach the target and neither said why (an
-				// unreachable socket, a permission error, an unrecognised message).
-				// Polling that forever is what stranded runs before; failing a healthy
-				// child on the first hiccup would be worse. So it takes BOTH calls to
-				// fail, MAX_TRANSIENT_TMUX_FAILURES ticks running.
-				await finalizeMissingChild(run, true);
-				return;
-			}
-		} catch (error) {
-			// Transient tmux/exec errors are retried; only unexpected ones surface.
-			// An interrupted run must not bail here: its child is still alive and
-			// the watcher is the only thing that can still finalize it.
-			if (isTerminal(run.status) && !holdsChild(run.status)) return;
-			console.error(`[tmux-subagent] watch error for ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
-		}
-
-		if (shuttingDown) return;
-		scheduleWatch(run);
-	};
-
-	const scheduleWatch = (run: RunRecord): void => {
-		if (shuttingDown || timers.has(run.id)) return;
-		const timer = setTimeout(() => {
-			void watchTick(run);
-		}, POLL_INTERVAL_MS);
-		timers.set(run.id, timer);
-	};
-
 	const launchRun = async (run: RunRecord): Promise<void> => {
-		try {
-			if (run.status === "cancelled") return;
-			const tmuxVersion = await pi.exec("tmux", ["-V"], { timeout: TMUX_EXEC_TIMEOUT_MS });
-			if (tmuxVersion.code !== 0) {
-				throw new Error(`tmux is required for subagents: ${tmuxVersion.stderr.trim() || "tmux not found"}`);
-			}
-
-			const created = await pi.exec(
-				"tmux",
-				tmuxArgs("new-session", "-d", "-s", run.tmuxSession, "-n", "pi", "-c", run.cwd),
-				{ timeout: TMUX_EXEC_TIMEOUT_MS },
-			);
-			if (created.code !== 0) {
-				throw new Error(`Failed to create tmux session: ${created.stderr.trim() || created.stdout.trim()}`);
-			}
-
-			const remain = await pi.exec(
-				"tmux",
-				tmuxArgs("set-window-option", "-t", `${run.tmuxSession}:0`, "remain-on-exit", "on"),
-				{ timeout: TMUX_EXEC_TIMEOUT_MS },
-			);
-			if (remain.code !== 0) throw new Error(remain.stderr.trim() || "Failed to set remain-on-exit.");
-
-			const promptPath = path.join(run.runDir, "task.md");
-			let launchTools: string[] | undefined;
-			if (run.tools && run.tools.length > 0) {
-				if (run.escalation !== false) {
-					const usesModifierSyntax = run.tools.some((t) => t.startsWith("+") || t.startsWith("-"));
-					if (usesModifierSyntax) {
-						launchTools = run.tools.filter((t) => t !== "-subagent_ask");
-					} else {
-						launchTools = run.tools.includes("subagent_ask") ? run.tools : [...run.tools, "subagent_ask"];
-					}
-				} else {
-					launchTools = run.tools;
+			try {
+				if (run.status === "cancelled") return;
+				const promptPath = path.join(run.runDir, "task.md");
+				let initialPrompt = "";
+				try {
+					initialPrompt = await readFile(promptPath, "utf8");
+				} catch {
+					initialPrompt = buildChildTaskPrompt(run.task);
 				}
-			}
-			// The child's own copy wins when its tree has one, but only for a
-			// trusted tree: an explicit --extension bypasses project trust, so
-			// naming an untrusted cwd's copy would execute that tree's code.
-			// See handoff.ts.
-			const childExtensionPath = resolveChildExtensionPath(run.cwd, EXTENSION_PATH, run.trusted);
-			const extraExtensions = resolveWorkerExtensions(run, childExtensionPath);
-			const launchSkills = sanitizeSkills(run.skills);
-			const piArgs = buildChildPiArgs({
-				mode: run.mode ?? "standalone",
-				invocation: getPiInvocationParts(),
-				provider: run.provider,
-				model: run.model,
-				thinking: run.thinking,
-				sessionDir: path.join(run.runDir, "session"),
-				sessionFile: run.sessionFile,
-				sessionId: run.id,
-				tmuxSession: run.tmuxSession,
-				trusted: run.trusted,
-				extensionPath: childExtensionPath,
-				...(extraExtensions.length > 0 ? { extraExtensions } : {}),
-				...(launchSkills ? { skills: launchSkills } : {}),
-				promptPath,
-				...(launchTools ? { tools: launchTools } : {}),
-			});
-			const childCommand = [
-				"exec env",
-				`${CHILD_ENV}=1`,
-				// The orchestrator's process role, written as a literal like the others.
-				// It is a separate marker because the child-mode variable above is
-				// scrubbed from the child's environment at startup, and the orchestrator
-				// must still know it is a worker after that scrub.
-				"PI_ORCHESTRATOR_ROLE=worker",
-				`${RESULT_ENV}=${shellQuote(run.resultPath)}`,
-				`${INTERRUPT_ENV}=${shellQuote(getInterruptFilePath(run.runDir))}`,
-				// Local patch 23: the channel directory, which is also the child's
-				// permission to ask. Written as a literal, like the others, so the child
-				// reads it from its own environment only.
-				`${ESCALATION_ENV}=${shellQuote(escalationDir(run.runDir))}`,
-				piArgs.map(shellQuote).join(" "),
-			].join(" ");
 
-			// A stop policy may have abandoned this run while its tmux session was being
-			// prepared. No child has started yet, so cancel here rather than launch a
-			// step the plan already marked cancelled.
-			if (run.status === "cancelled") {
-				await killTmuxSession(run);
-				return;
-			}
-			const sent = await pi.exec("tmux", tmuxArgs("send-keys", "-t", run.tmuxTarget, "-l", "--", childCommand), {
-				timeout: TMUX_EXEC_TIMEOUT_MS,
-			});
-			if (sent.code !== 0) throw new Error(sent.stderr.trim() || "Failed to start child Pi.");
-			if (run.status === "cancelled") {
-				await killTmuxSession(run);
-				return;
-			}
-			const entered = await pi.exec("tmux", tmuxArgs("send-keys", "-t", run.tmuxTarget, "Enter"), {
-				timeout: TMUX_EXEC_TIMEOUT_MS,
-			});
-			if (entered.code !== 0) throw new Error(entered.stderr.trim() || "Failed to submit child command.");
-			// The submission itself is also a window: a stop policy can abandon this
-			// step while Enter is in flight. Without this check the run resurrects
-			// from cancelled to running, a child the policy refused is left running,
-			// and the plan step it belongs to can never learn the outcome.
-			if (run.status === "cancelled") {
-				await killTmuxSession(run);
-				return;
-			}
+				const launchTools = run.tools && run.tools.length > 0 ? run.tools : undefined;
 
-			run.status = "running";
-			run.startedAt = Date.now();
-			await persist();
-			scheduleWatch(run);
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			await killTmuxSession(run);
-			await markRunFailed(run, message);
-		}
+				const childExtensionPath = resolveChildExtensionPath(run.cwd, EXTENSION_PATH, run.trusted);
+				const extraExtensions = resolveWorkerExtensions(childExtensionPath);
+				const launchSkills = sanitizeSkills(run.skills);
+				const piArgs = buildChildRpcPiArgs({
+					mode: run.mode ?? "standalone",
+					invocation: getPiInvocationParts(),
+					provider: run.provider,
+					model: run.model,
+					thinking: run.thinking,
+					sessionDir: path.join(run.runDir, "session"),
+					sessionFile: run.sessionFile,
+					sessionId: run.id,
+					name: run.tmuxSession,
+					trusted: run.trusted,
+					extensionPath: childExtensionPath,
+					...(extraExtensions.length > 0 ? { extraExtensions } : {}),
+					...(launchSkills ? { skills: launchSkills } : {}),
+					...(launchTools ? { tools: launchTools } : {}),
+				});
+
+				if (run.status === "cancelled") return;
+
+				const childEnv: Record<string, string | undefined> = {
+					...process.env,
+					[CHILD_ENV]: "1",
+					PI_SUBAGENT_RPC: "1",
+					PI_ORCHESTRATOR_ROLE: "worker",
+				};
+				if (run.role) {
+					childEnv.PI_SUBAGENT_ROLE = run.role;
+				} else {
+					delete childEnv.PI_SUBAGENT_ROLE;
+				}
+				if (run.capabilities && run.capabilities.length > 0) {
+					childEnv[CAPABILITIES_ENV] = run.capabilities.join(",");
+				} else {
+					delete childEnv[CAPABILITIES_ENV];
+				}
+
+				const handle = startRpcWorker({
+					runId: run.id,
+					runDir: run.runDir,
+					command: piArgs[0]!,
+					args: piArgs.slice(1),
+					cwd: run.cwd,
+					env: childEnv,
+					initialPrompt,
+					...(run.maxTurns !== undefined ? { maxTurns: run.maxTurns } : {}),
+					spawnRpc,
+					getCtx: () => sessionContext,
+					isShuttingDown: () => shuttingDown,
+					uiHooks: coordinatedUiHooks,
+					onState: async (state) => {
+						if (state.sessionFile && !run.sessionFile) {
+							run.sessionFile = state.sessionFile;
+							await persist();
+						}
+					},
+					onSnapshot: (snap) => {
+						if (snap.usage) run.usage = snap.usage;
+						if (snap.activitySummary) run.activitySummary = snap.activitySummary;
+						run.activity = {
+							phase: snap.phase,
+							scope: snap.scope,
+							toolName: snap.toolName,
+							turns: snap.turns,
+							sequence: (run.activity?.sequence ?? 0) + 1,
+							updatedAt: Date.now(),
+						};
+						try {
+							observeRunStatus(run, {
+								snapshot: "present",
+								phase: snap.phase,
+								updatedAt: run.activity.updatedAt,
+								sequence: run.activity.sequence,
+								scope: snap.scope as SubagentActivityScope | undefined,
+								toolName: snap.toolName,
+							});
+						} catch {
+							// ignore display status error
+						}
+						refreshStatusWidget();
+					},
+					onStreamEvent: (ev) => {
+						const subs = streamSubscribers.get(run.id);
+						if (subs) {
+							for (const cb of [...subs]) cb(ev);
+						}
+					},
+					onSettled: async (payload) => {
+						rpcHandles.delete(run.id);
+						if (payload.sessionFile && !run.sessionFile) run.sessionFile = payload.sessionFile;
+						if (payload.usage) run.usage = payload.usage;
+						if (payload.activitySummary) run.activitySummary = payload.activitySummary;
+						const parsedReport = parseChildReportText(payload.output);
+						const childResult: ChildResult = {
+							version: 1,
+							status: payload.status,
+							output: payload.output,
+							...(payload.error ? { error: payload.error } : {}),
+							...(payload.stopReason ? { stopReason: payload.stopReason } : {}),
+							sessionFile: payload.sessionFile ?? run.sessionFile,
+							provider: payload.provider ?? run.provider,
+							model: payload.model ?? run.model,
+							thinking: run.thinking,
+							finishedAt: Date.now(),
+							...(parsedReport.ok ? { report: parsedReport.report } : {}),
+							...(payload.activitySummary ? { activitySummary: payload.activitySummary } : {}),
+						};
+						await finalizeRun(run, childResult);
+					},
+					onInterrupted: async (info) => {
+						if (info.usage) run.usage = info.usage;
+						if (info.activitySummary) run.activitySummary = info.activitySummary;
+						if (
+							run.activity?.phase !== "waiting" ||
+							run.activity.toolName !== undefined ||
+							run.activity.scope !== undefined
+						) {
+							const snap = rpcHandles.get(run.id)?.getSnapshot();
+							run.activity = {
+								phase: "waiting",
+								scope: undefined,
+								toolName: undefined,
+								turns: snap?.turns ?? run.activity?.turns ?? run.usage?.turns ?? 0,
+								sequence: (run.activity?.sequence ?? 0) + 1,
+								updatedAt: Date.now(),
+							};
+						}
+						await captureRunUsage(run);
+						run.status = "interrupted";
+						run.interruptedAt = Date.now();
+						run.interrupts = (run.interrupts ?? 0) + 1;
+						run.interruptRequestedAt = undefined;
+						statusStates.delete(run.id);
+						await persist();
+						publishRunSettled(run);
+						notifyWaiters(run);
+						refreshStatusWidget();
+					},
+					onUnexpectedExit: async ({ code, signal, stderrTail, usage, activitySummary }) => {
+						rpcHandles.delete(run.id);
+						if (usage) run.usage = usage;
+						if (activitySummary) run.activitySummary = activitySummary;
+						const detail = `Subagent RPC process exited before settling (code=${code ?? "null"}, signal=${signal ?? "null"})${stderrTail ? `:\n${stderrTail}` : "."}`;
+						await markRunFailed(run, detail);
+						void drainQueue();
+					},
+				});
+
+				if (!isTerminal(run.status)) {
+					rpcHandles.set(run.id, handle);
+					run.status = "running";
+					run.startedAt = Date.now();
+					await persist();
+				} else {
+					await handle.cancel().catch(() => undefined);
+				}
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				const handle = rpcHandles.get(run.id);
+				if (handle) {
+					rpcHandles.delete(run.id);
+					await handle.cancel().catch(() => undefined);
+				}
+				await markRunFailed(run, message);
+			}
 	};
 
 	const drainQueue = async (): Promise<void> => {
@@ -3591,6 +3115,7 @@ const noteInterrupt = async (
 
 	const startRun = async (run: RunRecord): Promise<void> => {
 		runs.set(run.id, run);
+		currentSessionRunIds.add(run.id);
 		// Announced before the queue admits it: the parent's live set must include a
 		// run from the moment the tool returned its id, queued or not.
 		publishRunStarted(run);
@@ -3620,6 +3145,8 @@ const noteInterrupt = async (
 			role?: string;
 			tools?: string[];
 			skills?: string[];
+			capabilities?: string[];
+			maxTurns?: number;
 		},
 	): Promise<RunRecord> => {
 		if (!params.task?.trim()) {
@@ -3636,7 +3163,9 @@ const noteInterrupt = async (
 		const mode = (params.handoff ?? "standalone") as LaunchMode;
 		const role = sanitizeRole(params.role);
 		const tools = sanitizeTools(params.tools);
-		const skills = sanitizeSkills(params.skills);
+		const skills = resolveWorkerSkills(role, params.skills, cwd);
+		const capabilities = sanitizeCapabilities(params.capabilities);
+		const maxTurns = resolveMaxTurns(params.maxTurns, role);
 		const id = randomUUID();
 		const runDir = path.join(sessionRunsDir, id);
 		const resultPath = path.join(runDir, "result.json");
@@ -3651,22 +3180,22 @@ const noteInterrupt = async (
 			tmuxSession,
 			tmuxTarget: `${tmuxSession}:0.0`,
 			attachCommand: "",
-			captureCommand: "",
 			runDir,
 			resultPath,
 			trusted: false,
 			status: "queued",
+			deliveryState: "unconsumed",
 			createdAt: Date.now(),
 			mode,
 			attempt: 1,
 			...(role ? { role } : {}),
 			...(tools ? { tools } : {}),
 			...(skills ? { skills } : {}),
-			// Local patch 23: this build launches a child with an escalation channel.
-			escalation: true,
+			...(capabilities ? { capabilities } : {}),
+			maxTurns,
 		};
 		run.trusted = isSameOrDescendant(path.resolve(ctx.cwd), cwd) && ctx.isProjectTrusted();
-		updateTmuxCommands(run);
+		updateAttachCommand(run);
 
 		await mkdir(runDir, { recursive: true, mode: 0o700 });
 		await mkdir(path.join(runDir, "session"), { recursive: true, mode: 0o700 });
@@ -3692,6 +3221,22 @@ const noteInterrupt = async (
 	// instead of opening a second queue. The plan record is advanced from the
 	// settle path (see `advancePlanForRun`), never from a scheduler of its own.
 
+	/** Collect the latest RunRecord for each step in a plan (for TUI card details). */
+	const collectPlanRuns = (plan: PlanRecord): RunRecord[] => {
+		const collected: RunRecord[] = [];
+		const seen = new Set<string>();
+		for (const step of plan.steps) {
+			const runId = step.runIds.at(-1);
+			if (!runId || seen.has(runId)) continue;
+			const stepRun = runs.get(runId);
+			if (stepRun) {
+				seen.add(runId);
+				collected.push(stepRun);
+			}
+		}
+		return collected;
+	};
+
 	/** Build the run record for one attempt of a plan step. No I/O, no launch. */
 	const buildPlanRun = (plan: PlanRecord, step: PlanStepState): RunRecord => {
 		const id = randomUUID();
@@ -3707,11 +3252,11 @@ const noteInterrupt = async (
 			tmuxSession,
 			tmuxTarget: `${tmuxSession}:0.0`,
 			attachCommand: "",
-			captureCommand: "",
 			runDir,
 			resultPath: path.join(runDir, "result.json"),
 			trusted: step.trusted,
 			status: "queued",
+			deliveryState: "unconsumed",
 			createdAt: Date.now(),
 			mode: step.handoff as LaunchMode,
 			attempt: step.attempts + 1,
@@ -3720,10 +3265,12 @@ const noteInterrupt = async (
 			...(step.role ? { role: step.role } : {}),
 			...(step.tools && step.tools.length > 0 ? { tools: [...step.tools] } : {}),
 			...(step.skills && step.skills.length > 0 ? { skills: [...step.skills] } : {}),
-			// Local patch 23: plan steps get the same channel as standalone runs.
-			escalation: true,
+			...(step.capabilities && step.capabilities.length > 0
+				? { capabilities: [...step.capabilities] as Capability[] }
+				: {}),
+			...(step.maxTurns !== undefined ? { maxTurns: step.maxTurns } : {}),
 		};
-		updateTmuxCommands(run);
+		updateAttachCommand(run);
 		return run;
 	};
 
@@ -3738,6 +3285,7 @@ const noteInterrupt = async (
 	const launchPlanStep = async (plan: PlanRecord, step: PlanStepState): Promise<void> => {
 		if (plan.status !== "running" || step.status !== "pending") return;
 		const run = buildPlanRun(plan, step);
+		if (planWaiters.has(plan.id)) claimRunForWait(run);
 		if (!markStepLaunched(plan, step.id, run.id)) return;
 		try {
 			await mkdir(run.runDir, { recursive: true, mode: 0o700 });
@@ -3807,7 +3355,6 @@ const noteInterrupt = async (
 		if (!run || (run.status !== "queued" && !launching.has(run.id))) return;
 		step.status = "cancelled";
 		step.finishedAt = Date.now();
-		clearTimer(run.id);
 		run.status = "cancelled";
 		run.finishedAt = Date.now();
 		run.error = run.error ?? reason;
@@ -3905,11 +3452,12 @@ const noteInterrupt = async (
 	 */
 	const cancelRunRecord = async (run: RunRecord, reason?: string): Promise<boolean> => {
 		if (isTerminal(run.status) && !holdsChild(run.status)) return false;
-		clearTimer(run.id);
-		resultFailures.delete(run.id);
 		run.interruptRequestedAt = undefined;
-		run.pendingRequest = undefined;
-		await killTmuxSession(run);
+		const rpcHandle = rpcHandles.get(run.id);
+		if (rpcHandle) {
+			rpcHandles.delete(run.id);
+			await rpcHandle.cancel().catch(() => undefined);
+		}
 		run.status = "cancelled";
 		run.finishedAt = Date.now();
 		if (reason) run.error ??= reason;
@@ -3930,13 +3478,30 @@ const noteInterrupt = async (
 		} catch {
 			return;
 		}
+		let mutated = false;
 		for (const run of parsed) {
 			if (!run?.id) continue;
-			updateTmuxCommands(run);
+			if (run.deliveryState === "wait_claimed") {
+				run.deliveryState = "unconsumed";
+			}
+			if (run.rpcTerminatedOnShutdown) {
+				delete run.rpcTerminatedOnShutdown;
+				if (run.status === "running") {
+					run.status = "failed";
+					run.error ??= "Parent session ended while child was running.";
+					run.finishedAt ??= Date.now();
+					mutated = true;
+				} else if (run.status === "interrupted") {
+					run.status = "cancelled";
+					run.finishedAt ??= Date.now();
+					mutated = true;
+				}
+			}
+			updateAttachCommand(run);
 			runs.set(run.id, run);
-			// An interrupted run keeps its watcher across a reload, otherwise a
-			// result.json written after the reload could never finalize it.
-			if (run.status === "running" || run.status === "interrupted") scheduleWatch(run);
+		}
+		if (mutated) {
+			await persist();
 		}
 		// The drain is the CALLER's step, not this one: admitting a queued run before
 		// reconciliation has folded the plan in launches work a `stop` policy already
@@ -4059,6 +3624,28 @@ const noteInterrupt = async (
 		registerManagementTools();
 	});
 
+	pi.on("agent_start", () => {
+		agentBusy = true;
+	});
+
+	pi.on("agent_end", async () => {
+		agentBusy = false;
+		if (shuttingDown || pendingNotificationIds.size === 0) return;
+		const ids = [...pendingNotificationIds];
+		for (const id of ids) {
+			if (shuttingDown || agentBusy) break;
+			pendingNotificationIds.delete(id);
+			const run = runs.get(id);
+			if (!run || (run.deliveryState ?? "unconsumed") !== "unconsumed") continue;
+			await notifyCompletion(run);
+		}
+	});
+
+	pi.on("session_switch", () => {
+		agentBusy = false;
+		pendingNotificationIds.clear();
+	});
+
 	subscribeOrchestrationEvent(pi, ORCHESTRATION_EVENTS.subagentDispatch, (payload) => {
 		if (!payload || typeof payload !== "object") return;
 		try {
@@ -4137,53 +3724,43 @@ const noteInterrupt = async (
 
 	pi.on("session_shutdown", async () => {
 		shuttingDown = true;
+		agentBusy = false;
+		pendingNotificationIds.clear();
 		// First, before any kill-on-shutdown flip: every pending wait is ending,
 		// and none of them settled, whatever the run status becomes below.
 		for (const end of [...endWaiters]) end();
-		for (const timer of timers.values()) clearTimeout(timer);
-		timers.clear();
-		for (const timer of reapTimers.values()) clearTimeout(timer);
-		reapTimers.clear();
 		// The widget and its ticker are parent-session furniture: both must go when
 		// the session does, or the ticker keeps the event loop alive (local patch 10).
 		stopWidgetTimer();
 		clearWidget();
+		if (activeInspector) {
+			activeInspector.close();
+			activeInspector = null;
+		}
+		suspendedInspector = null;
 		statusStates.clear();
+		currentSessionRunIds.clear();
 		// Per-session scratch: a reload builds a fresh closure, so this is belt and
 		// braces, but it keeps the one piece of in-flight resume state from outliving
 		// the session if the closure is ever reused.
 		reservedResumes.clear();
 		statusUi = undefined;
 		for (const run of runs.values()) {
-			// A blocked child reads the heartbeat to decide whether a parent is there, so
-			// removing it is how shutdown says "nobody is left to answer" (local patch
-			// 23). Its staleness check would notice within seconds regardless; this makes
-			// it the child's very next poll. No timer is involved on either side.
-			if (run.escalation) {
-				await clearEscalationHeartbeat(escalationDir(run.runDir)).catch(() => undefined);
-			}
 			if (killOnShutdown && holdsChild(run.status)) {
 				run.status = "cancelled";
 				run.finishedAt = Date.now();
-				// A killed child has no question left to answer. Leaving it would let a
-				// reload surface a dialog for a run that no longer exists.
-				run.pendingRequest = undefined;
-				run.escalation = undefined;
-				await killTmuxSession(run);
-				// Kill first, then read: the child has stopped writing, but the tokens it
-				// already burned are still its own. Same reason as subagent_cancel.
 				await captureRunUsage(run);
-				// The parent may be parked on this run; a shutdown kill releases it.
 				publishRunSettled(run);
 				notifyWaiters(run);
-				continue;
 			}
-			// An interrupted child is reaped here even though holdsChild says it is
-			// alive: an idle child at an abandoned prompt would otherwise outlive the
-			// parent with no tool left that can reach it. Killing the tmux session
-			// keeps the transcript, so the run stays resumable — exactly like the
-			// auto-reap of a completed run.
-			if (autoReap && isTerminal(run.status)) await killTmuxSession(run);
+		}
+		for (const [id, handle] of [...rpcHandles.entries()]) {
+			rpcHandles.delete(id);
+			const run = runs.get(id);
+			if (run && holdsChild(run.status)) {
+				run.rpcTerminatedOnShutdown = true;
+			}
+			await handle.cancel().catch(() => undefined);
 		}
 		await persist();
 	});
@@ -4216,6 +3793,8 @@ const noteInterrupt = async (
 		role: Type.Optional(Type.String()),
 		tools: Type.Optional(Type.Array(Type.String())),
 		skills: Type.Optional(Type.Array(Type.String())),
+		capabilities: Type.Optional(Type.Array(StringEnum(ALL_CAPABILITIES))),
+		maxTurns: Type.Optional(Type.Integer({ minimum: 1 })),
 		dependsOn: Type.Optional(Type.Array(Type.String())),
 		retries: Type.Optional(Type.Integer({ minimum: 0 })),
 	});
@@ -4224,7 +3803,7 @@ const noteInterrupt = async (
 		name: "subagent",
 		label: "Subagent",
 		description: SUBAGENT_DESCRIPTION,
-		promptSnippet: "Start delegated, non-blocking, tmux-backed Pi subagents (one or a dependency plan)",
+		promptSnippet: "Start delegated, non-blocking, RPC-supervised Pi subagents (one or a dependency plan)",
 		promptGuidelines: [
 			"Wait once via subagent_wait({ id | ids | plan }); interrupt keeps slot, cancel stops.",
 		],
@@ -4240,6 +3819,8 @@ const noteInterrupt = async (
 			role: Type.Optional(Type.String()),
 			tools: Type.Optional(Type.Array(Type.String())),
 			skills: Type.Optional(Type.Array(Type.String())),
+			capabilities: Type.Optional(Type.Array(StringEnum(ALL_CAPABILITIES))),
+			maxTurns: Type.Optional(Type.Integer({ minimum: 1 })),
 			tasks: Type.Optional(Type.Array(stepParameters)),
 			failurePolicy: Type.Optional(StringEnum(["stop", "continue"] as const)),
 			retryLimit: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -4263,7 +3844,9 @@ const noteInterrupt = async (
 					await validateModelSelection(ctx, selectedModel, hasExplicitModelOverride(item.provider, item.model));
 					const role = sanitizeRole(item.role);
 					const tools = sanitizeTools(item.tools);
-					const skills = sanitizeSkills(item.skills);
+					const skills = resolveWorkerSkills(role, item.skills, cwd);
+					const capabilities = sanitizeCapabilities(item.capabilities);
+					const maxTurns = resolveMaxTurns(item.maxTurns, role);
 					specs.push({
 						id: item.id,
 						task: item.task,
@@ -4276,6 +3859,8 @@ const noteInterrupt = async (
 						...(role ? { role } : {}),
 						...(tools ? { tools } : {}),
 						...(skills ? { skills } : {}),
+						...(capabilities ? { capabilities } : {}),
+						maxTurns,
 						dependsOn: item.dependsOn,
 						retries: item.retries,
 					});
@@ -4334,6 +3919,8 @@ const noteInterrupt = async (
 				role: params.role,
 				tools: params.tools,
 				skills: params.skills,
+				capabilities: params.capabilities,
+				maxTurns: params.maxTurns,
 			});
 			const id = run.id;
 
@@ -4343,9 +3930,7 @@ const noteInterrupt = async (
 					? `Subagent ${id} queued (${activeCount()}/${maxConcurrent} active; an interrupted run counts as active until it is cancelled).`
 					: `Subagent ${id} started.`,
 				`Model: ${run.provider}/${run.model} (${run.thinking})`,
-				`tmux: ${run.tmuxSession}`,
 				`Attach: ${run.attachCommand}`,
-				`Capture: ${run.captureCommand}`,
 				`Wait: call subagent_wait({ id: "${id}" }) once to collect the result`,
 			].join("\n");
 			return { content: [{ type: "text", text }], details: run };
@@ -4365,53 +3950,17 @@ const noteInterrupt = async (
 			const description = tool?.description ?? SUBAGENT_DESCRIPTION;
 			return {
 				descriptions: {
-					subagent: `${description} The other subagent tools (subagent_wait, subagent_status, subagent_answer, subagent_cancel, subagent_interrupt, subagent_resume, subagent_clean) are not declared while \`codemode\` or \`tool_search\` is active: reach them with tool_search, or tools.<name>(...) in a codemode script.`,
+					subagent: `${description} The other subagent tools (subagent_wait, subagent_status, subagent_cancel, subagent_interrupt, subagent_resume, subagent_clean) are not declared while \`codemode\` or \`tool_search\` is active: reach them with tool_search, or tools.<name>(...) in a codemode script.`,
 				},
 			};
 		},
 
 		renderCall(args, theme) {
-			if (Array.isArray(args.tasks)) {
-				const steps = args.tasks as { dependsOn?: string[] }[];
-				let text =
-					theme.fg("toolTitle", theme.bold("subagent plan ")) + theme.fg("dim", `${steps.length} step(s)`);
-				const edges = steps.reduce((count, step) => count + (step.dependsOn?.length ?? 0), 0);
-				if (edges > 0) text += theme.fg("muted", ` · ${edges} dependency edge(s)`);
-				if (args.failurePolicy) text += theme.fg("muted", ` · ${args.failurePolicy}`);
-				return new Text(text, 0, 0);
-			}
-			const task = args.task?.trim() || "...";
-			const firstLine = task.split("\n", 1)[0] ?? task;
-			const preview = firstLine.length > 100 ? `${firstLine.slice(0, 100)}…` : firstLine;
-			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("dim", preview);
-			const overrides = [args.provider, args.model, args.thinking].filter(Boolean);
-			if (overrides.length > 0) text += `\n  ${theme.fg("muted", overrides.join(" · "))}`;
-			return new Text(text, 0, 0);
+			return renderLifecycleCall("subagent", args as Record<string, unknown>, theme);
 		},
 
-		renderResult(result, _options, theme) {
-			const details = result.details as (RunRecord & { plan?: PlanRecord; runs?: RunRecord[] }) | undefined;
-			if (details?.plan) {
-				const plan = details.plan;
-				let text = `${theme.fg("warning", "●")} ${theme.fg("toolTitle", theme.bold(`plan ${plan.id}`))}`;
-				text += theme.fg("muted", ` · ${plan.status} · ${plan.policy}`);
-				for (const step of plan.steps) {
-					const runId = step.runIds.at(-1) ?? "(pending)";
-					const attempt = step.attempts > 1 ? ` · attempt ${step.attempts}/${step.retries + 1}` : "";
-					text += `\n  ${step.id} ${runId} ${step.status}${attempt}`;
-				}
-				return new Text(text, 0, 0);
-			}
-			const run = details as RunRecord | undefined;
-			if (!run) {
-				const content = result.content.find((part) => part.type === "text");
-				return new Text(content?.type === "text" ? content.text : "(no output)", 0, 0);
-			}
-			let text = `${theme.fg("warning", "●")} ${theme.fg("toolTitle", theme.bold(run.tmuxSession))}`;
-			text += theme.fg("muted", ` · ${run.status}`);
-			text += `\n  ${theme.fg("accent", run.attachCommand)}`;
-			text += `\n  ${theme.fg("dim", `${run.provider}/${run.model} (${run.thinking})`)}`;
-			return new Text(text, 0, 0);
+		renderResult(result, options, theme) {
+			return renderLifecycleResult(result, options, theme);
 		},
 	});
 
@@ -4423,13 +3972,15 @@ const noteInterrupt = async (
 			name: "subagent_wait",
 			label: "Subagent Wait",
 			description:
-				"subagent_wait blocks once for run(s) or a plan to settle (use instead of polling subagent_status). Returns report-first summary, or state+pane on timeout.",
+				"subagent_wait blocks once for run(s) or a plan to settle (use instead of polling subagent_status). Pass a larger timeoutMs (e.g. 1800000) for long builds or deploys. Returns report-first summary, or state+pane on timeout.",
 			promptSnippet: "Wait once for a subagent run or a whole plan to settle and collect its result",
 			parameters: Type.Object({
 				id: Type.Optional(Type.String({ description: "Run id." })),
 				plan: Type.Optional(Type.String({ description: "Plan id (all waves)." })),
 				ids: Type.Optional(Type.Array(Type.String(), { description: "Run ids." })),
-				timeoutMs: Type.Optional(Type.Number({ description: "Default 600000." })),
+				timeoutMs: Type.Optional(
+					Type.Number({ description: "Default 600000; pass a larger timeoutMs (e.g. 1800000) for long builds or deploys." }),
+				),
 				includeOutput: Type.Optional(Type.Boolean()),
 				includePane: Type.Optional(Type.Boolean()),
 			}),
@@ -4441,18 +3992,41 @@ const noteInterrupt = async (
 					throw new Error("subagent_wait takes either id or ids, not both — or plan on its own.");
 				}
 				const timeoutMs = resolveWaitTimeout(params.timeoutMs);
+				const nextTimeoutMs = timeoutMs < 1_800_000 ? 1_800_000 : Math.min(timeoutMs * 2, 2_147_483_647);
 				const includeOutput = params.includeOutput ?? false;
 				if (params.plan !== undefined) {
 					const id = params.plan.trim();
 					const plan = plans.get(id);
 					if (!plan) throw new Error(`Unknown subagent plan: ${id}`);
 					const { timedOut, ended } = await waitForPlanSettled(plan, timeoutMs, signal);
+					let consumedAny = false;
+					for (const run of runs.values()) {
+						if (run.planId === plan.id && consumeSettledRun(run)) consumedAny = true;
+					}
+					if (consumedAny) {
+						await persist();
+						refreshStatusWidget();
+					}
 					const pending = plan.steps.filter((step) => step.status === "running" || step.status === "pending").length;
+					const elapsedText = formatDuration(plan.createdAt) ?? "0s";
+					const liveStepPhases = plan.steps
+						.filter((step) => step.status === "running" || step.status === "pending")
+						.map((step) => {
+							const runId = step.runIds.at(-1);
+							const stepRun = runId ? runs.get(runId) : undefined;
+							const phase =
+								(stepRun && holdsChild(stepRun.status) ? formatActivity(stepRun.activity) : undefined) ??
+								stepRun?.status ??
+								step.status;
+							const turnCount = stepRun?.activity?.turns ?? stepRun?.usage?.turns ?? 0;
+							return `${step.id}: ${phase} (turn ${turnCount})`;
+						})
+						.join(", ");
 					const lines = [
 						ended
 							? `Session ended before plan ${id} finished (status: ${plan.status}, ${pending} step(s) still live). The plan is persisted: reload this session and it resumes at the first unfinished step.`
 							: timedOut
-								? `Plan ${id} did not finish within ${timeoutMs}ms (status: ${plan.status}, ${pending} step(s) still live). It keeps running; wait again, or inspect it with subagent_status({ id: "${id}" }).`
+								? `Plan ${id} did not finish within ${timeoutMs}ms (status: ${plan.status}, elapsed: ${elapsedText}, ${pending} step(s) still live${liveStepPhases ? `: ${liveStepPhases}` : ""}). It keeps running; to keep waiting, call subagent_wait({ plan: "${id}", timeoutMs: ${nextTimeoutMs} }), or inspect it with subagent_status({ id: "${id}" }).`
 								: `Plan ${id} finished: ${plan.status}.`,
 						"",
 						planSummary(plan, runs),
@@ -4470,21 +4044,31 @@ const noteInterrupt = async (
 							);
 						}
 					}
-					return { content: [{ type: "text", text: lines.join("\n") }], details: { plan, timedOut, ended, status: plan.status } };
+					return {
+						content: [{ type: "text", text: lines.join("\n") }],
+						details: { plan, runs: collectPlanRuns(plan), timedOut, ended, status: plan.status },
+					};
 				}
 				if (params.id !== undefined) {
 					const id = params.id.trim();
 					const run = runs.get(id);
 					if (!run) throw new Error(`Unknown subagent run: ${id}`);
 					const { timedOut, ended } = await waitForRunsSettled([run], timeoutMs, signal);
+					if (consumeSettledRun(run)) {
+						await persist();
+						refreshStatusWidget();
+					}
 					const summary = runSummary(run, {
 						pane: params.includePane ?? showsPane(run.status),
 						output: includeOutput,
 					});
+					const elapsedText = formatDuration(run.startedAt ?? run.createdAt) ?? "0s";
+					const livePhase = (holdsChild(run.status) ? formatActivity(run.activity) : undefined) ?? run.status;
+					const turnCount = run.activity?.turns ?? run.usage?.turns ?? 0;
 					const text = ended
 						? `Session ended before subagent ${id.slice(0, 8)} settled (status: ${run.status}). The run was not completed; its transcript is preserved.\n\n${summary}`
 						: timedOut
-							? `Subagent ${id.slice(0, 8)} did not settle within ${timeoutMs}ms (status: ${run.status}).\n\n${summary}`
+							? `Subagent ${id.slice(0, 8)} did not settle within ${timeoutMs}ms (status: ${run.status}) — elapsed: ${elapsedText}, turn ${turnCount}, phase: ${livePhase}. To keep waiting, call subagent_wait({ id: "${id}", timeoutMs: ${nextTimeoutMs} }).\n\n${summary}`
 							: summary;
 					return { content: [{ type: "text", text }], details: { runs: [run], timedOut, ended } };
 				}
@@ -4503,12 +4087,28 @@ const noteInterrupt = async (
 						targets.push(run);
 					}
 					const { timedOut, ended } = await waitForRunsSettled(targets, timeoutMs, signal);
+					let consumedAny = false;
+					for (const run of targets) {
+						if (consumeSettledRun(run)) consumedAny = true;
+					}
+					if (consumedAny) {
+						await persist();
+						refreshStatusWidget();
+					}
 					const pendingRuns = targets.filter((run) => !isTerminal(run.status));
+					const pendingDetails = pendingRuns
+						.map((run) => {
+							const elapsedText = formatDuration(run.startedAt ?? run.createdAt) ?? "0s";
+							const phase = (holdsChild(run.status) ? formatActivity(run.activity) : undefined) ?? run.status;
+							const turnCount = run.activity?.turns ?? run.usage?.turns ?? 0;
+							return `${run.id.slice(0, 8)}: ${phase}, turn ${turnCount}, elapsed ${elapsedText}`;
+						})
+						.join("; ");
 					const lines = [
 						ended
 							? `Session ended before all runs settled: ${targets.length - pendingRuns.length} of ${targets.length} settled, ${pendingRuns.length} still ${pendingRuns.map((run) => run.status).join(", ")}. Not completed; the transcript is preserved.`
 							: timedOut
-								? `Timed out after ${timeoutMs}ms: ${targets.length - pendingRuns.length} of ${targets.length} run(s) settled, ${pendingRuns.length} still ${pendingRuns.map((run) => run.status).join(", ")}.`
+								? `Timed out after ${timeoutMs}ms: ${targets.length - pendingRuns.length} of ${targets.length} run(s) settled, ${pendingRuns.length} still ${pendingRuns.map((run) => run.status).join(", ")} (${pendingDetails}). To keep waiting, call subagent_wait({ ids: ${JSON.stringify(pendingRuns.map((r) => r.id))}, timeoutMs: ${nextTimeoutMs} }).`
 								: `All ${targets.length} run(s) settled.`,
 					];
 					for (const run of targets) {
@@ -4526,6 +4126,12 @@ const noteInterrupt = async (
 					return { content: [{ type: "text", text: lines.join("\n") }], details: { runs: targets, timedOut, ended } };
 				}
 				throw new Error("subagent_wait needs an id or a list of ids, or plan.");
+			},
+			renderCall(args, theme) {
+				return renderLifecycleCall("subagent_wait", args as Record<string, unknown>, theme);
+			},
+			renderResult(result, options, theme) {
+				return renderLifecycleResult(result, options, theme);
 			},
 		},
 
@@ -4551,6 +4157,10 @@ const noteInterrupt = async (
 				if (params.id) {
 					const run = runs.get(params.id.trim());
 					if (run) {
+						if (consumeSettledRun(run)) {
+							await persist();
+							refreshStatusWidget();
+						}
 						return {
 							content: [
 								{
@@ -4569,6 +4179,16 @@ const noteInterrupt = async (
 					// exactly the status this ticket is about.
 					const plan = plans.get(params.id.trim());
 					if (plan) {
+						let consumedAny = false;
+						for (const step of plan.steps) {
+							const runId = step.runIds.at(-1);
+							const stepRun = runId ? runs.get(runId) : undefined;
+							if (stepRun && consumeSettledRun(stepRun)) consumedAny = true;
+						}
+						if (consumedAny) {
+							await persist();
+							refreshStatusWidget();
+						}
 						const lines = [planSummary(plan, runs)];
 						if (includeOutput || params.includePane === true) {
 							for (const step of plan.steps) {
@@ -4585,7 +4205,7 @@ const noteInterrupt = async (
 								}
 							}
 						}
-						return { content: [{ type: "text", text: lines.join("\n") }], details: { plan } };
+						return { content: [{ type: "text", text: lines.join("\n") }], details: { plan, runs: collectPlanRuns(plan) } };
 					}
 					throw new Error(`Unknown subagent run or plan: ${params.id}`);
 				}
@@ -4651,140 +4271,11 @@ const noteInterrupt = async (
 				});
 				return { content: [{ type: "text", text }], details: { runs: runsArray, plans: plansArray } };
 			},
-		},
-
-		{
-			name: "subagent_answer",
-			label: "Subagent Answer",
-			description:
-				"Answer a blocked subagent question (human UI confirm required; refuses without UI).",
-			promptSnippet: "Answer a subagent's blocking question, after a human confirms it",
-			parameters: Type.Object({
-				id: Type.String({ description: "Request id." }),
-				answer: Type.String({ description: "Confirmed answer." }),
-			}),
-
-			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-				await ensureSessionPaths(ctx);
-				const requestId = params.id.trim();
-				const answer = params.answer.trim();
-				if (!answer) throw new Error("subagent_answer needs a non-empty answer.");
-
-				let target: { run: RunRecord; pending: PendingQuestion } | undefined;
-				for (const run of runs.values()) {
-					if (run.pendingRequest?.id === requestId) {
-						target = { run, pending: run.pendingRequest };
-						break;
-					}
-				}
-				if (!target) {
-					throw new Error(
-						`No subagent question with id ${requestId} is waiting for an answer. ` +
-							`The question may already be answered or expired; subagent_status lists runs and says which one is blocked.`,
-					);
-				}
-				const { run, pending } = target;
-				if (run.status !== "running") {
-					// The child is gone (cancelled, interrupted, settled): a confirm dialog for
-					// it would collect an answer nobody can receive. Clear the stale record.
-					run.pendingRequest = undefined;
-					await persist();
-					refreshStatusWidget();
-					throw new Error(
-						`The run asking question ${requestId} is ${run.status}, so there is no child left to answer. ` +
-							`The question was cleared; the run's own record says how it ended.`,
-					);
-				}
-				if (pending.deadlineAt <= Date.now()) {
-					// The child's clock has already expired the wait, so a reply now would
-					// arrive after it gave up — or worse, be read by a later tool call that
-					// reused the id. Clear it and report the expiry.
-					run.pendingRequest = undefined;
-					await persist();
-					refreshStatusWidget();
-					throw new Error(
-						`The question (${requestId}) passed its deadline at ${new Date(pending.deadlineAt).toISOString()}. ` +
-							`It was not delivered and the child was told the answer failed; the child reports the blocker and stops.`,
-					);
-				}
-				if (!ctx.hasUI) {
-					// The deliberate refusal (R14): a decision comes from a human or from
-					// nobody. Answering it from the model would be the failure this feature
-					// exists to prevent, so the tool fails loudly instead and the child times
-					// out and reports the blocker.
-					throw new Error(
-						`subagent_answer needs a human to confirm a decision, and this session has no UI (mode "${ctx.mode}"). ` +
-							`The answer was NOT sent. The child waits until ${new Date(pending.deadlineAt).toISOString()}, then reports the blocker and stops. ` +
-							`Answer a decision in a TUI or RPC session; never answer one on the child's behalf.`,
-					);
-				}
-
-				const question = [pending.text];
-				if (pending.options && pending.options.length > 0) question.push("", `Proposed answers: ${pending.options.join(" / ")}`);
-				const confirmed = await ctx.ui.confirm(
-					`Send this answer to subagent ${run.id.slice(0, 8)}?`,
-					[
-						`The child is blocked on: ${pending.text}`,
-						"",
-						`Proposed answer: ${answer}`,
-						"",
-						"The child receives this as its tool result and continues. Only you can decide it; the model cannot.",
-					].join("\n"),
-				);
-				if (!confirmed) {
-					return {
-						content: [
-							{
-								type: "text",
-								text:
-									`Not sent: the human declined to confirm this answer. The question (${requestId}) is still pending until ` +
-									`${new Date(pending.deadlineAt).toISOString()}; ask them what to answer, or stop and report that the decision is open.`,
-							},
-						],
-						details: run,
-					};
-				}
-
-				// The dialog can be open arbitrarily long, so the deadline is re-checked AFTER
-				// it: writing a reply the child has already stopped waiting for would leave an
-				// orphan file and make "a late answer is never written" false.
-				if (pending.deadlineAt <= Date.now()) {
-					run.pendingRequest = undefined;
-					await persist();
-					refreshStatusWidget();
-					throw new Error(
-						`The question (${requestId}) passed its deadline while the confirmation was open. ` +
-							`It was not delivered; the child reports the blocker and stops.`,
-					);
-				}
-				try {
-					await writeEscalationReply(escalationDir(run.runDir), {
-						version: ESCALATION_VERSION,
-						id: pending.id,
-						runId: run.id,
-						answer,
-						answeredAt: Date.now(),
-					});
-				} catch (error) {
-					throw new Error(
-						`The confirmed answer could not be delivered to subagent ${run.id}: ${error instanceof Error ? error.message : String(error)}. ` +
-							`The question is still pending until ${new Date(pending.deadlineAt).toISOString()}.`,
-					);
-				}
-				run.pendingRequest = undefined;
-				await persist();
-				refreshStatusWidget();
-				return {
-					content: [
-						{
-							type: "text",
-							text:
-								`Answer delivered to subagent ${run.id}. The child received it as its tool result and continues in the same turn. ` +
-								`Collect the run with subagent_wait({ id: "${run.id}" }) or inspect it with subagent_status({ id: "${run.id}" }).`,
-						},
-					],
-					details: run,
-				};
+			renderCall(args, theme) {
+				return renderLifecycleCall("subagent_status", args as Record<string, unknown>, theme);
+			},
+			renderResult(result, options, theme) {
+				return renderLifecycleResult(result, options, theme);
 			},
 		},
 
@@ -4792,7 +4283,7 @@ const noteInterrupt = async (
 			name: "subagent_cancel",
 			label: "Subagent Cancel",
 			description:
-				"Cancel a run (kills tmux) or plan by id (`continue` cancels dependents; `stop` halts plan).",
+				"Cancel an RPC subagent run or plan by id (`continue` cancels dependents; `stop` halts plan).",
 			promptSnippet: "Cancel a running non-blocking subagent or a whole plan",
 			parameters: Type.Object({
 				id: Type.String({ description: "Run or plan id." }),
@@ -4806,7 +4297,10 @@ const noteInterrupt = async (
 				if (plan) {
 					const cancelled = cancelPlan(plan, "Cancelled: the plan was cancelled by subagent_cancel.");
 					if (!cancelled.changed) {
-						return { content: [{ type: "text", text: `Plan ${id} is already ${plan.status}.` }], details: { plan } };
+						return {
+							content: [{ type: "text", text: `Plan ${id} is already ${plan.status}.` }],
+							details: { plan, runs: collectPlanRuns(plan) },
+						};
 					}
 					const dropped = cancelled.cancelled.filter((stepId) => !cancelled.live.includes(stepId));
 					const kept = plan.steps.filter((step) => step.status === "completed" || step.status === "failed").map((step) => step.id);
@@ -4832,7 +4326,7 @@ const noteInterrupt = async (
 						`  not started, cancelled: ${dropped.join(", ") || "none"}`,
 						`  kept with their records: ${kept.join(", ") || "none"}`,
 					];
-					return { content: [{ type: "text", text: lines.join("\n") }], details: { plan, runs: cancelledRuns } };
+					return { content: [{ type: "text", text: lines.join("\n") }], details: { plan, runs: collectPlanRuns(plan) } };
 				}
 
 				const run = runs.get(id);
@@ -4863,13 +4357,19 @@ const noteInterrupt = async (
 				}
 				return { content: [{ type: "text", text: lines.join("\n") }], details: run };
 			},
+			renderCall(args, theme) {
+				return renderLifecycleCall("subagent_cancel", args as Record<string, unknown>, theme);
+			},
+			renderResult(result, options, theme) {
+				return renderLifecycleResult(result, options, theme);
+			},
 		},
 
 		{
 			name: "subagent_interrupt",
 			label: "Subagent Interrupt",
 			description:
-				"Send Escape to abort a turn, keeping child/tmux/transcript (holds slot until subagent_cancel).",
+				"Send an RPC abort to stop the current turn while keeping the child/transcript alive (holds slot until subagent_cancel).",
 			promptSnippet: "Abort a running subagent's turn while keeping the child alive",
 			parameters: Type.Object({
 				id: Type.String({ description: "Run id." }),
@@ -4887,89 +4387,48 @@ const noteInterrupt = async (
 					);
 				}
 				// isTerminal && !holdsChild: a completed, failed or cancelled run has no
-				// child left to steer. An interrupted one does, so Escape is sent again
-				// (the child may have been typed into and started working again).
+				// child left to steer. An interrupted one does, so abort can be sent again
+				// (the child may have been steered and started working again).
 				if (isTerminal(run.status) && !holdsChild(run.status)) {
 					return { content: [{ type: "text", text: `Subagent ${id} is already ${run.status}.` }], details: run };
 				}
 
-				// A second Escape within the double-escape window is not a second abort:
-				// on an idle child pi treats two Escapes inside 500ms as the "double
-				// escape action" and opens the tree selector (settings-manager.js
-				// getDoubleEscapeAction defaults to "tree"), which blocks the child's
-				// prompt without touching the turn.
-				const lastRequest = run.interruptRequestedAt ?? 0;
-				if (Date.now() - lastRequest < DOUBLE_ESCAPE_WINDOW_MS) {
-					return {
-						content: [
-							{
-								type: "text",
-								text:
-									`An interrupt for subagent ${id} was sent ${Math.round((Date.now() - lastRequest) / 100) * 100}ms ago and has not been confirmed yet; ` +
-									`sending another Escape now would be read by the child as a double escape and open its tree selector. ` +
-									`Check subagent_status first.`,
-							},
-						],
-						details: run,
-					};
-				}
-
-				// The marker file is never deleted, so the confirmation poll must ignore
-				// anything already accounted for before this Escape.
 				const baseline = { interrupts: run.interrupts ?? 0, at: run.interruptedAt ?? 0 };
 
 				run.interruptRequestedAt = Date.now();
 				await persist();
 
-				// Escape, never C-c: `app.clear` is C-c and pressing it twice within
-				// 500ms quits the child, which would throw the transcript away. `-l`
-				// would send the literal word instead of the key, and a second
-				// `send-keys Enter` would submit whatever the child had typed.
-				const sent = await pi.exec("tmux", tmuxArgs("send-keys", "-t", run.tmuxTarget, "Escape"), {
-					timeout: TMUX_EXEC_TIMEOUT_MS,
-				});
-				if (sent.code !== 0) {
-					run.interruptRequestedAt = undefined;
-					await persist();
-					throw new Error(sent.stderr.trim() || `Failed to send Escape to subagent ${id}.`);
-				}
-
-				// Escape is asynchronous: the child has to abort its provider stream and
-				// settle before it can write the marker. Give it a moment to confirm so
-				// the caller gets a definitive answer, then fall back to "requested" and
-				// let subagent_status observe the marker later. A cancelled tool call is
-				// reported the same way rather than thrown: the key was already sent, and
-				// the tool's own cancellation says nothing about whether it landed.
-				const outcome = await awaitInterruptMarker(run, baseline, interruptConfirmMs, signal);
-
-				// No plan hook here, deliberately. A plan step is settled by the finaliser,
-				// by `subagent_cancel` and by load reconciliation — not by an interrupt,
-				// because an interrupted child is still alive with the watcher still
-				// polling: the step stays `running` and can still settle from a later
-				// result. It is the cancel that eventually releases that child, and that
-				// is the call which settles the step.
-				const lines =
-					outcome.state === "confirmed"
-						? [
-								`Subagent ${id} interrupted.`,
-								"The child aborted its current turn and is idle at its prompt; its session file is intact.",
-								`Next: attach (${run.attachCommand}) to steer it, or subagent_cancel to stop it. It still holds its concurrency slot until then.`,
-							]
-						: outcome.state === "superseded"
+				const rpcHandle = rpcHandles.get(run.id);
+				if (rpcHandle) {
+					await rpcHandle.interrupt();
+					const deadline = Date.now() + interruptConfirmMs;
+					const interruptConfirmed = (): boolean =>
+						(run.interrupts ?? 0) > baseline.interrupts || (run.interruptedAt ?? 0) > baseline.at;
+					while (Date.now() < deadline) {
+						if (interruptConfirmed() || (isTerminal(run.status) && !holdsChild(run.status))) break;
+						if (signal?.aborted) break;
+						await abortableDelay(Math.min(INTERRUPT_POLL_MS, Math.max(10, deadline - Date.now())), signal);
+					}
+					const lines =
+						run.status === "interrupted" && interruptConfirmed()
 							? [
-									`Escape sent to subagent ${id}, but the run had already reached ${outcome.runStatus} when the abort was reported, so the interrupt did not change its status.`,
-									`The run is ${outcome.runStatus}; inspect it with subagent_status({ id: "${id}" }).`,
-								]
-							: outcome.state === "stale"
-							? [
-									`Escape sent to subagent ${id}, but no new interrupt was reported: the only marker present is the one from the previous interrupt${outcome.marker.interruptedAt ? ` at ${new Date(outcome.marker.interruptedAt).toISOString()}` : ""}.`,
-									"The child either was idle (Escape does nothing then) or has not aborted yet. Attach to see, and use subagent_cancel to stop it.",
+									`Subagent ${id} interrupted.`,
+									"The child aborted its current turn and is idle; its session file is intact.",
+									`Next: subagent_cancel to stop it, or steer it via RPC. It still holds its concurrency slot until then.`,
 								]
 							: [
-									`Escape sent to subagent ${id}, but it did not confirm an interrupt within ${formatConfirmWindow(interruptConfirmMs)} (status is still ${run.status})${outcome.aborted ? ", and this tool call was cancelled" : ""}.`,
-									`The child was probably already idle — Escape does nothing while it waits at its prompt — or it is stuck somewhere Escape does not reach. Attach with ${run.attachCommand} to look, and use subagent_cancel to stop it.`,
+									`Interrupt requested for subagent ${id} (current status: ${run.status}).`,
 								];
-				return { content: [{ type: "text", text: lines.join("\n") }], details: run };
+					return { content: [{ type: "text", text: lines.join("\n") }], details: run };
+				}
+
+				return { content: [{ type: "text", text: `Subagent ${id} has no live RPC process.` }], details: run };
+			},
+			renderCall(args, theme) {
+				return renderLifecycleCall("subagent_interrupt", args as Record<string, unknown>, theme);
+			},
+			renderResult(result, options, theme) {
+				return renderLifecycleResult(result, options, theme);
 			},
 		},
 
@@ -4977,11 +4436,12 @@ const noteInterrupt = async (
 			name: "subagent_resume",
 			label: "Subagent Resume",
 			description:
-				"Continue a finished/cancelled subagent transcript (refused while live or interrupted).",
-			promptSnippet: "Continue a finished subagent conversation with a follow-up message",
+				"Continue a finished/cancelled subagent transcript, or deliver a follow-up/steer to a live RPC worker when mode is set.",
+			promptSnippet: "Continue a finished subagent conversation or message a live RPC worker",
 			parameters: Type.Object({
 				id: Type.String({ description: "Run id." }),
 				message: Type.String({ description: "Follow-up prompt." }),
+				mode: Type.Optional(StringEnum(["follow_up", "steer"] as const)),
 			}),
 
 			async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -4990,20 +4450,44 @@ const noteInterrupt = async (
 				if (!message) throw new Error("Resume message must not be empty.");
 				const previous = runs.get(params.id.trim());
 				if (!previous) throw new Error(`Unknown subagent run: ${params.id.trim()}`);
-				// holdsChild, not !isTerminal. Resume opens a SECOND pi process on the
-				// transcript, so it is only safe once the first one is gone: an
-				// interrupted run still has a live child holding that file open, and two
-				// appenders interleave branches and scramble usage baselines. That is
-				// exactly the trap the guard below protects against for two resumes, and
-				// it is why an interrupted run is steered by attaching, not by resuming.
 				if (holdsChild(previous.status)) {
+					if (params.mode === "follow_up") {
+						const sent = await followUpRun(previous.id, message);
+						if (!sent) {
+							throw new Error(`Subagent ${previous.id} (${previous.status}) does not have an active RPC worker.`);
+						}
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Sent follow-up message to live subagent ${previous.id} (${previous.status}).`,
+								},
+							],
+							details: previous,
+						};
+					}
+					if (params.mode === "steer") {
+						const sent = await steerRun(previous.id, message);
+						if (!sent) {
+							throw new Error(`Subagent ${previous.id} (${previous.status}) does not have an active RPC worker.`);
+						}
+						return {
+							content: [
+								{
+									type: "text",
+									text: `Sent steer message to live subagent ${previous.id} (${previous.status}).`,
+								},
+							],
+							details: previous,
+						};
+					}
 					return {
 						content: [
 							{
 								type: "text",
 								text:
 									`Subagent ${previous.id} still has a live child (${previous.status}); a second pi process would append to the same transcript. ` +
-									`Attach (${previous.attachCommand}) and type the follow-up there, or subagent_cancel the run first and then resume it.`,
+									`Attach (${previous.attachCommand}) and type the follow-up there, or pass mode: "follow_up" | "steer", or subagent_cancel the run first and then resume it.`,
 							},
 						],
 						details: previous,
@@ -5058,10 +4542,10 @@ const noteInterrupt = async (
 						tmuxSession,
 						tmuxTarget: `${tmuxSession}:0.0`,
 						attachCommand: "",
-						captureCommand: "",
 						runDir,
 						resultPath: path.join(runDir, "result.json"),
 						status: "queued",
+						deliveryState: "unconsumed",
 						createdAt: Date.now(),
 						startedAt: undefined,
 						finishedAt: undefined,
@@ -5085,8 +4569,6 @@ const noteInterrupt = async (
 						// A pending question belongs to the attempt that asked it: this attempt
 						// gets a fresh channel, so inheriting one would report a blocked run that
 						// is not blocked and point subagent_answer at a dead request.
-						pendingRequest: undefined,
-						escalation: true,
 						mode: "resume",
 						resumeOf: previous.id,
 						attempt: (previous.attempt ?? 1) + 1,
@@ -5094,7 +4576,7 @@ const noteInterrupt = async (
 						stepId: undefined,
 						sessionFile,
 					};
-					updateTmuxCommands(run);
+					updateAttachCommand(run);
 
 					await mkdir(runDir, { recursive: true, mode: 0o700 });
 					await mkdir(path.join(runDir, "session"), { recursive: true, mode: 0o700 });
@@ -5120,14 +4602,20 @@ const noteInterrupt = async (
 					reservedResumes.delete(sessionFile);
 				}
 			},
+			renderCall(args, theme) {
+				return renderLifecycleCall("subagent_resume", args as Record<string, unknown>, theme);
+			},
+			renderResult(result, options, theme) {
+				return renderLifecycleResult(result, options, theme);
+			},
 		},
 
 		{
 			name: "subagent_clean",
 			label: "Subagent Clean",
 			description:
-				"Kill finished tmux sessions and optionally delete run dirs.",
-			promptSnippet: "Clean up finished subagent tmux sessions and run directories",
+				"Clean up settled subagent runs and optionally delete run dirs.",
+			promptSnippet: "Clean up settled subagent runs and run directories",
 			parameters: Type.Object({
 				all_sessions: Type.Optional(Type.Boolean()),
 				delete_files: Type.Optional(Type.Boolean()),
@@ -5197,14 +4685,11 @@ const noteInterrupt = async (
 						skipped++;
 						continue;
 					}
-					updateTmuxCommands(run);
-					await killTmuxSession(run);
 					killed++;
 					if (deleteFiles && run.runDir) {
-						// Auto-reap only kills tmux, so the transcript normally
-						// outlives the run and stays resumable. Deleting the run dir
-						// destroys it, so say so rather than losing a conversation
-						// the user may still want to resume.
+						// Normally the transcript outlives the run and stays resumable.
+						// Deleting the run dir destroys it, so say so rather than losing
+						// a conversation the user may still want to resume.
 						if (run.sessionFile && existsSync(run.sessionFile) && isSameOrDescendant(run.runDir, run.sessionFile)) {
 							deletedTranscripts++;
 						}
@@ -5239,7 +4724,7 @@ const noteInterrupt = async (
 						}
 					}
 				}
-				const summary = [`Cleaned ${killed} tmux session(s), deleted ${deleted} run dir(s), skipped ${skipped}.`];
+				const summary = [`Cleaned ${killed} settled run(s), deleted ${deleted} run dir(s), skipped ${skipped}.`];
 				if (deleteFiles && deletedTranscripts > 0) {
 					summary.push(
 						`Also deleted ${deletedTranscripts} child session transcript(s); those runs can no longer be resumed.`,
@@ -5257,6 +4742,7 @@ const noteInterrupt = async (
 			},
 		},
 	];
+	};
 }
 
 // Internals exposed for unit tests. See local patch 9 in the header comment.
@@ -5264,17 +4750,12 @@ const noteInterrupt = async (
 export const __test__ = {
 	abortableDelay,
 	attachFlagValue,
-	createChildActivityTracker,
-	findLastAssistant,
 	formatDuration,
 	holdsChild,
-	isMissingTmuxTarget,
+	isReadOnlySubagentRole,
 	isSameOrDescendant,
-	markerIsNewerThan,
 	isTerminal,
 	listRow,
-	observationFromRead,
-	openSubagentPanel,
 	readBooleanEnv,
 	readIntEnv,
 	readNonNegativeIntEnv,
@@ -5283,19 +4764,14 @@ export const __test__ = {
 	resolveWaitTimeout,
 	runDirOwnsLiveTranscript,
 	runSummary,
-	setPanelLauncher: (launcher?: PanelLauncher): void => {
-		panelLauncher = launcher ?? defaultPanelLauncher;
-	},
 	shellQuote,
 	startRepeatingRefresh,
 	statusDetail,
 	showsPane,
 	textFromAssistant,
 	tmuxSessionName,
-	tmuxSocketPath,
-	trimPane,
 	truncateToolText,
-	updateTmuxCommands,
+	updateAttachCommand,
 	validateCwd,
 	writeJsonAtomic,
 };

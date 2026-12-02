@@ -5,8 +5,8 @@ import * as path from "node:path";
 import { getAgentDir, getPackageDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Usage } from "@earendil-works/pi-ai";
 
-import { buildAttachCommand, buildEscapeBindArgs, buildPanelLaunch } from "../subagent/panel.ts";
-import { currentTmuxPointer, defaultPanelLauncher, resolvePaneClient, type PanelLauncher } from "../subagent/popup.ts";
+import { buildAttachCommand, buildEscapeBindArgs, buildPanelLaunch } from "./panel.ts";
+import { currentTmuxPointer, defaultPanelLauncher, resolvePaneClient, type PanelLauncher } from "./popup.ts";
 
 // Kept exported: `BtwDeps.launch` and `__test__.setPanelLauncher` name this type,
 // so a typed consumer of this entry point should not have to reach into the
@@ -777,9 +777,10 @@ export default function btwExtension(pi: ExtensionAPI): void {
 			// moved it away from pi-tui's default.
 			codeBlockIndent: settings.markdown?.codeBlockIndent,
 			// The main loop forwards these so the provider maps thinking
-			// identically; see request.ts. (Attribution needs no setting
-			// since pi 1.7.0: the identity pi attaches is unconditional, so
-			// request.ts mirrors its headers unconditionally too.)
+			// identically; see request.ts. (For `dbx` providers,
+			// `providerSessionHeaders` in request.ts returns `{}` because
+			// `dbx` relies on `sessionId` in `streamSimple` options rather
+			// than custom provider headers.)
 			thinkingBudgets: settings.thinkingBudgets,
 			thinkingLevel: pi.getThinkingLevel(),
 		};

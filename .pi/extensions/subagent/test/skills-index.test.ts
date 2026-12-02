@@ -3,8 +3,7 @@
 // These assertions are that guard: render the block from the skills on disk and
 // compare it with the README, then check the facts the section claims.
 //
-// Risk covered: a new skill that never appears in the README (that is how
-// `add-model` went missing for weeks), a description rewritten only in the
+// Risk covered: a new skill that never appears in the README, a description rewritten only in the
 // frontmatter, a skill that silently changes invocation class by gaining or
 // losing `disable-model-invocation`, and a table that lists a skill twice.
 

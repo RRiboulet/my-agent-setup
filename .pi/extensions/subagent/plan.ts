@@ -90,6 +90,8 @@ export interface PlanStepSpec {
 	role?: string;
 	tools?: string[];
 	skills?: string[];
+	capabilities?: string[];
+	maxTurns?: number;
 	dependsOn?: string[];
 	/** Retries allowed AFTER the first attempt. `0` means one attempt total. */
 	retries?: number;
@@ -114,6 +116,8 @@ export interface PlanStepState {
 	role?: string;
 	tools?: string[];
 	skills?: string[];
+	capabilities?: string[];
+	maxTurns?: number;
 	dependsOn: string[];
 	/** Effective retry cap, always recorded so the plan shows the limit it used. */
 	retries: number;
@@ -243,6 +247,8 @@ export function buildPlan(id: string, specs: PlanStepSpec[], options: PlanOption
 			...(role ? { role } : {}),
 			...(tools && tools.length > 0 ? { tools } : {}),
 			...(skills ? { skills } : {}),
+			...(spec.capabilities && spec.capabilities.length > 0 ? { capabilities: [...spec.capabilities] } : {}),
+			...(spec.maxTurns !== undefined ? { maxTurns: spec.maxTurns } : {}),
 			dependsOn: [...new Set((spec.dependsOn ?? []).map((dep) => dep.trim()))],
 			retries: spec.retries ?? retryLimit,
 			attempts: 0,

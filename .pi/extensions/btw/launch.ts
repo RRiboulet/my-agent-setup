@@ -57,7 +57,7 @@ function underAgentDir(agentDir: string, ...parts: string[]): string {
  * The panel's tmux socket: one server per main session.
  *
  * A shared socket would host several panels at once, and the popup's Escape
- * binding is global to the server that owns it (see `../subagent/panel.ts`):
+ * binding is global to the server that owns it (see `./panel.ts`):
  * the first panel to close would unbind Escape for every other panel still
  * open. One socket per main session keeps the borrowed recipe correct and
  * scopes `kill-server` at session end to this session's panel.

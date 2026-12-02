@@ -53,7 +53,7 @@ export type LaunchMode = "standalone" | "lineage" | "fork" | "resume";
 /** Modes that hand the child an existing session file rather than a new id. */
 const SESSION_FILE_MODES: ReadonlySet<LaunchMode> = new Set<LaunchMode>(["lineage", "fork", "resume"]);
 
-export interface ChildLaunchSpec {
+export interface ChildRpcLaunchSpec {
 	mode: LaunchMode;
 	/** argv prefix identifying how to start pi (see `getPiInvocationParts` below). */
 	invocation: string[];
@@ -66,14 +66,13 @@ export interface ChildLaunchSpec {
 	sessionFile?: string;
 	/** Required for `standalone`. */
 	sessionId?: string;
-	tmuxSession: string;
+	name?: string;
 	trusted: boolean;
 	extensionPath: string;
 	/** Optional extra worker extensions loaded alongside `extensionPath`. */
 	extraExtensions?: readonly string[];
 	/** Optional explicit skills loaded via repeatable `--skill <path>` flags. */
 	skills?: readonly string[];
-	promptPath: string;
 	/** Optional explicit tool allowlist passed to the child via `--tools`. */
 	tools?: string[];
 }
@@ -81,7 +80,7 @@ export interface ChildLaunchSpec {
 /**
  * The argv prefix that starts a new pi process for a child.
  *
- * Lives beside `buildChildPiArgs` because both are about launching a child pi,
+ * Lives beside `buildChildRpcPiArgs` because both are about launching a child pi,
  * and two extensions now need them: subagent for its runs and btw for its
  * forked side panel. It is deliberately not exported from `index.ts`, which is
  * the vendored file — a re-vendor there would not preserve a local export, and
@@ -102,12 +101,12 @@ export function getPiInvocationParts(): string[] {
 }
 
 /**
- * Build the argv for the child `pi` process.
+ * Build the argv for a `pi --mode rpc` child process.
  *
- * Pure, so the per-mode flag combinations can be asserted without launching
- * anything. Throws rather than emitting a combination pi would reject at exit.
+ * RPC mode rejects `@file` prompt arguments, so the initial prompt is sent over
+ * stdin as `{ type: "prompt", message }` after launch rather than on argv.
  */
-export function buildChildPiArgs(spec: ChildLaunchSpec): string[] {
+export function buildChildRpcPiArgs(spec: ChildRpcLaunchSpec): string[] {
 	const fileMode = usesSessionFile(spec.mode);
 
 	if (fileMode && !spec.sessionFile) {
@@ -117,8 +116,6 @@ export function buildChildPiArgs(spec: ChildLaunchSpec): string[] {
 		throw new Error(`launch mode ${spec.mode} requires a sessionDir and a sessionId`);
 	}
 
-	// pi rejects --session together with --session-id, so exactly one form of
-	// session addressing may appear.
 	const sessionArgs = fileMode
 		? ["--session", spec.sessionFile as string]
 		: ["--session-dir", spec.sessionDir as string, "--session-id", spec.sessionId as string];
@@ -150,6 +147,8 @@ export function buildChildPiArgs(spec: ChildLaunchSpec): string[] {
 
 	return [
 		...spec.invocation,
+		"--mode",
+		"rpc",
 		"--no-extensions",
 		"--no-skills",
 		"--no-mcp",
@@ -162,15 +161,13 @@ export function buildChildPiArgs(spec: ChildLaunchSpec): string[] {
 		"--thinking",
 		spec.thinking,
 		...sessionArgs,
-		"--name",
-		spec.tmuxSession,
+		...(spec.name ? ["--name", spec.name] : []),
 		spec.trusted ? "--approve" : "--no-approve",
 		"--extension",
 		spec.extensionPath,
 		...cleanedExtraExtensions.flatMap((ext) => ["--extension", ext]),
 		...cleanedSkills.flatMap((skill) => ["--skill", skill]),
 		...(cleanedTools.length > 0 ? ["--tools", cleanedTools.join(",")] : []),
-		`@${spec.promptPath}`,
 	];
 }
 

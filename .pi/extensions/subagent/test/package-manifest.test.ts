@@ -9,7 +9,8 @@
 
 import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -17,6 +18,7 @@ import { test } from "node:test";
 const REPO_ROOT = path.resolve(new URL("../../../..", import.meta.url).pathname);
 const manifest = JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")) as {
 	name?: string;
+	version?: string;
 	private?: boolean;
 	pi?: { extensions?: string[]; skills?: string[] };
 };

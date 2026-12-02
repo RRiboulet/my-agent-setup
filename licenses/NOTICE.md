@@ -76,12 +76,12 @@ The skills were edited to fit this repository rather than kept as copies:
   `session-pickup`, `automate-me`, `unslop`, `poteto-mode`) is dropped; the
   boundary with `handoff`, which does exist, is kept. It stays user-invoked,
   like every other entry point here.
-- **One review pipeline.** The adapted `review-change` skill was folded into
-  `REVIEW_GUIDELINES.md`, which is what `/review` appends and what a
-  triage-launched reviewer follows. `prove-it-works` now says plainly that it is
-  the author's proof, not a review, and that it never starts a reviewer. A change
-  gets one independent review, only when asked, through `/review` or through
-  `triage_change` and one approved sub-agent — never both.
+- **One review pipeline.** `/review` appends `REVIEW_GUIDELINES.md` when
+  dispatching an isolated `reviewer` sub-agent. `prove-it-works` now says
+  plainly that it is the author's proof, not a review, and that it never starts
+  a reviewer. A change gets one independent review, only when asked (or
+  auto-gated under Pragmatic Orchestrator delegation), through `/review` or
+  one `reviewer` sub-agent — never multiple parallel reviews.
 - **`show-me-your-work` narrowed** to a big task left unsupervised for a long
   time, and its independent-review step removed: it self-audits, and if a review
   is commissioned the trail goes to that one reviewer.

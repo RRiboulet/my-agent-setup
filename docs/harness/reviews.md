@@ -2,7 +2,7 @@
 
 ## Single unified frontier review pipeline
 
-All code reviews run on one unified frontier pipeline—either an ad-hoc user-requested review or the automatic delegation-gated review—using the parent's frontier model (`inheritModel: true`, `thinking: "high"`, read-only tools `["read", "grep", "find", "ls", "bash"]`) rather than a separate triage extension or lower-tier candidate list:
+All code reviews run on one unified frontier pipeline—either an ad-hoc user-requested review or an automatic delegation-gated review—using the parent's frontier model (`inheritModel: true`, `thinking: "high"`, read-only tools `["read", "grep", "find", "ls", "bash"]`):
 
 - **Ad-hoc user-requested reviews** follow the one-review-on-request policy below (`/review` or one requested `subagent({ role: "reviewer" })` / `security-reviewer` on `pi`). `prove-it-works` is author verification (proving the change and reporting the test that fails on revert); it is not a review and never triggers one.
 - **`/review` isolated dispatch (`pi`)**: `/review` (and `/review pr|branch|commit|uncommitted|folder`) preserves target-selection picking, `REVIEW_GUIDELINES.md` lookup, and rubric assembly, then dispatches an isolated `subagent` with `role: "reviewer"` and read-only tools via `orchestrator:subagent-dispatch` without injecting prompts into the parent session or running an inline code-fixing loop. Completion settles via `orchestrator:run-settled`, automatically marking `reviewVerified`.

@@ -34,17 +34,21 @@ Release workflow (`dev` → `main`; tags cut from `main` only):
 1. On `dev`, update `CHANGELOG.md` (`## Unreleased` → `## vX.Y.Z — <today>`, fresh `## Unreleased` above; per `skills/update-changelog/`, checked by `.pi/extensions/subagent/test/changelog-structure.test.ts`). A release that starts a new major also deletes the older major's sections in that same commit: the file holds `## Unreleased` and the newest major only, and every older release stays reachable through its tag (`git show vX.Y.Z:CHANGELOG.md`).
 2. Commit, push `dev`, and open PR `dev` → `main`. Never squash a release.
 3. `gh pr merge <n> --merge` — do not pass `--delete-branch` because `dev` is the head branch and must survive.
-4. Tag the merge commit on `main` and push: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`.
+4. Tag the merge commit on `main` and push: `git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`. Then
+   publish the GitHub Release on that tag: `gh release create vX.Y.Z --title "vX.Y.Z" --notes-file <notes>`,
+   where `<notes>` is a temp file holding the tag's own `CHANGELOG.md` section (from the `## vX.Y.Z — <date>`
+   heading to the next `## ` heading, heading excluded) — name = bare tag, body = that section, matching
+   v2.2.1/v2.2.2 (not a draft, not a prerelease).
 5. Fast-forward `dev` to `main` so `git describe --tags` sees the new tag: `git checkout dev && git merge --ff-only main && git push origin dev`.
 
 Versions are git tags. The `pi` manifest in `package.json` makes this repo installable as `pi install git:github.com/RRiboulet/my-agent-setup`.
 
 ## Harness layout, extensions, and settings
 
-This repository ships one shared skill stack for the **`pi`** coding agent plus a Mistral Vibe plugin (full matrix: `docs/harnesses.md`):
+This repository ships one shared skill stack for the **`pi`** coding agent (full matrix: `docs/harnesses.md`):
 
 - `skills/` — **32 canonical Agent Skills** (8 user-invoked, 24 model-invoked), listed in `package.json`'s `pi.skills` and symlinked/copied for other harnesses via `scripts/install.sh` (with `instructions/AGENTS.md` as the routing snippet).
-- `.pi/extensions/` — **11 `pi` extensions**, listed explicitly in `package.json`'s `pi.extensions` manifest (checked by `.pi/extensions/subagent/test/package-manifest.test.ts`). Cross-extension imports have one home per extension (`.pi/extensions/orchestrator/events.ts`).
+- `.pi/extensions/` — **12 `pi` extensions**, listed explicitly in `package.json`'s `pi.extensions` manifest (checked by `.pi/extensions/subagent/test/package-manifest.test.ts`). Cross-extension imports have one home per extension (`.pi/extensions/orchestrator/events.ts`).
 
 `pi` settings: `.pi/settings.json` (tracked in git) sets `defaultTools: ["+tool_search", "+codemode"]` and `codemode.mode: "on"`; `.devcontainer/pi/settings.json` holds container defaults. Prefer `codemode` to batch independent/parallel calls and filter large output; use direct tools (`read`, `edit`, `write`, `bash`) for single-step work.
 
@@ -85,7 +89,7 @@ For a `pi` child rooted in `.worktrees/<slug>`, inherit the per-checkout agent d
 cd .worktrees/<slug> && PI_CODING_AGENT_DIR="$(bin/pi-agent-dir --print)" pi -p "<task>"
 ```
 
-The seven management tools (`subagent_wait`, `subagent_status`, `subagent_answer`, `subagent_cancel`, `subagent_interrupt`, `subagent_resume`, `subagent_clean`) are hidden behind `tool_search` / `codemode` while `subagent` stays declared: call `tool_search` then invoke, or call `tools.subagent_*` in codemode. Pass `role` (`explore`, `research`, `coder`, `reviewer`, `security-reviewer`) and optional `tools` (`--tools` CLI allowlist) on `subagent`; Pragmatic Orchestrator routing and `subagent_ask` / `subagent_answer` details: `docs/harness/subagents.md`.
+The six management tools (`subagent_wait`, `subagent_status`, `subagent_cancel`, `subagent_interrupt`, `subagent_resume`, `subagent_clean`) are hidden behind `tool_search` / `codemode` while `subagent` stays declared: call `tool_search` then invoke, or call `tools.subagent_*` in codemode. Pass `role` (`explore`, `research`, `coder`, `reviewer`, `security-reviewer`) and optional `tools` (`--tools` CLI allowlist) on `subagent`; Pragmatic Orchestrator routing and RPC capability escalation details: `docs/harness/subagents.md`.
 
 ## Reviews
 
@@ -115,13 +119,11 @@ Table format and checker contract: `skills/prevent-recurrence/references/rule-ta
 ```bash
 python3 scripts/validate.py                               # skill portability, links, and manifests
 bash scripts/test.sh                                      # installer + validator self-tests
-sh .devcontainer/resolve-agent-versions.test.sh          # devcontainer resolve/version kit (offline: fake registries)
-sh .devcontainer/seed-vibe.test.sh                        # postCreate Vibe seeding kit (offline: fake repo and HOME)
+sh .devcontainer/resolve-agent-versions.test.sh           # devcontainer resolve/version kit (offline: fake registries)
 sh .devcontainer/assert-agent-version-record.test.sh      # version-policy gate (offline: exact pin must equal its record)
 bash .pi/extensions/subagent/test/setup-deps.sh              # once: link pi's packages
 node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 (cd .pi/extensions/opencode-go-provider && node --test)  # provider package tests (separate tree)
-node --test vibe-plugin/tests/*.test.mjs                # Vibe plugin: delegation hook suites
 node --test skills/prevent-recurrence/scripts/test/*.test.mjs  # rule-table checker
 node skills/prevent-recurrence/scripts/rule-table.mjs check AGENTS.md  # the rule table; must exit 0
 node tools/skills-index.mjs --check                     # the README's skill index; must exit 0

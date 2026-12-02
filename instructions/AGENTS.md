@@ -1,11 +1,3 @@
-## Explaining permission requests
-
-Before any tool call that may need my approval (shell commands that are not read-only, file edits, paths or URLs outside the allowed set, MCP tool calls), write a one-line note in plain language right before the call:
-
-> **About to run:** what it does · **Why:** the reason it is needed · **Risk:** none / low / what it changes
-
-Keep it to one line. For a batch of related calls, one note covering the batch is enough. Skip the note for read-only commands that run without asking.
-
 ## Coding skills
 
 A shared skill set is installed in this harness's skills directory. When a trigger below applies, load that skill (read its `SKILL.md`) and follow it, without waiting to be asked:
@@ -30,10 +22,10 @@ A shared skill set is installed in this harness's skills directory. When a trigg
 - Updating `CHANGELOG.md` or preparing a release: `update-changelog`.
 - GitHub issues, pull requests, CI runs, or releases with `gh`: `github`.
 - Isolating a branch or task in a linked git worktree: `worktree`.
-- Running commands inside or diagnosing a devcontainer with `devc`: `devcontainer`.
+- Building, running commands inside, or diagnosing a devcontainer: `devcontainer`.
 - Interactive CLI needing a persistent TTY over a private tmux socket: `tmux`.
-- Caching or refreshing a remote git repository as reference: `librarian`.
 - Quick web research with summaries and full source URLs: `native-web-search`.
-- Missing, stale, or misconfigured model in the `opencode-go` provider (`pi` harness): `add-model`.
+- Missing, stale, or misconfigured model in the `opencode-go` provider: `add-model`.
+- Caching or refreshing a remote git repository as reference: `librarian`.
 
-Only the user starts `/to-spec`, `/to-tickets`, `/implement`, `/implement-spec`, `/verify-app`, `/recall`, `/handoff`, and `/teach` (`pi` uses `/skill:name`; Mistral Vibe uses `/name`). Suggest them when they fit; never start them yourself.
+Only the user starts `/to-spec`, `/to-tickets`, `/implement`, `/implement-spec`, `/verify-app`, `/recall`, `/handoff`, and `/teach` (pi uses `/skill:name`). Suggest them when they fit; never start them yourself.

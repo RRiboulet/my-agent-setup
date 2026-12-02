@@ -16,14 +16,14 @@ import { test } from "node:test";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { extractQuestions } from "../../answer.ts";
 
-const MODEL = { provider: "openrouter", id: "test/model", api: "openai-completions" };
+const MODEL = { provider: "dbx", id: "test/model", api: "openai-completions" };
 
 function assistantMessage(stopReason: string, text: string, errorMessage?: string): AssistantMessage {
 	return {
 		role: "assistant",
 		content: [{ type: "text", text }],
 		api: "openai-completions",
-		provider: "openrouter",
+		provider: "dbx",
 		model: "test/model",
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 		stopReason,
@@ -119,7 +119,7 @@ test("extractQuestions reports invalid JSON", async () => {
 test("extractQuestions reports missing credentials without calling the model", async () => {
 	let called = false;
 	const registry = {
-		getApiKeyAndHeaders: async () => ({ ok: false, error: "No API key for provider: openrouter" }),
+		getApiKeyAndHeaders: async () => ({ ok: false, error: "No API key for provider: dbx" }),
 		streamSimple: () => {
 			called = true;
 			return createAssistantMessageEventStream();
@@ -128,6 +128,6 @@ test("extractQuestions reports missing credentials without calling the model", a
 
 	const outcome = await extractQuestions(MODEL as never, registry as never, "text", new AbortController().signal);
 
-	assert.deepEqual(outcome, { status: "error", message: "No API key for provider: openrouter" });
+	assert.deepEqual(outcome, { status: "error", message: "No API key for provider: dbx" });
 	assert.equal(called, false);
 });

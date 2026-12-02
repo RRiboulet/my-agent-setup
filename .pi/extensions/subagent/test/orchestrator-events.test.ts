@@ -191,13 +191,7 @@ test("a settled subagent run publishes run-settled", async () => {
 	await withHarness({}, async (h) => {
 		const started = await h.call("subagent", { task: "emit a run event" });
 		const run = started.details as unknown as { id: string };
-		await h.writeResult(run as never, {
-			version: 1,
-			status: "completed",
-			output: "done",
-			finishedAt: Date.now(),
-		});
-		await waitForRunStatus(h, "completed");
+		await h.completeRun(run as never, { output: "done" });
 
 		await waitFor(() => h.events.some((event) => event.channel === ORCHESTRATION_EVENTS.runSettled));
 		const event = h.events.find((candidate) => candidate.channel === ORCHESTRATION_EVENTS.runSettled);
@@ -212,12 +206,7 @@ test("a plan publishes plan-settled when it becomes terminal", async () => {
 		const started = await h.call("subagent", { tasks: [{ id: "only", task: "emit a plan event" }] });
 		const plan = started.details.plan as unknown as { id: string };
 		const runs = started.details.runs as unknown as { id: string }[];
-		await h.writeResult(runs[0] as never, {
-			version: 1,
-			status: "completed",
-			output: "done",
-			finishedAt: Date.now(),
-		});
+		await h.completeRun(runs[0] as never, { output: "done" });
 		await waitFor(async () => (await h.readPlans())[0]?.status === "completed");
 		await waitFor(() => h.events.some((event) => event.channel === ORCHESTRATION_EVENTS.planSettled));
 

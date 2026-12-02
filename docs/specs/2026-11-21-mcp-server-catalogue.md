@@ -15,7 +15,7 @@ colleagues who install the package), while **nothing connects by default**. A
 project opts in with one key in its committed `.pi/mcp.json` or through `/mcp`.
 
 The immediate user is the operator; the downstream user is a colleague who runs
-`pi install git:github.com/RRiboulet/my-agent-setup` and expects the operator's
+`pi install git:github-ct.int.automotive-wan.com/uih00686/advanced-harness-engineering` and expects the operator's
 working setup, without inheriting two background processes and an OAuth prompt
 in every project they open.
 

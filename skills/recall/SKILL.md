@@ -1,6 +1,6 @@
 ---
 name: recall
-description: "User-invoked /recall (pi: /skill:recall): rebuild working context from recent sessions, git, and PRs into a brief. (vibe: /recall)"
+description: "User-invoked /recall (pi: /skill:recall): rebuild working context from recent sessions, git, and PRs into a brief."
 disable-model-invocation: true
 ---
 
@@ -20,7 +20,6 @@ Use read-only lightweight sub-agents in parallel (when available) to gather two 
 
 - **Session history** (skip sub-agent or scratch test noise; extract topic, goal, decisions made, open questions, blockers, and referenced PRs/commits/branches):
   - **pi:** scan `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions/<safePath>/<ISO-timestamp>_<uuid>.jsonl` ordered by modification time (excluding the current session file), fanning out via `subagent` tasks with `role: "explore"` + `subagent_wait` (or reading directly for 1–2 sessions), and check active sibling sessions via `orchestrator_workspace` (`peers` action).
-  - **vibe:** list sibling sessions with `list_sessions` and read them with `read_session` (transcripts live under `~/.vibe/logs/session/`), or read those files directly for 1–2 sessions.
 - **Live repo and tracker state:** run read-only checks on `git status`, `git branch -vv`, `git worktree list`, recent `git log --oneline`, and open, merged, or reverted PRs and issues (`gh` CLI or GitHub tracker tools). Report unauthenticated or unavailable tracker access rather than guessing.
 
 ## 3. Reconcile against reality

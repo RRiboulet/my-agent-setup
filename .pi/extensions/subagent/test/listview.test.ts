@@ -20,8 +20,8 @@ function makeRunRecord(overrides: Partial<RunRecord> = {}): RunRecord {
 		id: "run-x",
 		task: "Investigate the failing query",
 		cwd: "/workspace",
-		provider: "openrouter",
-		model: "deepseek/deepseek-v4",
+		provider: "dbx",
+		model: "model_service.models.1adp-deepseek-4-1-flash",
 		thinking: "off",
 		tmuxSession: "pi-agent-run-x",
 		tmuxTarget: "pi-agent-run-x:0.0",
@@ -234,6 +234,7 @@ test("listRow projects a run onto the row the list view renders", () => {
 		durationText: "4s",
 		usageText: "1.5k tok · 1 turn",
 		createdAt: 5,
+		finishedAt: 5_000,
 		detailWorthy: true,
 	});
 });
@@ -261,4 +262,89 @@ test("the note carries a failure reason and the route to a live child", () => {
 	const interrupted = listRow(makeRunRecord({ status: "interrupted" }));
 	assert.equal(interrupted.note, "attach: pi --attach-subagent 'run-x'");
 	assert.equal(interrupted.detailWorthy, true, "and it is worth a full block while the budget allows");
+});
+
+function settledRows(count: number, baseCreatedAt = 1_700_000_000_000): ListRow[] {
+	return Array.from({ length: count }, (_unused, index) =>
+		row({
+			id: `settled-${String(index).padStart(2, "0")}`,
+			status: index % 3 === 0 ? "completed" : index % 3 === 1 ? "failed" : "cancelled",
+			createdAt: baseCreatedAt + index,
+			detailWorthy: false,
+		}),
+	);
+}
+
+test("more than 10 settled entries are bounded to the 10 most recent with a hidden-count footer in default and compact modes", () => {
+	const runs = settledRows(14);
+	for (const compact of [false, true]) {
+		const text = renderAll(runs, { compact });
+		for (let i = 0; i < 4; i++) {
+			assert.equal(text.includes(`settled-${String(i).padStart(2, "0")}`), false, `compact=${compact}: older settled-${i} must be hidden`);
+		}
+		for (let i = 4; i < 14; i++) {
+			assert.equal(text.includes(`settled-${String(i).padStart(2, "0")}`), true, `compact=${compact}: recent settled-${i} must be shown`);
+		}
+		assert.match(text, /4 older settled entries hidden.*subagent_status\(\{ id \}\)/, `compact=${compact}: footer must state hidden count and subagent_status({ id })`);
+	}
+});
+
+test("live entries are all displayed alongside the 10 most-recent settled entries", () => {
+	const live = [
+		row({ id: "live-old", status: "running", createdAt: 100, detailWorthy: true }),
+		row({ id: "live-queued", status: "queued", createdAt: 101, detailWorthy: false }),
+		row({ id: "live-int", status: "interrupted", createdAt: 102, detailWorthy: true }),
+		row({ id: "live-plan", label: "plan", status: "running", createdAt: 103, detailWorthy: true }),
+	];
+	const settled = [
+		...settledRows(12, 1_000),
+		row({ id: "plan-settled", label: "plan", status: "completed", createdAt: 1_012, detailWorthy: false }),
+	];
+	// Interleave chronologically oldest-first.
+	const all = [...live, ...settled].sort((a, b) => a.createdAt - b.createdAt);
+
+	const text = renderAll(all);
+	for (const l of live) {
+		assert.equal(text.includes(l.id), true, `live entry ${l.id} must always be shown`);
+	}
+	for (let i = 0; i < 3; i++) {
+		assert.equal(text.includes(`settled-${String(i).padStart(2, "0")}`), false, `older settled-${i} must be hidden`);
+	}
+	for (let i = 3; i < 12; i++) {
+		assert.equal(text.includes(`settled-${String(i).padStart(2, "0")}`), true, `recent settled-${i} must be shown`);
+	}
+	assert.equal(text.includes("plan-settled"), true, "most-recent settled plan must be shown");
+	assert.match(text, /3 older settled entries hidden.*subagent_status\(\{ id \}\)/);
+});
+
+test("10 or fewer settled entries produce no hidden footer", () => {
+	const runs = [...liveRows(2), ...settledRows(10, 1_700_000_001_000)];
+	for (const compact of [false, true]) {
+		const text = renderAll(runs, { compact });
+		assert.doesNotMatch(text, /older settled .* hidden/i);
+	}
+});
+
+test("long-running settled entry (oldest createdAt, newest finishedAt) stays visible in the top 10", () => {
+	const longRunning = row({
+		id: "long-running",
+		status: "completed",
+		createdAt: 1_000,
+		finishedAt: 9_999,
+		detailWorthy: false,
+	});
+	const quickerRuns = Array.from({ length: 10 }, (_unused, index) =>
+		row({
+			id: `quick-${String(index).padStart(2, "0")}`,
+			status: "completed",
+			createdAt: 2_000 + index * 10,
+			finishedAt: 2_005 + index * 10,
+			detailWorthy: false,
+		}),
+	);
+	const text = renderAll([longRunning, ...quickerRuns]);
+	assert.equal(text.includes("long-running"), true, "long-running entry with newest finishedAt must stay visible");
+	assert.equal(text.includes("quick-00"), false, "oldest-settled quick-00 must be hidden instead");
+	assert.equal(text.includes("quick-01"), true, "newer quick-01 must stay visible");
+	assert.match(text, /1 older settled entry hidden/);
 });

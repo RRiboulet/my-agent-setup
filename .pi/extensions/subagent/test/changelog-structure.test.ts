@@ -33,6 +33,24 @@ function versionOf(heading: string): [number, number, number] | undefined {
 	return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
 }
 
+// The block labels a section may use, in the order sections are expected to run
+// them. `skills/update-changelog/SKILL.md` is the authority on the set: its
+// local adaptation canonizes `Added:`, `Fixed:`, `Maintenance:`, `Features:`,
+// and `Fixes:` (plus prose headings, which the checker does not pin).
+// `Removed:` and `Changed:` are appended unranked because releases use them —
+// v3.0.0 runs Added/Removed/Changed — and the skill's rule is "reuse one that
+// exists before inventing one". The checker only pins the relative order of the
+// labels it recognizes, so an unranked pair at the end constrains nothing extra.
+const BLOCK_LABELS = [
+	"Added:",
+	"Fixed:",
+	"Maintenance:",
+	"Features:",
+	"Fixes:",
+	"Removed:",
+	"Changed:",
+];
+
 test("`## Unreleased` exists exactly once, at heading level 2", async () => {
 	// It was an H3 inside the newest release for the life of v1.0.0. Nothing
 	// about that broke day-to-day appending; it broke at tagging time.
@@ -102,22 +120,25 @@ test("each release section has exactly one label per kind", async () => {
 	const sections = text.split(/^## /m).slice(1); // drop the `# Changelog` title block
 	for (const section of sections) {
 		if (versionOf(section.split("\n")[0]) === undefined) continue; // not a release
-		for (const label of ["Added:", "Fixed:", "Maintenance:"]) {
+		for (const label of BLOCK_LABELS) {
 			const count = section.split("\n").filter((line) => line.trimEnd() === label).length;
 			assert.ok(count <= 1, `section "${section.split("\n")[0]}" has ${count} "${label}" blocks`);
 		}
 	}
 });
 
-test("within a section, blocks run Added, Fixed, Maintenance", async () => {
+test("within a section, blocks run in canonical label order", async () => {
 	// Per section, not across the whole file. The first `## Unreleased` section
 	// may legitimately open with `Fixed:` while a later release section opens
 	// with `Added:` — the file is newest-first, so the first occurrence of each
 	// label says nothing about the order inside any one section. This version of
 	// the check assumed otherwise and failed the first time a new section opened
-	// with a fix rather than a feature.
+	// with a fix rather than a feature. The set and order come from
+	// `skills/update-changelog/SKILL.md` (see BLOCK_LABELS); only the relative
+	// order of the labels a section actually uses is pinned, so a section that
+	// runs Added/Removed/Changed satisfies it without naming Fixed/Maintenance.
 	const text = await readFile(CHANGELOG, "utf8");
-	const order = ["Added:", "Fixed:", "Maintenance:"];
+	const order = BLOCK_LABELS;
 	const sections = text.split(/^## /m).slice(1);
 	let checked = 0;
 	for (const section of sections) {

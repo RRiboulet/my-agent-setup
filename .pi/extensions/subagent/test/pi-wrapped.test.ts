@@ -182,8 +182,8 @@ test("an agent dir already in the environment wins and is not overwritten", () =
 test("a blank PI_CODING_AGENT_DIR counts as unset, as it does for pi", () => {
 	const box = sandbox();
 	seedAgentDir(box);
-	// pi resolves a blank value to the home default (`tools/mcp-catalogue.mjs`
-	// records the same rule), so the wrapper must not export an agent dir named ""
+	// pi resolves a blank value to the home default, so the wrapper must not
+	// export an agent dir named ""
 	// over a perfectly good project dir.
 	const result = invoke(box, box.repo, [], { PI_CODING_AGENT_DIR: "" });
 	assert.equal(result.status, 0, result.stderr);

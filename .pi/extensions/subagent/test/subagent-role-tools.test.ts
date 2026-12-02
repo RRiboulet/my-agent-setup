@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -10,25 +10,24 @@ import {
 	type RunSettledPayload,
 	type RunStartedPayload,
 } from "../../orchestrator/events.ts";
-import { buildChildPiArgs, type ChildLaunchSpec } from "../handoff.ts";
+import { buildChildRpcPiArgs, type ChildRpcLaunchSpec } from "../handoff.ts";
 import subagentExtension, { __test__, type RunRecord } from "../index.ts";
-import { validateChildResult } from "../result.ts";
+import { createChildActivityTracker } from "../rpc-supervisor.ts";
 import { createFakeHost } from "./fake-pi.ts";
 import { waitFor, withEnv, withTempAgentDir } from "./helpers.ts";
 import { waitForRunStatus, withHarness } from "./lifecycle-harness.ts";
 
-const BASE_SPEC: ChildLaunchSpec = {
+const BASE_SPEC: ChildRpcLaunchSpec = {
 	mode: "standalone",
 	invocation: ["node", "/usr/lib/pi.js"],
-	provider: "openrouter",
+	provider: "dbx",
 	model: "some/model",
 	thinking: "medium",
 	sessionDir: "/run/session",
 	sessionId: "run-123",
-	tmuxSession: "pi-agent-abc",
+	name: "pi-agent-abc",
 	trusted: false,
 	extensionPath: "/ext/index.ts",
-	promptPath: "/run/task.md",
 };
 
 function flagValue(args: string[], flag: string): string | undefined {
@@ -36,72 +35,22 @@ function flagValue(args: string[], flag: string): string | undefined {
 	return index === -1 ? undefined : args[index + 1];
 }
 
-test("buildChildPiArgs emits --tools when tools is non-empty and omits it when empty or absent", () => {
-	const withTools = buildChildPiArgs({ ...BASE_SPEC, tools: ["read", "grep", "find", "ls"] });
+test("buildChildRpcPiArgs emits --tools when tools is non-empty and omits it when empty or absent", () => {
+	const withTools = buildChildRpcPiArgs({ ...BASE_SPEC, tools: ["read", "grep", "find", "ls"] });
 	assert.equal(flagValue(withTools, "--tools"), "read,grep,find,ls");
-	assert.equal(withTools.at(-1), "@/run/task.md");
+	assert.equal(flagValue(withTools, "--mode"), "rpc");
 
-	const sanitized = buildChildPiArgs({ ...BASE_SPEC, tools: [" read ", "", "  ", "grep "] });
+	const sanitized = buildChildRpcPiArgs({ ...BASE_SPEC, tools: [" read ", "", "  ", "grep "] });
 	assert.equal(flagValue(sanitized, "--tools"), "read,grep");
 
-	const omitted = buildChildPiArgs({ ...BASE_SPEC });
+	const omitted = buildChildRpcPiArgs({ ...BASE_SPEC });
 	assert.equal(omitted.includes("--tools"), false);
 
-	const empty = buildChildPiArgs({ ...BASE_SPEC, tools: [] });
+	const empty = buildChildRpcPiArgs({ ...BASE_SPEC, tools: [] });
 	assert.equal(empty.includes("--tools"), false);
 
-	const whitespaceOnly = buildChildPiArgs({ ...BASE_SPEC, tools: [" ", ""] });
+	const whitespaceOnly = buildChildRpcPiArgs({ ...BASE_SPEC, tools: [" ", ""] });
 	assert.equal(whitespaceOnly.includes("--tools"), false);
-});
-
-test("validateChildResult preserves valid activitySummary and drops malformed ones without failing", () => {
-	const validSummary: ChildActivitySummary = {
-		editedFiles: [{ path: "src/app.ts", changedLines: 12 }],
-		passedCommands: [{ command: "npm test", at: 1_700_000_000_123 }],
-		lastEditAt: 1_700_000_000_100,
-	};
-
-	const valid = validateChildResult({
-		version: 1,
-		status: "completed",
-		output: "done",
-		finishedAt: 1_700_000_000_500,
-		activitySummary: validSummary,
-	});
-	assert.equal(valid.ok, true);
-	if (valid.ok) {
-		assert.deepEqual(valid.result.activitySummary, validSummary);
-	}
-
-	const malformedVariants: unknown[] = [
-		"not-an-object",
-		[],
-		null,
-		{ editedFiles: "nope", passedCommands: [] },
-		{ editedFiles: [], passedCommands: "nope" },
-		{ editedFiles: [{ path: 123, changedLines: 1 }], passedCommands: [] },
-		{ editedFiles: [{ path: "a.ts", changedLines: -1 }], passedCommands: [] },
-		{ editedFiles: [], passedCommands: [{ command: "ls", at: "bad" }] },
-		{ editedFiles: [], passedCommands: [], lastEditAt: Number.NaN },
-	];
-
-	for (const malformed of malformedVariants) {
-		const parsed = validateChildResult({
-			version: 1,
-			status: "completed",
-			output: "still valid",
-			finishedAt: 1_700_000_000_500,
-			activitySummary: malformed,
-		});
-		assert.equal(parsed.ok, true, `malformed activitySummary (${JSON.stringify(malformed)}) must not fail result`);
-		if (parsed.ok) {
-			assert.equal(
-				parsed.result.activitySummary,
-				undefined,
-				`malformed activitySummary (${JSON.stringify(malformed)}) must be dropped`,
-			);
-		}
-	}
 });
 
 test("single subagent run preserves role/tools, passes --tools, and emits enriched lifecycle payloads", async () => {
@@ -115,12 +64,11 @@ test("single subagent run preserves role/tools, passes --tools, and emits enrich
 		assert.equal(run.role, "explore");
 		assert.deepEqual(run.tools, ["read", "grep", "find", "ls"]);
 
-		const childCommand = h.execCalls
-			.filter((call) => call.args.includes("send-keys"))
-			.flatMap((call) => call.args)
-			.find((arg) => typeof arg === "string" && arg.includes("--provider"));
-		assert.ok(childCommand, "child command was sent");
-		assert.match(childCommand, /--tools['"]?\s+['"]?read,grep,find,ls,subagent_ask(?:\s|['"]|$)/);
+		const spawned = h.spawnedRpc.at(-1);
+		assert.ok(spawned, "child RPC process was spawned");
+		assert.equal(flagValue(spawned.options.args, "--tools"), "read,grep,find,ls");
+		assert.equal(spawned.options.args.includes("subagent_ask"), false);
+		assert.equal(spawned.options.env.PI_SUBAGENT_ROLE, "explore");
 
 		const startedEvent = h.events.find((e) => e.channel === ORCHESTRATION_EVENTS.runStarted);
 		assert.ok(startedEvent, "orchestrator:run-started was emitted");
@@ -136,21 +84,29 @@ test("single subagent run preserves role/tools, passes --tools, and emits enrich
 			passedCommands: [{ command: "node --test", at: 1_700_000_001_000 }],
 			lastEditAt: 1_700_000_000_900,
 		};
-		await h.writeResult(run as never, {
-			version: 1,
-			status: "completed",
-			output: "all good",
-			finishedAt: Date.now(),
-			activitySummary,
+		const child = await h.waitForChild(run.id);
+		child.emitRecord({
+			type: "tool_execution_start",
+			toolCallId: "t1",
+			toolName: "write",
+			args: { path: "src/index.ts", content: "a\nb\nc\nd\ne" },
 		});
-		await waitForRunStatus(h, "completed");
+		child.emitRecord({ type: "tool_execution_end", toolCallId: "t1", toolName: "write", isError: false });
+		child.emitRecord({
+			type: "tool_execution_start",
+			toolCallId: "t2",
+			toolName: "bash",
+			args: { command: "node --test" },
+		});
+		child.emitRecord({ type: "tool_execution_end", toolCallId: "t2", toolName: "bash", isError: false });
+		await h.completeRun(run as never, { output: "all good" });
 
 		const persistedRun = (await h.readRuns()).find((r) => r.id === run.id) as
 			| (RunRecord & { role?: string; tools?: string[]; activitySummary?: ChildActivitySummary })
 			| undefined;
 		assert.equal(persistedRun?.role, "explore");
 		assert.deepEqual(persistedRun?.tools, ["read", "grep", "find", "ls"]);
-		assert.deepEqual(persistedRun?.activitySummary, activitySummary);
+		assert.equal(persistedRun?.activitySummary?.editedFiles[0]?.path, "src/index.ts");
 
 		await waitFor(() => h.events.some((e) => e.channel === ORCHESTRATION_EVENTS.runSettled));
 		const settledEvent = h.events.find((e) => e.channel === ORCHESTRATION_EVENTS.runSettled);
@@ -160,7 +116,7 @@ test("single subagent run preserves role/tools, passes --tools, and emits enrich
 		assert.equal(settledPayload.provider, run.provider);
 		assert.equal(settledPayload.model, run.model);
 		assert.equal(settledPayload.startedAt, run.startedAt ?? run.createdAt);
-		assert.deepEqual(settledPayload.activitySummary, activitySummary);
+		assert.equal(settledPayload.activitySummary?.editedFiles[0]?.path, "src/index.ts");
 	});
 });
 
@@ -201,22 +157,10 @@ test("plan tasks[] preserve role and tools across launch and retries and emit en
 		assert.equal(initialRun.role, "explore");
 		assert.deepEqual(initialRun.tools, ["read", "grep"]);
 
-		const sendKeysArgs = (): string[] =>
-			h.execCalls
-				.filter((call) => call.args.includes("send-keys"))
-				.flatMap((call) => call.args)
-				.filter((arg): arg is string => typeof arg === "string" && arg.includes("--provider"));
-
-		assert.match(sendKeysArgs().at(-1) ?? "", /--tools['"]?\s+['"]?read,grep/);
+		assert.equal(flagValue(h.spawnedRpc.at(-1)?.options.args ?? [], "--tools"), "read,grep");
 
 		// Fail attempt 1 so retry launches attempt 2; retry must keep role/tools.
-		await h.writeResult(initialRun, {
-			version: 1,
-			status: "failed",
-			output: "",
-			error: "transient failure",
-			finishedAt: Date.now(),
-		});
+		await h.failRun(initialRun, { error: "transient failure" });
 		await waitFor(async () => {
 			const runs = await h.readRuns();
 			return runs.filter((r) => r.stepId === "explore-step").length === 2;
@@ -229,43 +173,29 @@ test("plan tasks[] preserve role and tools across launch and retries and emit en
 		assert.ok(retryRun, "retry run was created");
 		assert.equal(retryRun!.role, "explore");
 		assert.deepEqual(retryRun!.tools, ["read", "grep"]);
-		assert.match(sendKeysArgs().at(-1) ?? "", /--tools['"]?\s+['"]?read,grep/);
+		assert.equal(flagValue(h.spawnedRpc.at(-1)?.options.args ?? [], "--tools"), "read,grep");
 
-		const retrySummary: ChildActivitySummary = {
-			editedFiles: [],
-			passedCommands: [{ command: "ls -la", at: 1_700_000_002_000 }],
-		};
-		await h.writeResult(retryRun!, {
-			version: 1,
-			status: "completed",
-			output: "found it",
-			finishedAt: Date.now(),
-			activitySummary: retrySummary,
-		});
+		const retryChild = await h.waitForChild(retryRun!.id);
+		retryChild.emitRecord({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "ls -la" } });
+		retryChild.emitRecord({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", isError: false });
+		await h.completeRun(retryRun!, { output: "found it" });
 
 		// Wait for coder-step to launch and verify it does NOT emit --tools.
 		await waitFor(async () => (await h.readRuns()).some((r) => r.stepId === "coder-step"));
-		const coderCommand = sendKeysArgs().at(-1) ?? "";
-		assert.equal(coderCommand.includes("--tools"), false, "step without tools must not emit --tools");
+		const coderArgs = h.spawnedRpc.at(-1)?.options.args ?? [];
+		assert.equal(coderArgs.includes("--tools"), false, "step without tools must not emit --tools");
 
 		const settledEvents = h.events.filter((e) => e.channel === ORCHESTRATION_EVENTS.runSettled);
 		const retrySettled = settledEvents.find((e) => (e.data as RunSettledPayload).runId === retryRun!.id);
 		assert.ok(retrySettled);
 		const payload = retrySettled!.data as RunSettledPayload;
 		assert.equal(payload.role, "explore");
-		assert.deepEqual(payload.activitySummary, retrySummary);
+		assert.equal(payload.activitySummary?.passedCommands[0]?.command, "ls -la");
 	});
 });
 
 test("child activity tracker aggregates edit, write, and bash/powershell and ignores errored calls", () => {
-	const tracker = (__test__ as Record<string, unknown>).createChildActivityTracker as () => {
-		onStart: (event: { toolCallId: string; toolName: string; args: unknown }) => void;
-		onEnd: (event: { toolCallId: string; toolName: string; isError: boolean; result?: unknown }) => void;
-		getSummary: () => ChildActivitySummary | undefined;
-	};
-	assert.equal(typeof tracker, "function");
-
-	const t = tracker();
+	const t = createChildActivityTracker();
 	assert.equal(t.getSummary(), undefined, "empty tracker returns undefined");
 
 	// edit with edits[] array
@@ -306,7 +236,7 @@ test("child activity tracker aggregates edit, write, and bash/powershell and ign
 	});
 	t.onEnd({ toolCallId: "c4", toolName: "edit", isError: true });
 
-	// passing bash command (trimmed + truncated to 512)
+	// passing bash command (trimmed + truncated to 200)
 	const longCmd = `  ${"x".repeat(600)}  `;
 	t.onStart({ toolCallId: "c5", toolName: "bash", args: { command: longCmd } });
 	t.onEnd({ toolCallId: "c5", toolName: "bash", isError: false });
@@ -329,7 +259,7 @@ test("child activity tracker aggregates edit, write, and bash/powershell and ign
 	assert.equal(summary!.editedFiles[1]!.changedLines, 3);
 	assert.equal(typeof summary!.editedFiles[1]!.lastEditAt, "number");
 	assert.equal(summary!.passedCommands.length, 2);
-	assert.equal(summary!.passedCommands[0]!.command, "x".repeat(512));
+	assert.equal(summary!.passedCommands[0]!.command, "x".repeat(200));
 	assert.equal(summary!.passedCommands[1]!.command, "Get-Date");
 	assert.equal(typeof summary!.lastEditAt, "number");
 
@@ -344,94 +274,6 @@ test("child activity tracker aggregates edit, write, and bash/powershell and ign
 	assert.equal(capped.passedCommands.at(-1)!.command, "cmd-59");
 });
 
-test("childMode reporter writes activitySummary into result.json and omits when empty", async () => {
-	await withTempAgentDir(async () => {
-		const runDir = await mkdtemp(path.join(tmpdir(), "subagent-child-activity-"));
-		try {
-			const resultPath = path.join(runDir, "result.json");
-			const host = createFakeHost({
-				branch: [{ type: "message", message: { role: "assistant", content: "finished work", stopReason: "stop" } }],
-			});
-			Object.assign(host.pi as Record<string, unknown>, {
-				getThinkingLevel: () => "medium",
-			});
-			Object.assign(host.ctx as unknown as Record<string, unknown>, {
-				shutdown: () => undefined,
-			});
-
-			await withEnv(
-				{
-					PI_TMUX_SUBAGENT_CHILD: "1",
-					PI_TMUX_SUBAGENT_RESULT: resultPath,
-					PI_TMUX_SUBAGENT_INTERRUPT: undefined,
-					PI_TMUX_SUBAGENT_ESCALATION: undefined,
-				},
-				async () => {
-					subagentExtension(host.pi);
-				},
-			);
-
-			await host.fire("tool_execution_start", {
-				toolCallId: "t1",
-				toolName: "write",
-				args: { path: "foo.ts", content: "a\nb" },
-			});
-			await host.fire("tool_execution_end", { toolCallId: "t1", toolName: "write", isError: false, result: {} });
-			await host.fire("tool_execution_start", {
-				toolCallId: "t2",
-				toolName: "bash",
-				args: { command: "echo ok" },
-			});
-			await host.fire("tool_execution_end", { toolCallId: "t2", toolName: "bash", isError: false, result: {} });
-			await host.fire("tool_execution_start", {
-				toolCallId: "t3",
-				toolName: "bash",
-				args: { command: "exit 1" },
-			});
-			await host.fire("tool_execution_end", { toolCallId: "t3", toolName: "bash", isError: true, result: {} });
-			await host.fire("agent_settled");
-
-			const written = JSON.parse(await readFile(resultPath, "utf8")) as Record<string, unknown>;
-			const summary = written.activitySummary as ChildActivitySummary | undefined;
-			assert.ok(summary, "activitySummary is written to result.json");
-			assert.equal(summary!.editedFiles.length, 1);
-			assert.equal(summary!.editedFiles[0]!.path, "foo.ts");
-			assert.equal(summary!.editedFiles[0]!.changedLines, 2);
-			assert.equal(typeof summary!.editedFiles[0]!.lastEditAt, "number");
-			assert.equal(summary!.passedCommands.length, 1);
-			assert.equal(summary!.passedCommands[0]!.command, "echo ok");
-
-			// Empty case omits activitySummary
-			const emptyResultPath = path.join(runDir, "empty-result.json");
-			const emptyHost = createFakeHost({
-				branch: [{ type: "message", message: { role: "assistant", content: "read only", stopReason: "stop" } }],
-			});
-			Object.assign(emptyHost.pi as Record<string, unknown>, { getThinkingLevel: () => "medium" });
-			Object.assign(emptyHost.ctx as unknown as Record<string, unknown>, { shutdown: () => undefined });
-
-			await withEnv(
-				{
-					PI_TMUX_SUBAGENT_CHILD: "1",
-					PI_TMUX_SUBAGENT_RESULT: emptyResultPath,
-					PI_TMUX_SUBAGENT_INTERRUPT: undefined,
-					PI_TMUX_SUBAGENT_ESCALATION: undefined,
-				},
-				async () => {
-					subagentExtension(emptyHost.pi);
-				},
-			);
-			await emptyHost.fire("tool_execution_start", { toolCallId: "r1", toolName: "read", args: { path: "foo.ts" } });
-			await emptyHost.fire("tool_execution_end", { toolCallId: "r1", toolName: "read", isError: false, result: {} });
-			await emptyHost.fire("agent_settled");
-
-			const emptyWritten = JSON.parse(await readFile(emptyResultPath, "utf8")) as Record<string, unknown>;
-			assert.equal("activitySummary" in emptyWritten, false, "empty activitySummary must be omitted");
-		} finally {
-			await rm(runDir, { recursive: true, force: true });
-		}
-	});
-});
-
 test("single subagent run with modifier tools preserves modifier syntax and omits subagent_ask", async () => {
 	await withHarness({}, async (h) => {
 		const started = await h.call("subagent", {
@@ -441,28 +283,9 @@ test("single subagent run with modifier tools preserves modifier syntax and omit
 		const run = started.details as unknown as RunRecord & { tools?: string[] };
 		assert.deepEqual(run.tools, ["-write", "-edit"]);
 
-		const childCommand = h.execCalls
-			.filter((call) => call.args.includes("send-keys"))
-			.flatMap((call) => call.args)
-			.find((arg) => typeof arg === "string" && arg.includes("--provider"));
-		assert.ok(childCommand, "child command was sent");
-		assert.match(childCommand, /--tools['"]?\s+['"]?-write,-edit(?:\s|['"]|$)/);
-		assert.equal(childCommand.includes("subagent_ask"), false);
-
-		const filtered = await h.call("subagent", {
-			task: "filter explicit -subagent_ask from modifier list",
-			tools: ["-write", "-edit", "-subagent_ask"],
-		});
-		const filteredRun = filtered.details as unknown as RunRecord & { tools?: string[] };
-		assert.deepEqual(filteredRun.tools, ["-write", "-edit", "-subagent_ask"]);
-		const filteredCommand = h.execCalls
-			.filter((call) => call.args.includes("send-keys"))
-			.flatMap((call) => call.args)
-			.filter((arg): arg is string => typeof arg === "string" && arg.includes("--provider"))
-			.at(-1);
-		assert.ok(filteredCommand, "second child command was sent");
-		assert.match(filteredCommand, /--tools['"]?\s+['"]?-write,-edit(?:\s|['"]|$)/);
-		assert.equal(filteredCommand.includes("subagent_ask"), false);
+		const spawned = h.spawnedRpc.at(-1);
+		assert.ok(spawned, "child RPC process was spawned");
+		assert.equal(flagValue(spawned.options.args, "--tools"), "-write,-edit");
 	});
 });
 
@@ -475,29 +298,20 @@ test("single subagent run forwards minimal startup flags, persists trimmed skill
 		const run = started.details as unknown as RunRecord & { skills?: string[] };
 		assert.deepEqual(run.skills, ["skills/tdd/SKILL.md", "/abs/skills/review/SKILL.md"]);
 
-		const childCommand = h.execCalls
-			.filter((call) => call.args.includes("send-keys"))
-			.flatMap((call) => call.args)
-			.find((arg) => typeof arg === "string" && arg.includes("--provider"));
-		assert.ok(childCommand, "child command was sent");
+		const spawned = h.spawnedRpc.at(-1);
+		assert.ok(spawned, "child RPC process was spawned");
 		for (const flag of ["--no-extensions", "--no-skills", "--no-mcp", "--no-prompt-templates", "--no-themes"]) {
-			assert.ok(childCommand.includes(flag), `child command must include ${flag}`);
+			assert.ok(spawned.options.args.includes(flag), `child args must include ${flag}`);
 		}
-		assert.match(childCommand, /--skill['"]?\s+['"]?skills\/tdd\/SKILL\.md['"]?/);
-		assert.match(childCommand, /--skill['"]?\s+['"]?\/abs\/skills\/review\/SKILL\.md['"]?/);
-		assert.match(childCommand, /@[^\s]*task\.md['"]?$/);
+		assert.equal(flagValue(spawned.options.args, "--mode"), "rpc");
+		const skillFlags = spawned.options.args.flatMap((a, i, arr) => (a === "--skill" && arr[i + 1] ? [arr[i + 1]] : []));
+		assert.deepEqual(skillFlags, ["skills/tdd/SKILL.md", "/abs/skills/review/SKILL.md"]);
 
-		// Finish run with an existing session file, then resume and verify skills persist onto resumed run and command.
+		// Finish run with an existing session file, then resume and verify skills persist onto resumed run and args.
 		const sessionFile = path.join(run.runDir, "session", "standalone.jsonl");
 		await writeFile(sessionFile, `${JSON.stringify({ type: "session", version: 3, id: run.id, timestamp: new Date().toISOString(), cwd: run.cwd })}\n`, "utf8");
-		await h.writeResult(run as never, {
-			version: 1,
-			status: "completed",
-			output: "first pass done",
-			finishedAt: Date.now(),
-			sessionFile,
-		});
-		await waitForRunStatus(h, "completed");
+		run.sessionFile = sessionFile;
+		await h.completeRun(run as never, { output: "first pass done" });
 
 		const resumed = await h.call("subagent_resume", {
 			id: run.id,
@@ -506,14 +320,10 @@ test("single subagent run forwards minimal startup flags, persists trimmed skill
 		const resumedRun = resumed.details as unknown as RunRecord & { skills?: string[] };
 		assert.deepEqual(resumedRun.skills, ["skills/tdd/SKILL.md", "/abs/skills/review/SKILL.md"]);
 
-		const resumedCommand = h.execCalls
-			.filter((call) => call.args.includes("send-keys"))
-			.flatMap((call) => call.args)
-			.filter((arg): arg is string => typeof arg === "string" && arg.includes("--provider"))
-			.at(-1);
-		assert.ok(resumedCommand, "resumed child command was sent");
-		assert.match(resumedCommand, /--skill['"]?\s+['"]?skills\/tdd\/SKILL\.md['"]?/);
-		assert.match(resumedCommand, /--skill['"]?\s+['"]?\/abs\/skills\/review\/SKILL\.md['"]?/);
+		const resumedSpawned = h.spawnedRpc.at(-1);
+		assert.ok(resumedSpawned, "resumed child RPC process was spawned");
+		const resumedSkills = resumedSpawned.options.args.flatMap((a, i, arr) => (a === "--skill" && arr[i + 1] ? [arr[i + 1]] : []));
+		assert.deepEqual(resumedSkills, ["skills/tdd/SKILL.md", "/abs/skills/review/SKILL.md"]);
 	});
 });
 
@@ -538,21 +348,10 @@ test("plan tasks[] preserve skills across launch and retries", async () => {
 		const initialRun = (started.details.runs as (RunRecord & { skills?: string[] })[])[0]!;
 		assert.deepEqual(initialRun.skills, ["skills/tdd/SKILL.md"]);
 
-		const sendKeysArgs = (): string[] =>
-			h.execCalls
-				.filter((call) => call.args.includes("send-keys"))
-				.flatMap((call) => call.args)
-				.filter((arg): arg is string => typeof arg === "string" && arg.includes("--provider"));
+		const skillFlagsOf = (args: string[]) => args.flatMap((a, i, arr) => (a === "--skill" && arr[i + 1] ? [arr[i + 1]] : []));
+		assert.deepEqual(skillFlagsOf(h.spawnedRpc.at(-1)?.options.args ?? []), ["skills/tdd/SKILL.md"]);
 
-		assert.match(sendKeysArgs().at(-1) ?? "", /--skill['"]?\s+['"]?skills\/tdd\/SKILL\.md['"]?/);
-
-		await h.writeResult(initialRun, {
-			version: 1,
-			status: "failed",
-			output: "",
-			error: "retry me",
-			finishedAt: Date.now(),
-		});
+		await h.failRun(initialRun, { error: "retry me" });
 		await waitFor(async () => {
 			const runs = await h.readRuns();
 			return runs.filter((r) => r.stepId === "skill-step").length === 2;
@@ -564,31 +363,23 @@ test("plan tasks[] preserve skills across launch and retries", async () => {
 		) as (RunRecord & { skills?: string[] }) | undefined;
 		assert.ok(retryRun, "retry run created");
 		assert.deepEqual(retryRun!.skills, ["skills/tdd/SKILL.md"]);
-		assert.match(sendKeysArgs().at(-1) ?? "", /--skill['"]?\s+['"]?skills\/tdd\/SKILL\.md['"]?/);
+		assert.deepEqual(skillFlagsOf(h.spawnedRpc.at(-1)?.options.args ?? []), ["skills/tdd/SKILL.md"]);
 
-		await h.writeResult(retryRun!, {
-			version: 1,
-			status: "completed",
-			output: "ok",
-			finishedAt: Date.now(),
-		});
-		await waitFor(() => sendKeysArgs().length === 3);
-		const plainCommand = sendKeysArgs().at(-1) ?? "";
+		await h.completeRun(retryRun!, { output: "ok" });
+		await waitFor(() => h.spawnedRpc.length === 3);
 		assert.equal(
-			/(?:^|\s|['"])--skill(?:\s|['"]|$)/.test(plainCommand),
+			(h.spawnedRpc.at(-1)?.options.args ?? []).includes("--skill"),
 			false,
 			"step without skills must not emit --skill",
 		);
 	});
 });
 
-test("PI_SUBAGENT_WORKER_EXTENSIONS and opencode-go auto-extension are forwarded and deduplicated", async () => {
+test("PI_SUBAGENT_WORKER_EXTENSIONS entries are forwarded and deduplicated", async () => {
 	await withHarness({}, async (h) => {
 		const sep = path.delimiter;
 		const subagentExt = path.resolve(import.meta.dirname, "..", "index.ts");
-		const opencodeExt = path.resolve(import.meta.dirname, "..", "..", "opencode-go-provider", "index.ts");
 
-		// 1. Default provider (openrouter): only PI_SUBAGENT_WORKER_EXTENSIONS + subagent extension.
 		await withEnv(
 			{
 				PI_SUBAGENT_WORKER_EXTENSIONS: `${subagentExt}, /ext/custom-a.ts${sep}/ext/custom-b.ts${sep} /ext/custom-a.ts`,
@@ -598,49 +389,17 @@ test("PI_SUBAGENT_WORKER_EXTENSIONS and opencode-go auto-extension are forwarded
 			},
 		);
 
-		const sendKeysCommands = (): string[] =>
-			h.execCalls
-				.filter((call) => call.args.includes("send-keys"))
-				.flatMap((call) => call.args)
-				.filter((arg): arg is string => typeof arg === "string" && arg.includes("--provider"));
-
-		const firstCmd = sendKeysCommands().at(-1) ?? "";
-		assert.equal(firstCmd.split("--extension").length - 1, 3, `expected subagent + 2 extra extensions in: ${firstCmd}`);
-		assert.ok(firstCmd.includes("/ext/custom-a.ts"), "custom-a included");
-		assert.ok(firstCmd.includes("/ext/custom-b.ts"), "custom-b included");
-		assert.equal(firstCmd.includes("opencode-go-provider"), false, "openrouter run must not load opencode-go-provider");
-
-		// 2. opencode-go provider auto-includes local opencode-go-provider/index.ts once, even if duplicated in env.
-		h.ctx.modelRegistry = {
-			find: (provider: string, id: string) => ({ provider, id }),
-			hasConfiguredAuth: () => true,
-			getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key" }),
-		};
-		await withEnv(
-			{
-				PI_SUBAGENT_WORKER_EXTENSIONS: opencodeExt,
-			},
-			async () => {
-				await h.call("subagent", {
-					task: "opencode-go task",
-					provider: "opencode-go",
-					model: "hy4-flash-free",
-				});
-			},
-		);
-		const secondCmd = sendKeysCommands().at(-1) ?? "";
-		assert.equal(secondCmd.split("--extension").length - 1, 2, `expected subagent + deduplicated opencode-go-provider in: ${secondCmd}`);
-		assert.ok(secondCmd.includes(opencodeExt), "opencode-go-provider included");
+		const args = h.spawnedRpc.at(-1)?.options.args ?? [];
+		const exts = args.flatMap((a, i, arr) => (a === "--extension" && arr[i + 1] ? [arr[i + 1]] : []));
+		assert.equal(exts.length, 3, `expected subagent + 2 extra extensions in: ${exts.join(", ")}`);
+		assert.ok(exts.includes("/ext/custom-a.ts"), "custom-a included");
+		assert.ok(exts.includes("/ext/custom-b.ts"), "custom-b included");
 	});
 });
 
 test("PI_SUBAGENT_WORKER_EXTENSIONS preserves scheme specifiers without splitting on scheme colons or resolving paths", async () => {
 	await withHarness({}, async (h) => {
-		const sendKeysCommands = (): string[] =>
-			h.execCalls
-				.filter((call) => call.args.includes("send-keys"))
-				.flatMap((call) => call.args)
-				.filter((arg): arg is string => typeof arg === "string" && arg.includes("--provider"));
+		const extFlagsOf = (args: string[]) => args.flatMap((a, i, arr) => (a === "--extension" && arr[i + 1] ? [arr[i + 1]] : []));
 
 		await withEnv(
 			{
@@ -651,10 +410,10 @@ test("PI_SUBAGENT_WORKER_EXTENSIONS preserves scheme specifiers without splittin
 			},
 		);
 
-		const cmd = sendKeysCommands().at(-1) ?? "";
-		assert.equal(cmd.split("--extension").length - 1, 3, `expected subagent + 2 worker extensions in: ${cmd}`);
-		assert.match(cmd, /--extension['"]?\s+['"]?builtin:llama\.cpp['"]?(?:\s|$)/);
-		assert.match(cmd, /--extension['"]?\s+['"]?\/tmp\/custom-ext\.ts['"]?(?:\s|$)/);
+		const exts = extFlagsOf(h.spawnedRpc.at(-1)?.options.args ?? []);
+		assert.equal(exts.length, 3, `expected subagent + 2 worker extensions in: ${exts.join(", ")}`);
+		assert.ok(exts.includes("builtin:llama.cpp"));
+		assert.ok(exts.includes("/tmp/custom-ext.ts"));
 
 		const schemeSpecifiers = [
 			"builtin:llama.cpp",
@@ -674,14 +433,14 @@ test("PI_SUBAGENT_WORKER_EXTENSIONS preserves scheme specifiers without splittin
 			},
 		);
 
-		const schemesCmd = sendKeysCommands().at(-1) ?? "";
+		const schemeExts = extFlagsOf(h.spawnedRpc.at(-1)?.options.args ?? []);
 		assert.equal(
-			schemesCmd.split("--extension").length - 1,
+			schemeExts.length,
 			1 + schemeSpecifiers.length,
-			`expected subagent + ${schemeSpecifiers.length} worker extensions in: ${schemesCmd}`,
+			`expected subagent + ${schemeSpecifiers.length} worker extensions in: ${schemeExts.join(", ")}`,
 		);
 		for (const spec of schemeSpecifiers) {
-			assert.ok(schemesCmd.includes(spec), `expected verbatim specifier ${spec} in: ${schemesCmd}`);
+			assert.ok(schemeExts.includes(spec), `expected verbatim specifier ${spec} in: ${schemeExts.join(", ")}`);
 		}
 	});
 });
@@ -708,25 +467,249 @@ test(
 					await h.call("subagent", { task: `colon-delimited ${envValue}` });
 				},
 			);
-			const commands = h.execCalls
-				.filter((call) => call.args.includes("send-keys"))
-				.flatMap((call) => call.args)
-				.filter((arg): arg is string => typeof arg === "string" && arg.includes("--provider"));
-			assert.equal(commands.length, 1, `expected single launch command for ${envValue}`);
-			const colonCmd = commands[0] ?? "";
+			assert.equal(h.spawnedRpc.length, 1, `expected single launch for ${envValue}`);
+			const colonExts = (h.spawnedRpc[0]?.options.args ?? []).flatMap((a, i, arr) => (a === "--extension" && arr[i + 1] ? [arr[i + 1]] : []));
 			assert.equal(
-				colonCmd.split("--extension").length - 1,
+				colonExts.length,
 				1 + expectedSpecs.length,
-				`expected subagent + ${expectedSpecs.length} worker extensions for ${envValue} in: ${colonCmd}`,
+				`expected subagent + ${expectedSpecs.length} worker extensions for ${envValue} in: ${colonExts.join(", ")}`,
 			);
 			for (const spec of expectedSpecs) {
-				const escaped = spec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-				assert.match(
-					colonCmd,
-					new RegExp(`--extension['"]?\\s+['"]?${escaped}['"]?(?:\\s|$)`),
-					`expected exact specifier ${spec} for ${envValue} in: ${colonCmd}`,
-				);
+				assert.ok(colonExts.includes(spec), `expected exact specifier ${spec} for ${envValue}`);
 			}
 		});
 	}
 });
+
+test("isReadOnlySubagentRole identifies explore and research regardless of casing/whitespace", () => {
+	const isReadOnly = (__test__ as Record<string, unknown>).isReadOnlySubagentRole as (role?: string) => boolean;
+	assert.equal(typeof isReadOnly, "function");
+	assert.equal(isReadOnly("explore"), true);
+	assert.equal(isReadOnly("research"), true);
+	assert.equal(isReadOnly(" Explore "), true);
+	assert.equal(isReadOnly("RESEARCH"), true);
+	assert.equal(isReadOnly("coder"), false);
+	assert.equal(isReadOnly("reviewer"), false);
+	assert.equal(isReadOnly("security-reviewer"), false);
+	assert.equal(isReadOnly(""), false);
+	assert.equal(isReadOnly(undefined), false);
+});
+
+test("subagent child mode enforces read-only bash for explore/research without orchestratorExtension, including nested codemode calls, and leaves coder unrestricted", async () => {
+	const registerChildOnly = async (role: string, runDir: string) => {
+		const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<unknown> | unknown>>();
+		const pi = {
+			registerFlag: () => undefined,
+			getFlag: () => undefined,
+			registerTool: () => {
+				throw new Error("read-only child must not register parent tools");
+			},
+			registerMessageRenderer: () => undefined,
+			on: (event: string, handler: (event: unknown, ctx: unknown) => Promise<unknown> | unknown) => {
+				const list = handlers.get(event) ?? [];
+				list.push(handler);
+				handlers.set(event, list);
+				return () => {
+					handlers.set(
+						event,
+						(handlers.get(event) ?? []).filter((h) => h !== handler),
+					);
+				};
+			},
+			getThinkingLevel: () => "medium",
+			sendMessage: () => undefined,
+			exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+		};
+		await withEnv(
+			{
+				PI_TMUX_SUBAGENT_CHILD: "1",
+				PI_TMUX_SUBAGENT_RESULT: path.join(runDir, "result.json"),
+				PI_SUBAGENT_ROLE: role,
+			},
+			async () => {
+				subagentExtension(pi as never);
+				// Trigger session_start so PI_SUBAGENT_ROLE is scrubbed; enforcement must keep using the latched role.
+				for (const handler of handlers.get("session_start") ?? []) {
+					await handler({}, { sessionManager: { getSessionFile: () => path.join(runDir, "child.jsonl"), getBranch: () => [] } });
+				}
+				assert.equal(process.env.PI_SUBAGENT_ROLE, undefined, "session_start must scrub PI_SUBAGENT_ROLE");
+			},
+		);
+		return {
+			fireToolCall: async (event: Record<string, unknown>) => {
+				for (const handler of handlers.get("tool_call") ?? []) {
+					const result = await handler(event, {});
+					if (result !== undefined) return result;
+				}
+				return undefined;
+			},
+		};
+	};
+
+	await withTempAgentDir(async (agentDir) => {
+		for (const role of ["explore", " Research "] as const) {
+			const runDir = path.join(agentDir, "tmux-subagents", "session", `child-ro-${role.trim().toLowerCase()}`);
+			await mkdir(runDir, { recursive: true });
+			const child = await registerChildOnly(role, runDir);
+
+			// Direct and nested codemode read-only bash/powershell commands are allowed
+			for (const cmd of ["ls -la", "stat package.json", "wc -l README.md", "git status", "git log -n 5"]) {
+				assert.equal(
+					await child.fireToolCall({ toolName: "bash", toolCallId: "tc-1", input: { command: cmd } }),
+					undefined,
+					`expected direct bash allowed for ${role.trim()}: ${cmd}`,
+				);
+				assert.equal(
+					await child.fireToolCall({
+						toolName: "bash",
+						toolCallId: "cm-1/1",
+						parentToolCallId: "cm-1",
+						input: { command: cmd },
+					}),
+					undefined,
+					`expected nested codemode bash allowed for ${role.trim()}: ${cmd}`,
+				);
+			}
+
+			// Non-bash tools are untouched
+			assert.equal(
+				await child.fireToolCall({ toolName: "read", toolCallId: "tc-r", input: { path: "README.md" } }),
+				undefined,
+			);
+
+			// Disallowed direct and nested codemode bash & powershell commands are blocked with worker-specific guidance
+			for (const [toolName, cmd, expectedPattern] of [
+				["bash", "rm -rf /tmp/foo", /read-only.*workers are restricted/i],
+				["bash", "git status && ls", /chaining|redirect|subshell/i],
+				["bash", "ls > out.txt", /redirect/i],
+				["powershell", "git push origin main", /report what cannot be run/i],
+				["powershell", "npm test", /read`\/`grep`\/`find`\/`ls/],
+			] as const) {
+				const directRes = (await child.fireToolCall({
+					toolName,
+					toolCallId: "tc-bad",
+					input: { command: cmd },
+				})) as { block?: boolean; reason?: string } | undefined;
+				assert.equal(directRes?.block, true, `expected direct ${toolName} "${cmd}" blocked for ${role.trim()}`);
+				assert.match(directRes?.reason ?? "", expectedPattern);
+				assert.doesNotMatch(directRes?.reason ?? "", /\bsubagent\s*\(/i);
+
+				const nestedRes = (await child.fireToolCall({
+					toolName,
+					toolCallId: "cm-2/1",
+					parentToolCallId: "cm-2",
+					input: { command: cmd },
+				})) as { block?: boolean; reason?: string } | undefined;
+				assert.equal(nestedRes?.block, true, `expected nested ${toolName} "${cmd}" blocked for ${role.trim()}`);
+				assert.match(nestedRes?.reason ?? "", expectedPattern);
+				assert.doesNotMatch(nestedRes?.reason ?? "", /\bsubagent\s*\(/i);
+			}
+		}
+
+		// Coder worker child remains unrestricted for both direct and nested codemode bash/powershell
+		const coderDir = path.join(agentDir, "tmux-subagents", "session", "child-coder");
+		await mkdir(coderDir, { recursive: true });
+		const coder = await registerChildOnly("coder", coderDir);
+		for (const [toolName, cmd] of [
+			["bash", "rm -rf /tmp/foo"],
+			["bash", "npm test"],
+			["powershell", "git commit -m 'ok'"],
+		] as const) {
+			assert.equal(
+				await coder.fireToolCall({ toolName, toolCallId: "tc-c", input: { command: cmd } }),
+				undefined,
+				`coder direct ${toolName} must remain allowed: ${cmd}`,
+			);
+			assert.equal(
+				await coder.fireToolCall({
+					toolName,
+					toolCallId: "cm-3/1",
+					parentToolCallId: "cm-3",
+					input: { command: cmd },
+				}),
+				undefined,
+				`coder nested ${toolName} must remain allowed: ${cmd}`,
+			);
+		}
+
+		// reviewer and security-reviewer must also keep unrestricted bash in child mode
+		for (const role of ["reviewer", "security-reviewer"] as const) {
+			const revDir = path.join(agentDir, "tmux-subagents", "session", `child-${role}`);
+			await mkdir(revDir, { recursive: true });
+			const child = await registerChildOnly(role, revDir);
+			for (const [toolName, cmd] of [
+				["bash", "npm test"],
+				["bash", "git status && npm test"],
+				["powershell", "node --test"],
+			] as const) {
+				assert.equal(
+					await child.fireToolCall({ toolName, toolCallId: `tc-${role}`, input: { command: cmd } }),
+					undefined,
+					`${role} direct ${toolName} must remain allowed: ${cmd}`,
+				);
+				assert.equal(
+					await child.fireToolCall({
+						toolName,
+						toolCallId: `cm-${role}/1`,
+						parentToolCallId: `cm-${role}`,
+						input: { command: cmd },
+					}),
+					undefined,
+					`${role} nested ${toolName} must remain allowed: ${cmd}`,
+				);
+			}
+		}
+	});
+});
+
+test("worker loop-breaker blocks repeated calls without instructing worker to call orchestrator_override", async () => {
+	await withTempAgentDir(async () => {
+		const host = createFakeHost();
+		await withEnv(
+			{
+				PI_TMUX_SUBAGENT_CHILD: "1",
+				PI_SUBAGENT_ROLE: "coder",
+			},
+			() => {
+				subagentExtension(host.pi);
+			},
+		);
+
+		const input = { command: "npm test" };
+		for (let i = 1; i <= 2; i++) {
+			assert.equal(await host.fire("tool_call", { toolName: "bash", toolCallId: `r-${i}`, input }), undefined);
+			await host.fire("tool_result", {
+				toolName: "bash",
+				toolCallId: `r-${i}`,
+				input,
+				isError: true,
+				content: [{ type: "text", text: "exit code 1" }],
+			});
+		}
+
+		const blocked = (await host.fire("tool_call", { toolName: "bash", toolCallId: "r-3", input })) as
+			| { block?: boolean; reason?: string }
+			| undefined;
+		assert.equal(blocked?.block, true);
+		assert.match(blocked?.reason ?? "", /loop breaker/i);
+		assert.doesNotMatch(blocked?.reason ?? "", /orchestrator_override/);
+	});
+});
+
+test("subagent_resume with mode='follow_up' sends RPC follow_up to a live worker", async () => {
+	await withHarness({}, async (h) => {
+		const run = (await h.call("subagent", { task: "initial work" })).details as unknown as RunRecord;
+		const child = await h.waitForChild(run.id);
+
+		const res = await h.call("subagent_resume", {
+			id: run.id,
+			message: "also check edge cases",
+			mode: "follow_up",
+		});
+		assert.match(res.text, /Sent follow-up message to live subagent/);
+		const followUps = child.commands.filter((cmd) => cmd.type === "follow_up");
+		assert.equal(followUps.length, 1);
+		assert.equal(followUps[0]?.message, "also check edge cases");
+	});
+});
+

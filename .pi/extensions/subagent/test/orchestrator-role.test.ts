@@ -21,6 +21,7 @@ import { test } from "node:test";
 import subagentExtension from "../index.ts";
 import { createFakeHost } from "./fake-pi.ts";
 import { withEnv } from "./helpers.ts";
+import orchestratorExtension from "../../orchestrator/index.ts";
 import { ORCHESTRATOR_ROLE, isWorkerRole, resolveOrchestratorRole } from "../../orchestrator/role.ts";
 
 test("a process with no role marker is the parent", () => {
@@ -198,14 +199,21 @@ test("a child scrubs the worker marker at session_start, after every factory has
 			PI_TMUX_SUBAGENT_CHILD: "1",
 			PI_TMUX_SUBAGENT_RESULT: resultPath,
 			PI_ORCHESTRATOR_ROLE: "worker",
+			PI_SUBAGENT_ROLE: "explore",
 		},
 		async () => {
 			const host = createFakeHost({ sessionId: "child-role-scrub" });
 			subagentExtension(host.pi);
+			orchestratorExtension(host.pi, { role: "worker" });
 			assert.equal(
 				process.env.PI_ORCHESTRATOR_ROLE,
 				"worker",
 				"the factory must not scrub a marker the orchestrator may not have read yet",
+			);
+			assert.equal(
+				process.env.PI_SUBAGENT_ROLE,
+				"explore",
+				"the factory must not scrub PI_SUBAGENT_ROLE before orchestrator loads",
 			);
 			await host.fire("session_start", {});
 			assert.equal(
@@ -213,6 +221,22 @@ test("a child scrubs the worker marker at session_start, after every factory has
 				undefined,
 				"a nested pi launched from this worker's shell must not inherit the worker role",
 			);
+			assert.equal(
+				process.env.PI_SUBAGENT_ROLE,
+				undefined,
+				"a nested pi launched from this worker's shell must not inherit PI_SUBAGENT_ROLE",
+			);
+
+			// Orchestrator latched PI_SUBAGENT_ROLE=explore at factory load and enforces read-only bash
+			assert.equal(
+				await host.fire("tool_call", { toolName: "bash", input: { command: "stat package.json" } }),
+				undefined,
+			);
+			const blocked = (await host.fire("tool_call", {
+				toolName: "bash",
+				input: { command: "rm -rf /tmp/nope" },
+			})) as { block?: boolean; reason?: string } | undefined;
+			assert.equal(blocked?.block, true);
 		},
 	);
 	} finally {

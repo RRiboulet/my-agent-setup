@@ -753,18 +753,17 @@ export function registerWorkspace(pi: ExtensionAPI, options: WorkspaceRuntimeOpt
 			name: WORKSPACE_TOOL,
 			label: "Workspace presence",
 			description:
-				"See and announce this session in the repository-wide workspace shared by the main checkout and every linked worktree. Actions: join publishes a presence entry (pid, session, working directory, branch) and starts the heartbeat; leave removes it and releases this session's reservations; peers lists live sessions with their directory, branch and last-seen time. Joining is explicit: loading the extension writes nothing. The registry lives in the git common directory, never in the working tree. Outside a git repository the action is a no-op that says why.",
+				"Join, leave, or list peer sessions in the repo's shared workspace (join starts heartbeat; leave drops presence/locks; peers lists live sessions). Explicit join required; no-op outside git.",
 			promptSnippet: "Join, leave, or list peer sessions in this repository's shared workspace",
 			promptGuidelines: [
-				"Join the workspace before reserving paths or messaging peers; both require it.",
-				"Use `orchestrator_workspace` action \"peers\" to find a peer's session id before messaging it.",
+				"Join first before reserving or messaging peers (`peers` lists recipient ids).",
 			],
 			parameters: Type.Object({
 				action: Type.Union([Type.Literal("join"), Type.Literal("leave"), Type.Literal("peers")], {
 					description: "join, leave, or peers",
 				}),
 				ttlSeconds: Type.Optional(
-					Type.Number({ description: "Presence TTL for a join, in seconds (default 60, bounded 5–600)." }),
+					Type.Number({ description: "Presence TTL in seconds (5–600, default 60)." }),
 				),
 			}),
 			async execute(_id: string, params: Record<string, unknown>, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext) {
@@ -823,16 +822,15 @@ export function registerWorkspace(pi: ExtensionAPI, options: WorkspaceRuntimeOpt
 			name: MESSAGE_TOOL,
 			label: "Workspace message",
 			description:
-				"Send one targeted message to another live session in this repository's workspace. The recipient's own poller decides when it lands: an idle session is woken, a busy one is steered at its next safe boundary, and pending human input is never pre-empted. One peer message is released per turn, delivery is once per message id, and an undelivered message expires. A peer that left or expired is reported as gone. Requires a joined workspace; use `orchestrator_workspace` action \"peers\" for the id.",
+				"Send one targeted message to a live peer session (delivered per-turn when safe without pre-empting human input; expires if undelivered). Requires joined workspace; use `orchestrator_workspace` `peers` for `to`.",
 			promptSnippet: "Send a targeted message to one peer pi session in this repository",
 			promptGuidelines: [
-				"Message a peer only for coordination another session needs now; the message appears in its session with your id and directory.",
-				"Check live peers with `orchestrator_workspace` before messaging; a gone peer is reported, not queued.",
+				"Check live peers via `orchestrator_workspace` (`peers`) before messaging.",
 			],
 			parameters: Type.Object({
-				to: Type.String({ description: "Recipient session id (an unambiguous prefix is accepted)." }),
-				body: Type.String({ description: `Message body, at most ${MAX_MESSAGE_BODY_BYTES} bytes.` }),
-				ttlSeconds: Type.Optional(Type.Number({ description: "How long an undelivered message stays valid, in seconds (default 600, bounded 5–3600)." })),
+				to: Type.String({ description: "Recipient session id (or unique prefix)." }),
+				body: Type.String({ description: `Message body (max ${MAX_MESSAGE_BODY_BYTES} bytes).` }),
+				ttlSeconds: Type.Optional(Type.Number({ description: "Expiry in seconds (5–3600, default 600)." })),
 			}),
 			async execute(_id: string, params: Record<string, unknown>, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext) {
 				const ttlMs = typeof params.ttlSeconds === "number" ? clampMessageTtl(params.ttlSeconds * 1000) : undefined;

@@ -87,7 +87,7 @@ test("one fan-out launches every child with its own overrides and returns runs i
 	await withHarness({ maxConcurrent: "4" }, async (h) => {
 		const { plan, runs, text } = await callPlan(h, [
 			{ id: "alpha", task: "task alpha", cwd: ".pi", model: "model-a", thinking: "high" },
-			{ id: "beta", task: "task beta", provider: "openrouter", model: "model-b", thinking: "low" },
+			{ id: "beta", task: "task beta", provider: "dbx", model: "model-b", thinking: "low" },
 		]);
 
 		assert.deepEqual(
@@ -102,7 +102,7 @@ test("one fan-out launches every child with its own overrides and returns runs i
 		assert.equal(runs[0].cwd, path.resolve(process.cwd(), ".pi"));
 		assert.equal(runs[0].model, "model-a");
 		assert.equal(runs[0].thinking, "high");
-		assert.equal(runs[1].provider, "openrouter");
+		assert.equal(runs[1].provider, "dbx");
 		assert.equal(runs[1].model, "model-b");
 		assert.equal(runs[1].thinking, "low");
 		assert.equal(runs[0].planId, plan.id);
@@ -139,7 +139,7 @@ test("fan-out children share the standalone concurrency budget", async () => {
 
 		// Free a slot by finishing the standalone run; the next QUEUED plan step
 		// starts, so the plan shares the queue rather than opening its own.
-		await h.writeResult(single, completed());
+		await h.completeRun(single);
 		await waitFor(async () => (await readRunsOrEmpty(h)).find((run) => run.id === single.id)?.status === "completed");
 		await waitFor(async () => (await readRunsOrEmpty(h)).filter((run) => run.status === "running").length === 2);
 		runs = await readRunsOrEmpty(h);
@@ -159,12 +159,12 @@ test("a dependent step starts only after every dependency completed successfully
 		assert.equal(step(plan, "second").status, "pending");
 		assert.deepEqual(step(plan, "second").runIds, []);
 
-		await h.writeResult(runs[0], completed("first done"));
+		await h.completeRun(runs[0], { output: "first done" });
 		const second = await runForStep(h, "second");
 		assert.equal(second.task, "task second");
 		assert.equal(step(await waitForPlan(h, (candidate) => step(candidate, "first").status === "completed", "first never completed"), "second").status, "running");
 
-		await h.writeResult(second, completed("second done"));
+		await h.completeRun(second, { output: "second done" });
 		const finished = await waitForPlan(h, (candidate) => candidate.status === "completed", "the plan never completed");
 		assert.deepEqual(
 			finished.steps.map((candidate) => candidate.status),
@@ -210,7 +210,7 @@ test("stop abandons queued steps: no further step starts and the plan is failed"
 		assert.equal(runs[0].status, "running");
 		assert.equal(runs[1].status, "queued");
 
-		await h.writeResult(runs[0], failed("broken"));
+		await h.failRun(runs[0], { error: "broken" });
 		const failedPlan = await waitForPlan(h, (candidate) => candidate.status === "failed", "the stop plan never failed");
 		assert.equal(step(failedPlan, "a").status, "failed");
 		assert.equal(step(failedPlan, "b").status, "cancelled");
@@ -236,13 +236,13 @@ test("continue cancels only the failed step's dependents and lets an independent
 		assert.ok(runA && runC, "both independent steps start together");
 		assert.equal(step(plan, "b").status, "pending");
 
-		await h.writeResult(runA, failed("broken"));
+		await h.failRun(runA, { error: "broken" });
 		const advanced = await waitForPlan(h, (candidate) => step(candidate, "a").status === "failed", "a never failed");
 		assert.equal(step(advanced, "b").status, "cancelled");
 		assert.deepEqual(step(advanced, "b").runIds, [], "a dependent of a failure is never launched");
 		assert.equal(step(advanced, "c").status, "running");
 
-		await h.writeResult(runC, completed("c done"));
+		await h.completeRun(runC, { output: "c done" });
 		const finished = await waitForPlan(h, (candidate) => candidate.status === "failed", "the plan never settled");
 		assert.equal(step(finished, "c").status, "completed", "the independent sibling was not failed by a's failure");
 		assert.equal(step(finished, "a").status, "failed");
@@ -257,7 +257,7 @@ test("a retried step stops at its cap and the attempts stay visible in plan stat
 		assert.equal(step(plan, "flaky").attempts, 1);
 		assert.equal(step(plan, "flaky").retries, 1);
 
-		await h.writeResult(first, failed("first failure"));
+		await h.failRun(first, { error: "first failure" });
 		const retried = await waitForPlan(h, (candidate) => step(candidate, "flaky").runIds.length === 2, "the step was never retried");
 		const secondId = step(retried, "flaky").runIds[1];
 		assert.notEqual(secondId, first.id, "a retry is a new run, with its own report and usage");
@@ -266,7 +266,7 @@ test("a retried step stops at its cap and the attempts stay visible in plan stat
 
 		const second = (await readRunsOrEmpty(h)).find((run) => run.id === secondId);
 		assert.ok(second);
-		await h.writeResult(second, failed("second failure"));
+		await h.failRun(second, { error: "second failure" });
 		const capped = await waitForPlan(h, (candidate) => candidate.status === "failed", "the retry cap never stopped the step");
 		const finalStep = step(capped, "flaky");
 		assert.equal(finalStep.status, "failed");
@@ -311,7 +311,7 @@ test("a plan record is persisted beside the runs and survives a reload", async (
 			assert.equal(plans[0].id, planId);
 			assert.deepEqual(
 				plans[0].steps.map((candidate) => candidate.status),
-				["running", "running"],
+				["failed", "running"],
 			);
 			await waitFor(async () => (await readRunsOrEmpty(second)).filter((run) => run.stepId).length === 2);
 			assert.equal((await readRunsOrEmpty(second)).length, 2, "the reload starts the admitted run, not a duplicate step");
@@ -321,49 +321,3 @@ test("a plan record is persisted beside the runs and survives a reload", async (
 	});
 });
 
-test("a stop landing while a child is being submitted kills it instead of starting it", async () => {
-	// The submission itself is a window: with two slots both steps are admitted at
-	// once, so step a can fail while step b's `Enter` is in flight. The stop policy
-	// then abandons b's run; without a re-check after the submission, launchRun
-	// overwrites that cancellation with "running" and leaves a child the policy
-	// refused. Holding Enter open until the plan records the abandonment makes the
-	// race deterministic instead of hoping the watcher tick lands in the window.
-	let enters = 0;
-	let harness: Harness | undefined;
-	await withHarness(
-		{
-			maxConcurrent: "2",
-			async duringEnterSent() {
-				enters += 1;
-				if (enters !== 2 || !harness) return;
-				const first = (await harness.readRuns()).find((run) => run.stepId === "a");
-				if (!first) return;
-				await harness.writeResult(first, failed("broken"));
-				await waitForPlan(
-					harness,
-					(candidate) => step(candidate, "b").status === "cancelled",
-					"the stop policy never abandoned b",
-				);
-			},
-		},
-		async (h) => {
-			harness = h;
-			const { runs } = await callPlan(
-				h,
-				[
-					{ id: "a", task: "task a" },
-					{ id: "b", task: "task b" },
-				],
-				{ failurePolicy: "stop" },
-			);
-			const b = runs.find((run) => run.stepId === "b");
-			assert.ok(b, "the request returned b");
-
-			const persisted = (await h.readRuns()).find((run) => run.id === b.id);
-			// `startedAt` is set when the run is admitted to a tmux session, before its
-			// command goes out, so the status is the discriminator: without the re-check
-			// the abandoned run is written back as `running` and the child is left alive.
-			assert.equal(persisted?.status, "cancelled", "an abandoned submission must not become running");
-		},
-	);
-});

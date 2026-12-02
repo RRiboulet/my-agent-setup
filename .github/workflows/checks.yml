@@ -87,13 +87,6 @@ jobs:
       - name: Devcontainer resolve/version kit tests
         run: sh .devcontainer/resolve-agent-versions.test.sh
 
-      # The postCreate Vibe seeding kit: the real install.sh --vibe against a
-      # fake repo and HOME with a stub CLI, pinning the volume-seeding
-      # idempotency postCreate relies on - byte-identical re-runs, a model pin
-      # never clobbered, trust merged rather than overwritten.
-      - name: Devcontainer postCreate Vibe seeding kit tests
-        run: sh .devcontainer/seed-vibe.test.sh
-
       # The version-policy gate: an exact pin must equal its resolved record
       # ("latest" may drift) and a missing or empty file fails loudly. The
       # same helper the Dockerfile install layers and postCreate.sh run.
@@ -105,9 +98,6 @@ jobs:
 
       - name: Provider tests
         run: cd .pi/extensions/opencode-go-provider && node --test
-
-      - name: Vibe plugin tests
-        run: node --test vibe-plugin/tests/*.test.mjs
 
       - name: Rule-table checker tests
         run: node --test skills/prevent-recurrence/scripts/test/*.test.mjs

@@ -21,16 +21,16 @@ node tools/bench/run.mjs --list
 
 # the cells, without spending a token (resolves and validates the repos, so the
 # fixture worktrees have to exist; --list is the view that does not need them)
-node tools/bench/run.mjs --state baseline --tasks head-hash,devc-ls --models deepseek-v4.1-flash --dry-run
+node tools/bench/run.mjs --state baseline --tasks head-hash,devc-ls --models model_service.models.1adp-deepseek-4-1-flash --dry-run
 
 # the same recorded task set, pointed at another clean checkout
-node tools/bench/run.mjs --state baseline --tasks head-hash --models deepseek-v4.1-flash --repo /path/to/a/clean/checkout
+node tools/bench/run.mjs --state baseline --tasks head-hash --models model_service.models.1adp-deepseek-4-1-flash --repo /path/to/a/clean/checkout
 
 # one task, one model, real run
-node tools/bench/run.mjs --state baseline --tasks head-hash --models deepseek-v4.1-flash
+node tools/bench/run.mjs --state baseline --tasks head-hash --models model_service.models.1adp-deepseek-4-1-flash
 
 # the full grid
-node tools/bench/run.mjs --state baseline --models deepseek-v4.1-flash,glm-5.3-flash,hy4-flash-free
+node tools/bench/run.mjs --state baseline --models model_service.models.1adp-deepseek-4-1-flash,model_service.models.1adp-gemini-4-hydrogen
 ```
 
 A cell is (task, model, state) and writes one JSON file to
@@ -128,12 +128,12 @@ two `devc` tasks are the recorded exception: see `allowDirty` above.)
 
 ### Models
 
-`hy4-flash-free` is live on `opencode-go` but absent from `enabledModels` in the
-agent settings. Add it there, not to the model catalogue:
+Ensure your configured `dbx` benchmark models are enabled in `enabledModels` in
+the agent settings:
 
 ```json
-"enabledModels": ["opencode-go/beam-free", "opencode-go/deepseek-v4.1-flash",
-                  "opencode-go/glm-5.3-flash", "opencode-go/hy4-flash-free"]
+"enabledModels": ["dbx/model_service.models.1adp-deepseek-4-1-flash",
+                  "dbx/model_service.models.1adp-gemini-4-hydrogen"]
 ```
 
 ## `devc` latency
@@ -162,13 +162,6 @@ Scans every `~/.pi/agent*` session for a `SKILL.md` read (a `read` path or a
 bash `cat`/`sed` mention), grouped by skill and by session. This is the table
 ticket 05's prune is decided by. Every model cell also records
 `metrics.skillLoads` for its own run.
-
-## The manual repo-explorer trials
-
-TUI interaction cannot be driven by a model or a headless script honestly. See
-[repo-explorer-trials.md](repo-explorer-trials.md): five timed trials of "what
-changed in this branch and what does the diff say", at 80×24, before and after
-ticket 04.
 
 ## Tests
 

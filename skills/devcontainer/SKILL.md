@@ -1,147 +1,65 @@
 ---
 name: devcontainer
-description: "Work inside a project's devcontainer from a headless host with `devc`. Use when: running commands inside a project container; a container build, dev server or database misbehaves; or the user asks to open, rebuild, stop or diagnose a devcontainer."
+description: "Build, run, and troubleshoot devcontainers from a headless host or inside a container. Use when: running commands in a project container; starting, rebuilding, or stopping one; or diagnosing container builds, UIDs, volumes, or ports."
 ---
 
-# devcontainers with `devc`
+# Devcontainers
 
-`devc` is a small wrapper around `@devcontainers/cli`: it resolves the project,
-runs `devcontainer up` (idempotent, and it recreates a container whose config
-changed), checks that the container user's uid matches the host's, and then
-either attaches a login shell in tmux or runs one command.
+Operate devcontainers reliably across `@devcontainers/cli`, `docker` / `docker compose`, and optional wrapper scripts such as `devc` when installed.
 
-There is no editor on this host. "Open a devcontainer" means *ensure it is
-running, then run something inside it*.
+## 1. Check where you are running
 
-## The one rule that matters for an agent
+Determine whether the shell is already inside a container before invoking host-side container tools:
 
-**Never run the attaching form from a tool call.** `devc <name>` and bare `devc`
-exec `tmux new-session -A`, which blocks until the session ends — the tool call
-hangs, and the human's session is abandoned mid-command. Use `devc up` and
-`devc <name> -- <command>` instead. Say so if the user asks for an interactive
-shell: they run `devc <name>` themselves.
+- **Inside-container signals:** `/.dockerenv`, `/run/.containerenv`, container cgroup markers, or lifecycle/container env vars (`DEVCONTAINER`, `REMOTE_CONTAINERS`, `CODESPACES`).
+- **Already inside:** run project commands directly in the workspace, and read `.devcontainer/devcontainer.json` or compose files for service names and ports. Avoid calling `devcontainer up` unless Docker-in-Docker is explicitly configured.
+- **On a headless host:** manage the container with `@devcontainers/cli` and `docker`. Check `command -v devc` if a project provides a `devc` wrapper.
 
-## Commands
+## 2. Keep every tool call non-interactive
 
-| Goal | Command |
-|---|---|
-| list projects, state, published ports | `devc ls` |
-| make sure it is built and running | `devc up <name>` |
-| run one command inside | `devc <name> -- <cmd...>` |
-| recreate the container (named volumes kept) | `devc rebuild <name>` |
-| recreate and rebuild the image without cache | `devc rebuild <name> --no-cache` |
-| stop it (volumes kept) | `devc stop <name>` |
-| preflight and known blockers | `devc doctor [name]` |
-| show what would run, do nothing | `DEVC_DRY_RUN=1 devc ...` |
+Run commands non-interactively so tool calls return instead of hanging on an interactive TTY or multiplexer:
 
-`<name>` is the project directory's basename (`pupkeep`, `analytics-agent`,
-`my-agent-setup`) or an absolute path. Projects come from an allowlist in
-`~/.config/devc/roots`; add a root there rather than guessing a path.
+- Use `devcontainer up --workspace-folder <dir>` and `devcontainer exec --workspace-folder <dir> <cmd...>` (or `docker compose exec -T ...` / `devc <name> -- <cmd...>` when `devc` is installed).
+- Never invoke attaching commands from a tool call (`docker exec -it`, `docker attach`, `devc <name>` without `--`, or `tmux attach`). If the user asks for an interactive shell, print the command for them to run.
 
-`devc <name> -- <cmd>` is exactly `devcontainer exec --workspace-folder <dir> <cmd>`,
-so any command that works in the container works here. Raw equivalents are fine
-when debugging: `devcontainer up --workspace-folder <dir>`,
-`devcontainer exec --workspace-folder <dir> bash -lc '...'`, and
-`docker ps --filter label=devcontainer.local_folder=<dir>`.
+## 3. Standard commands
 
-## Before running anything
+| Goal | Standard CLI (`@devcontainers/cli` / `docker`) | Optional `devc` wrapper |
+|---|---|---|
+| List running devcontainers | `docker ps --filter label=devcontainer.local_folder` | `devc ls` |
+| Start or update if config changed | `devcontainer up --workspace-folder <dir>` | `devc up <name>` |
+| Run one command inside | `devcontainer exec --workspace-folder <dir> bash -lc '<cmd>'` | `devc <name> -- <cmd...>` |
+| Recreate after config change | `devcontainer up --workspace-folder <dir> --remove-existing-container` | `devc rebuild <name>` |
+| Rebuild image without cache | `devcontainer up --workspace-folder <dir> --remove-existing-container --build-no-cache` | `devc rebuild <name> --no-cache` |
+| Stop container (keep volumes) | `docker stop <id>` or `docker compose stop` | `devc stop <name>` |
+| Preflight / diagnostics | `docker info`, `devcontainer --version` | `devc doctor [name]` |
 
-Run `devc doctor` once per session. It reports the Docker daemon and its
-architecture, the CLI version, free disk, host uid vs container uid, stale
-config, and per-project blockers. If it says nothing blocking, go ahead.
+## 4. Long builds and background services
 
-If `docker info` fails with "permission denied", this agent process predates the
-user's addition to the `docker` group: prefix commands with
-`sg docker -c '...'`, or tell the user to re-login and restart pi (Vibe: restart
-the Vibe session).
+- **Long builds:** First builds and `postCreateCommand` / `onCreateCommand` hooks often outlast a single tool timeout. Start them detached with log output and poll progress instead of guessing large timeouts:
 
-## Long builds
+  ```bash
+  nohup devcontainer up --workspace-folder <dir> > /tmp/devcontainer-up.log 2>&1 &
+  sleep 30; tail -n 20 /tmp/devcontainer-up.log
+  ```
 
-A first build is 5–30 minutes (apt, npm, features, database init) and a tool call
-will time out before it finishes. Do not raise the timeout and hope: start it
-detached and poll, e.g.
+  Avoid running a second `up` or `rebuild` concurrently against the same workspace.
+- **Background servers:** Detach servers inside the container with redirected logs (`nohup <cmd> > /tmp/server.log 2>&1 &`) and verify readiness with a health check or log tail; a foregrounded server blocks `exec`.
 
-```bash
-nohup devc up analytics-agent > /tmp/devc-aa.log 2>&1 &
-sleep 60; tail -5 /tmp/devc-aa.log; devc ls
-```
+## 5. Protect volumes, UIDs, and ports
 
-`devc` takes a per-project `flock`, so a second invocation waits instead of
-racing the first. The lock covers the build-time half of a run — the probe, the
-config-hash stamp, the uid check, and `devc rebuild` — and is released before an
-interactive session attaches, so it does not protect a shell that is already
-running inside the container: `devc rebuild` on a project you are attached to
-replaces the container under that session. Holding it for the life of every
-session instead is what deadlocked the project for every other run.
+- **Preserve named volumes:** Stop or recreate containers with `docker compose down`, `docker stop`, or `--remove-existing-container`. Never run `docker compose down -v`, `docker system prune --volumes`, or `docker volume rm` unless the user explicitly asks to wipe persisted databases, caches, or credentials.
+- **Keep UID mapping intact:** Run `devcontainer` and `devc` as the normal host user, never under `sudo`, and keep `updateRemoteUserUID` enabled (never pass `--update-remote-user-uid-default never` or set `updateRemoteUserUID: false`). Running as root or skipping UID remap can leave bind-mounted workspace files owned by an unmatched UID.
+- **Bind loopback, not `0.0.0.0`:** In headless setups, `forwardPorts` in `devcontainer.json` is an editor/IDE feature and does not publish host ports on its own. Publish needed ports on `127.0.0.1:<port>:<port>` in compose/run config (and tunnel from remote machines with `ssh -L`) rather than exposing `0.0.0.0`.
 
-## Running a server
-
-Detach it and read its log; a foregrounded server blocks the exec call:
-
-```bash
-devc pupkeep -- bash -lc 'nohup npm start -- --access lan --data /tmp/pupkeep-dev > /tmp/start.log 2>&1 &'
-sleep 3; devc pupkeep -- curl -fsS http://127.0.0.1:8787/healthz
-```
-
-Ports are published on the **host's loopback** (`127.0.0.1:8787`,
-`127.0.0.1:8000`), so `curl` from the host works and nothing is exposed to the
-internet. `forwardPorts` in `devcontainer.json` is a VS Code feature and does
-nothing here; do not "fix" a missing port by publishing `0.0.0.0`.
-
-## Rules that prevent damage
-
-- Never run `docker compose down -v`, `docker system prune --volumes`, or
-  anything that removes a named volume. They hold each container's pi sessions,
-  gh config and (analytics) the Olist database; on Vibe the `VIBE_HOME` volume
-  holds Vibe state the same way. Provider keys and `GH_TOKEN`
-  are **not** in a volume; they arrive from the host environment through
-  `${localEnv:...}` and `~/.config/devc/env`.
-- Never run `devc` or `devcontainer` under `sudo`. Root skips the uid remap, and
-  a project's `postCreate` then chowns the bind-mounted checkout to a uid the
-  host user does not own.
-- Do not pass `--update-remote-user-uid-default never` or set
-  `updateRemoteUserUID: false`. `devc` refuses to attach when the uids differ;
-  that guard is the fix, not an obstacle.
-- Do not edit `iptables`, `sshd_config.d`, or the Oracle cloud rules to make a
-  container reachable. Ports go to loopback and out through `ssh -L`.
-- `devc rebuild` recreates the container; it does not delete images or volumes.
-  `--no-cache` is for a genuinely stale image, not for a config change.
-
-## Troubleshooting
+## 6. Troubleshooting
 
 | Symptom | Check | Fix |
 |---|---|---|
-| `docker: permission denied` | `id -nG`, `docker info` | `sg docker -c '...'`, or re-login |
-| `devc doctor` says **stale** | config hash changed | `devc up <name>` recreates it |
-| `devc up` says uid mismatch | container user uid ≠ host uid | `devc rebuild <name>`; never disable the remap |
-| command not found inside | `devc <name> -- bash -lc 'command -v x'`; `echo $PATH` | the tool is missing from the image, or only on a login shell |
-| build fails with "additional privileges requested: … fs.read" | `docker compose build` needs the feature Dockerfile inlined | declare `features` explicitly in `devcontainer.json` (auto-mapped defaults take the broken path on CLI 0.90 + Docker 29) |
-| Postgres unreachable | `devc analytics-agent -- bash -lc 'exec 3<>/dev/tcp/postgres/5432'` | it is a compose service, not `localhost`; `devc doctor` for state |
-| pi looks different inside a tmux panel (256 colours, blended tool/thinking sections) | `devc <name> -- bash -lc 'echo PI_TRUE_COLOR=$PI_TRUE_COLOR COLORTERM=$COLORTERM'` | those variables are missing because tmux does not forward `COLORTERM`: `~/.tmux.conf` has to supply them (`setenv -g COLORTERM truecolor`, `setenv -g PI_TRUE_COLOR 1`). `set -as terminal-features ",*:RGB"` is not the fix for this — it tells tmux what the *outer* terminal can render and changes no inner environment (measured: `TERM` and `tput colors` are identical with or without it). Rebuild after a config change to re-copy `~/.tmux.conf`, and remember a long-lived server does **not** re-read it: `setenv -g` reaches only panes created afterwards, so existing panels keep the old environment until the server is restarted (see the `tmux` skill for what that kills; `PI_TRUE_COLOR` is pi's — on Vibe only `COLORTERM` applies) |
-| container exists but is the old config | `devc doctor` | `devc rebuild <name>` |
-
-## Host and project facts (this VM)
-
-- Ubuntu 24.04, aarch64, Docker 29.9.2, `@devcontainers/cli` 0.90.0, `devc` at
-  `~/bin/devc` (symlink into `my-agent-setup/bin`).
-- Containers run as uid 1001 (`ubuntu`), remapped by the CLI's
-  `updateRemoteUserUID`; all four projects build natively for arm64.
-- **pupkeep** (`~/pupkeep`): Node 24 + pi 1.5.0; server on 8787; `npm test`
-  inside is 895 tests. cloudflared is installed per architecture.
-- **lol-dataset** (`~/lol-dataset`): the dataset tooling; its devcontainer uses
-  a private `lol-dataset-pi-config` volume and excludes the vendored
-  `.pi/extensions`/`.pi/skills` tree so only the image-baked package loads
-  (Vibe: no Vibe wiring — lol-dataset is recipe-only).
-- **Every project except my-agent-setup** bakes `my-agent-setup` at the tag in
-  its `.devcontainer/pi-agent-setup.version` under
-  `/opt/pi-packages/my-agent-setup`. A stale image is a `devc rebuild`, not a
-  `postCreate` edit; `postCreate` refuses to run against the wrong tag.
-- **analytics-agent** (`~/analytics-agent`): Python + uv; PostgreSQL is the
-  `postgres` compose service (`postgres:5432`, volume `analytics-postgres`), the
-  MCP server publishes 8000. `DATABASE_URL` comes from `containerEnv`, so
-  `.env`'s `localhost` values apply only to a host run. `uv run pytest`.
-- **my-agent-setup** (`~/my-agent-setup`): the pi package itself. No Android
-  SDK, no JDK, no Docker-in-Docker anywhere.
-
-Project-specific detail belongs in each repo's `AGENTS.md`; read it before
-changing that project's devcontainer.
+| `docker: permission denied` | `id -nG`, `docker info` | Run via `sg docker -c '...'` or start a fresh login session after adding the user to `docker` |
+| Config changed but container uses old env/mounts | Inspect running container mounts/env | Recreate with `--remove-existing-container` (or `devc rebuild <name>`); use `--build-no-cache` only for stale image layers |
+| Bind-mounted files have wrong owner / permission errors | Compare `id -u` on host and inside container | Recreate with `updateRemoteUserUID` enabled; avoid `sudo` and fix ownership on affected files |
+| `command not found` inside container | `devcontainer exec --workspace-folder <dir> bash -lc 'command -v <x>; echo "$PATH"'` | Install the tool in the image/feature or load the login profile |
+| Compose service unreachable on `localhost` | Check `docker-compose.yml` service names and network | Connect via the compose service name (e.g., `postgres:5432`), testing with `exec 3<>/dev/tcp/<service>/<port>` |
+| Missing truecolor / `COLORTERM` inside tmux in a container | `echo "PI_TRUE_COLOR=$PI_TRUE_COLOR COLORTERM=$COLORTERM"` inside the pane | `set -as terminal-features ",*:RGB"` tells tmux what the outer terminal renders and is not the fix for this (inner env is unchanged). Set `setenv -g COLORTERM truecolor` (and app flags such as `setenv -g PI_TRUE_COLOR 1`) in `~/.tmux.conf`; a running tmux server does **not** re-read it and `setenv -g` reaches only new panes, so restart the tmux server (closing its sessions) or open fresh panes after reloading |
+| Build fails on feature permissions or compose build | Inspect build output and `devcontainer.json` `features` | Declare features explicitly or verify BuildKit/daemon privileges in the build log |

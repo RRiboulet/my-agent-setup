@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 
 import {
-	buildChildPiArgs,
+	buildChildRpcPiArgs,
 	buildSessionHeader,
 	countSessionLines,
 	forkLiveBranch,
@@ -23,27 +23,26 @@ import {
 	seedLineageSession,
 	SESSION_VERSION,
 	usesSessionFile,
-	type ChildLaunchSpec,
+	type ChildRpcLaunchSpec,
 } from "../handoff.ts";
 import { readSessionUsage } from "../usage.ts";
 import { CURRENT_SESSION_VERSION, SessionManager } from "@earendil-works/pi-coding-agent";
 
-const BASE: ChildLaunchSpec = {
+const BASE: ChildRpcLaunchSpec = {
 	mode: "standalone",
 	invocation: ["node", "/usr/lib/pi.js"],
-	provider: "openrouter",
+	provider: "dbx",
 	model: "some/model",
 	thinking: "medium",
 	sessionDir: "/run/session",
 	sessionFile: "/run/session/standalone.jsonl",
 	sessionId: "run-123",
-	tmuxSession: "pi-agent-abc",
+	name: "pi-agent-abc",
 	trusted: false,
 	extensionPath: "/ext/index.ts",
-	promptPath: "/run/task.md",
 };
 
-function specFor(overrides: Partial<ChildLaunchSpec>): ChildLaunchSpec {
+function specFor(overrides: Partial<ChildRpcLaunchSpec>): ChildRpcLaunchSpec {
 	return { ...BASE, ...overrides };
 }
 
@@ -54,7 +53,7 @@ function flagValue(args: string[], flag: string): string | undefined {
 }
 
 test("standalone addresses the child with --session-dir and --session-id", () => {
-	const args = buildChildPiArgs(specFor({ mode: "standalone" }));
+	const args = buildChildRpcPiArgs(specFor({ mode: "standalone" }));
 	assert.equal(flagValue(args, "--session-dir"), "/run/session");
 	assert.equal(flagValue(args, "--session-id"), "run-123");
 	assert.equal(args.includes("--session"), false);
@@ -62,7 +61,7 @@ test("standalone addresses the child with --session-dir and --session-id", () =>
 
 test("lineage, fork and resume address the child with --session", () => {
 	for (const mode of ["lineage", "fork", "resume"] as const) {
-		const args = buildChildPiArgs(specFor({ mode, sessionFile: "/run/session/x.jsonl" }));
+		const args = buildChildRpcPiArgs(specFor({ mode, sessionFile: "/run/session/x.jsonl" }));
 		assert.equal(flagValue(args, "--session"), "/run/session/x.jsonl", mode);
 		// pi hard-exits if --session meets --session-id.
 		assert.equal(args.includes("--session-id"), false, `${mode} must not pass --session-id`);
@@ -70,35 +69,36 @@ test("lineage, fork and resume address the child with --session", () => {
 	}
 });
 
-test("every mode keeps the provider, model, trust flag and prompt argument", () => {
+test("every mode keeps the provider, model, trust flag and --mode rpc", () => {
 	for (const mode of ["standalone", "lineage", "fork", "resume"] as const) {
-		const args = buildChildPiArgs(specFor({ mode }));
-		assert.equal(flagValue(args, "--provider"), "openrouter");
+		const args = buildChildRpcPiArgs(specFor({ mode }));
+		assert.equal(flagValue(args, "--mode"), "rpc");
+		assert.equal(flagValue(args, "--provider"), "dbx");
 		assert.equal(flagValue(args, "--model"), "some/model");
 		assert.equal(flagValue(args, "--thinking"), "medium");
 		assert.equal(flagValue(args, "--name"), "pi-agent-abc");
 		assert.equal(args.includes("--no-approve"), true, mode);
 		assert.equal(args.includes("--approve"), false, mode);
-		assert.equal(args.at(-1), "@/run/task.md");
+		assert.equal(args.some((a) => a.startsWith("@")), false);
 		assert.equal(flagValue(args, "--extension"), "/ext/index.ts");
 	}
 });
 
 test("a trusted run switches to --approve", () => {
-	const args = buildChildPiArgs(specFor({ trusted: true }));
+	const args = buildChildRpcPiArgs(specFor({ trusted: true }));
 	assert.equal(args.includes("--approve"), true);
 	assert.equal(args.includes("--no-approve"), false);
 });
 
 test("session-file modes refuse to launch without a file", () => {
 	for (const mode of ["lineage", "fork", "resume"] as const) {
-		assert.throws(() => buildChildPiArgs(specFor({ mode, sessionFile: undefined })), /requires a sessionFile/);
+		assert.throws(() => buildChildRpcPiArgs(specFor({ mode, sessionFile: undefined })), /requires a sessionFile/);
 	}
 });
 
 test("standalone refuses to launch without a dir or id", () => {
-	assert.throws(() => buildChildPiArgs(specFor({ sessionDir: undefined })), /requires a sessionDir and a sessionId/);
-	assert.throws(() => buildChildPiArgs(specFor({ sessionId: undefined })), /requires a sessionDir and a sessionId/);
+	assert.throws(() => buildChildRpcPiArgs(specFor({ sessionDir: undefined })), /requires a sessionDir and a sessionId/);
+	assert.throws(() => buildChildRpcPiArgs(specFor({ sessionId: undefined })), /requires a sessionDir and a sessionId/);
 });
 
 test("usesSessionFile distinguishes addressed modes", () => {
@@ -159,7 +159,7 @@ test("a project that excludes its own extensions is named this process's copy, n
 		await settings({ extensions: ["!extensions/**"] });
 		assert.equal(resolveChildExtensionPath(dir, "/ext/index.ts", true), "/ext/index.ts");
 		// The argv names the running copy, and names it once.
-		const args = buildChildPiArgs(specFor({ extensionPath: resolveChildExtensionPath(dir, "/ext/index.ts", true) }));
+		const args = buildChildRpcPiArgs(specFor({ extensionPath: resolveChildExtensionPath(dir, "/ext/index.ts", true) }));
 		assert.deepEqual(args.filter((arg) => arg === "--extension").length, 1);
 		assert.equal(args[args.indexOf("--extension") + 1], "/ext/index.ts");
 
@@ -192,13 +192,13 @@ test("a project that excludes its own extensions is named this process's copy, n
 
 test("every child argv names exactly one extension", () => {
 	for (const trusted of [true, false]) {
-		const args = buildChildPiArgs(specFor({ extensionPath: "/ext/index.ts", trusted }));
+		const args = buildChildRpcPiArgs(specFor({ extensionPath: "/ext/index.ts", trusted }));
 		assert.equal(args.filter((arg) => arg === "--extension").length, 1);
 		assert.equal(flagValue(args, "--extension"), "/ext/index.ts");
 		// The rest of the launch is unaffected by where the path came from.
 		assert.equal(flagValue(args, "--session-id"), "run-123");
 		assert.equal(args.includes(trusted ? "--approve" : "--no-approve"), true);
-		assert.equal(args.at(-1), "@/run/task.md");
+		assert.equal(flagValue(args, "--mode"), "rpc");
 	}
 });
 
@@ -476,39 +476,38 @@ function flagValues(args: string[], flag: string): string[] {
 	return values;
 }
 
-test("default buildChildPiArgs emits minimal worker startup flags, one --extension, and @prompt last", () => {
+test("default buildChildRpcPiArgs emits minimal worker startup flags, --mode rpc, and one --extension", () => {
 	for (const mode of ["standalone", "lineage", "fork", "resume"] as const) {
-		const args = buildChildPiArgs(specFor({ mode }));
+		const args = buildChildRpcPiArgs(specFor({ mode }));
+		assert.equal(flagValue(args, "--mode"), "rpc");
 		for (const flag of ["--no-extensions", "--no-skills", "--no-mcp", "--no-prompt-templates", "--no-themes"]) {
 			assert.equal(args.includes(flag), true, `${mode} must include ${flag}`);
 		}
 		assert.deepEqual(flagValues(args, "--extension"), ["/ext/index.ts"]);
 		assert.equal(args.includes("--skill"), false);
-		assert.equal(args.at(-1), "@/run/task.md");
+		assert.equal(args.some((a) => a.startsWith("@")), false);
 	}
 });
 
-test("buildChildPiArgs emits additional deduplicated --extension flags for extraExtensions", () => {
-	const args = buildChildPiArgs({
+test("buildChildRpcPiArgs emits additional deduplicated --extension flags for extraExtensions", () => {
+	const args = buildChildRpcPiArgs({
 		...BASE,
 		extraExtensions: [" /ext/index.ts ", "/ext/provider-a.ts", "", "  ", "/ext/provider-b.ts", "/ext/provider-a.ts"],
-	} as ChildLaunchSpec);
+	} as ChildRpcLaunchSpec);
 	assert.deepEqual(flagValues(args, "--extension"), ["/ext/index.ts", "/ext/provider-a.ts", "/ext/provider-b.ts"]);
-	assert.equal(args.at(-1), "@/run/task.md");
 });
 
-test("buildChildPiArgs emits repeatable deduplicated --skill flags and keeps @prompt last", () => {
-	const args = buildChildPiArgs({
+test("buildChildRpcPiArgs emits repeatable deduplicated --skill flags", () => {
+	const args = buildChildRpcPiArgs({
 		...BASE,
 		skills: [" skills/tdd/SKILL.md ", "", "  ", "/abs/skills/review/SKILL.md", "skills/tdd/SKILL.md"],
-	} as ChildLaunchSpec);
+	} as ChildRpcLaunchSpec);
 	assert.equal(args.includes("--no-skills"), true);
 	assert.deepEqual(flagValues(args, "--skill"), ["skills/tdd/SKILL.md", "/abs/skills/review/SKILL.md"]);
-	assert.equal(args.at(-1), "@/run/task.md");
 
-	const emptySkills = buildChildPiArgs({
+	const emptySkills = buildChildRpcPiArgs({
 		...BASE,
 		skills: [" ", ""],
-	} as ChildLaunchSpec);
+	} as ChildRpcLaunchSpec);
 	assert.equal(emptySkills.includes("--skill"), false);
 });
