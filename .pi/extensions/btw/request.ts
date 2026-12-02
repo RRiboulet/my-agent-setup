@@ -14,8 +14,8 @@
 // tool loadout, so the provider prefix matches the main request and the whole
 // conversation is served from the prompt cache.
 //
-// `tool_choice` is deliberately NOT set. Both Anthropic's cache documentation
-// and the opencode-go measurement show that changing `tool_choice` invalidates
+// `tool_choice` is deliberately NOT set. Prompt-cache documentation
+// and warm-session measurements show that changing `tool_choice` invalidates
 // the message-block cache: the same side question cost 808,589 input tokens
 // with `none` and 813,184 cache-read tokens (79 new) without it. The tools stay
 // declared for prefix parity, the new user message asks the model not to use
@@ -50,9 +50,8 @@ import { Marked, stripTerminalSequences } from "@earendil-works/pi-tui";
 
 /**
  * `off` means "no reasoning" to every provider; pi's agent loop drops it before
- * dispatch, so the side request must too. Forwarding the literal "off" makes
- * the Anthropic adapter enable a 1024-token thinking budget the main request
- * does not have.
+ * dispatch, so the side request must too. Forwarding the literal "off" can
+ * enable a default thinking budget the main request does not have.
  */
 export function reasoningOption(thinkingLevel: string | undefined): ThinkingLevel | undefined {
 	return thinkingLevel === undefined || thinkingLevel === "off" ? undefined : (thinkingLevel as ThinkingLevel);
@@ -101,78 +100,16 @@ function addUsage(left: Usage | undefined, right: Usage | undefined): Usage | un
 }
 
 /**
- * The per-session headers pi's own request path adds.
+ * Per-session extra headers for `streamSimple`.
  *
- * The attribution headers live in pi-ai's client identity
- * (`pi-ai/dist/utils/identity.js`), where `getAttributionHeaders` builds them
- * from `PI_ATTRIBUTION`. Since pi 1.7.0 the attribution is unconditional:
- * `getClientIdentity` (`dist/core/client-identity.js`) always returns it, and
- * the old install-telemetry gate (`isInstallTelemetryEnabled`, overridable
- * via `PI_TELEMETRY`) is gone, so the main loop sends these headers on every
- * request. The SDK attaches that identity per request, which a raw
- * `modelRegistry.streamSimple` call (the only request API an extension has)
- * skips, so the headers are reproduced here, unconditionally like the main
- * loop's:
- *
- * - Session routing: on opencode providers `x-opencode-session` is mandatory
- *   (a request without it is refused with `MissingSessionID`) and is what pins
- *   the prompt-cache lineage, so the MAIN session id is sent — precisely what
- *   lets this request reuse the main conversation's cache. pi-ai derives
- *   this header from the request's own `sessionId`, which this request
- *   already carries; it is set here too, so the routing does not depend on
- *   that staying true.
- * - Attribution: the per-provider headers OpenRouter and NVIDIA NIM read to
- *   bucket the request; dropping them would make side requests attribute to
- *   no app. Cloudflare's own header is gone: pi 1.4.0 gives every provider
- *   its detailed `User-Agent` instead of the old `pi-coding-agent` one, so
- *   there is nothing left to mirror there.
+ * `dbx` providers rely on `sessionId` in `streamSimple` options rather than
+ * custom provider headers, so this returns an empty header map while keeping
+ * the extension point for callers and tests.
  */
 export function providerSessionHeaders(
-	model: Pick<Model<Api>, "provider" | "baseUrl">,
-	sessionId: string,
+	_model: Pick<Model<Api>, "provider" | "baseUrl">,
+	_sessionId: string,
 ): Record<string, string> {
-	return {
-		...attributionHeaders(model),
-		...sessionRoutingHeaders(model, sessionId),
-	};
-}
-
-function sessionRoutingHeaders(model: Pick<Model<Api>, "provider" | "baseUrl">, sessionId: string): Record<string, string> {
-	let host: string | undefined;
-	try {
-		host = typeof model.baseUrl === "string" ? new URL(model.baseUrl).hostname : undefined;
-	} catch {
-		host = undefined;
-	}
-	if (model.provider !== "opencode" && model.provider !== "opencode-go" && host !== "opencode.ai") {
-		return {};
-	}
-	// `x-opencode-client` is unconditional on both sides. Since pi 1.7.0 the
-	// identity's attribution sends it for every opencode target
-	// (`getAttributionHeaders`'s isOpenCode branch), so the main request
-	// always carries it. The opencode-go provider's before_provider_headers
-	// backstop covers only the main path, which runs transformHeaders — a
-	// raw streamSimple never fires that chain, so it must be set here too.
-	return { "x-opencode-session": sessionId, "x-opencode-client": "pi" };
-}
-
-function attributionHeaders(model: Pick<Model<Api>, "provider" | "baseUrl">): Record<string, string> {
-	let host: string | undefined;
-	try {
-		host = typeof model.baseUrl === "string" ? new URL(model.baseUrl).hostname : undefined;
-	} catch {
-		host = undefined;
-	}
-	if (model.provider === "openrouter" || (typeof model.baseUrl === "string" && model.baseUrl.includes("openrouter.ai"))) {
-		return {
-			"HTTP-Referer": "https://pi.dev",
-			"X-OpenRouter-Title": "pi",
-			"X-OpenRouter-Categories": "cli-agent",
-		};
-	}
-	if (model.provider === "nvidia" || host === "integrate.api.nvidia.com") {
-		return { "X-BILLING-INVOKE-ORIGIN": "Pi" };
-	}
 	return {};
 }
 
@@ -435,7 +372,7 @@ export async function runBtwStream(stream: AssistantMessageEventStream, run: Btw
 export interface BtwRequestDeps {
 	modelRegistry: ModelRegistry;
 	model: Model<Api>;
-	/** The MAIN session id: opencode routes its prompt cache by it. */
+	/** The MAIN session id: providers route prompt-cache affinity by it. */
 	sessionId: string;
 	entries: readonly SessionEntry[];
 	leafId?: string | null;
@@ -481,10 +418,9 @@ export async function runBtwRequest(deps: BtwRequestDeps): Promise<BtwOutcome> {
 		apiKey: auth.apiKey,
 		headers,
 		signal: deps.signal,
-		// The same routing/thinking fields the main request carries. The
-		// sessionId feeds provider session affinity (OpenRouter's headers);
-		// reasoning mirrors the session's thinking level, which Anthropic's
-		// cache key also includes.
+		// The same routing/thinking fields the main request carries:
+		// sessionId feeds provider session affinity, and reasoning mirrors the
+		// session's thinking level.
 		sessionId: deps.sessionId,
 		reasoning: reasoningOption(parts.thinkingLevel),
 		// The main loop forwards its thinking budgets so the provider maps the

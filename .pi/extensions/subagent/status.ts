@@ -60,7 +60,10 @@ export type SubagentStatusKind =
 	 * It exists so the widget and the list can render a blocked run distinctly
 	 * from a stalled one or an idle one.
 	 */
-	| "question";
+	| "question"
+	| "completed"
+	| "failed"
+	| "cancelled";
 export type StatusSnapshotState = "unseen" | "present" | "missing" | "invalid" | "wrong-id";
 export type StatusActivityPhase = "starting" | "active" | "waiting" | "done";
 

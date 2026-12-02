@@ -6,6 +6,31 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Added:
+
+- **Port of advanced-harness-engineering v3.1.0 pi-side features.** Brought in
+  the RPC subagent rewrite (`.pi/extensions/subagent/`: `pi --mode rpc`
+  supervision replaces tmux polling, plus the Live Inspector overlay, the
+  attach CLI, and the subagent TUI rendering redesign), the orchestrator
+  capability policy engine (`.pi/extensions/orchestrator/policy.ts` and its
+  shared shell-wrapper/path-hardening), and the session-cost footer extension
+  (`.pi/extensions/session-cost/`), with their specs (`docs/specs/`) and tests.
+  The fork's Copilot CLI layer (top-level `extensions/`, `agents/`, `hooks/`,
+  `orchestrator_guard/`, `.claude-plugin/`) was deliberately not ported.
+
+Removed:
+
+- **The `jira` extension.** Dropped `.pi/extensions/jira/`, its test, and every
+  manifest, doc, and prose reference (`package.json`, `extension-load.test.ts`,
+  `codemode-catalog.test.ts`, `README.md`, `AGENTS.md`, `docs/harnesses.md`).
+  The extension count drops from 13 to 12; the Jira integration was a fork-era
+  feature that this port does not ship.
+- **The Mistral Vibe plugin layer.** `vibe-plugin/`, `docs/harness/vibe.md`, its
+  spec and tickets, the `seed-vibe.sh` devcontainer kit and its tests, the
+  `mistral-vibe` version-pinning subject, and every Vibe reference in prose,
+  manifests, CI, and scripts. The pi harness is now the only runtime this repo
+  ships.
+
 Changed:
 
 - **The release workflow now publishes a GitHub Release from the tag.** Step 4 of

@@ -1,20 +1,12 @@
 #!/usr/bin/env bash
 # Install the skills in this repository into one or more agent-harness skill
 # directories, and optionally add the routing snippet to instruction files.
-# With --vibe, set up Mistral Vibe end to end: the CLI, the skills, the routing
-# snippet in ~/.vibe/AGENTS.md, and the vibe-plugin/ plugin in ~/.vibe/plugins/.
 # Run with --help for usage. Works with bash 3.2+ (macOS) and GNU or BSD tools.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SKILLS_SRC="$REPO/skills"
 SNIPPET="$REPO/instructions/AGENTS.md"
-PLUGIN_SRC="$REPO/vibe-plugin"
-PLUGIN_NAME="my-agent-vibe"
-VIBE_DIR="$HOME/.vibe"
-VIBE_INSTRUCTIONS="$VIBE_DIR/AGENTS.md"
-PLUGIN_DST_DIR="$VIBE_DIR/plugins"
-PLUGIN_DST="$PLUGIN_DST_DIR/$PLUGIN_NAME"
 COPY_MARKER=".agent-skills-install"
 BEGIN_MARK="<!-- agent-skills:begin -->"
 END_MARK="<!-- agent-skills:end -->"
@@ -35,13 +27,6 @@ Destinations (combine freely; default: --user):
   --claude                ~/.claude/skills  (Claude Code)
   --project DIR           DIR/.agents/skills (one repository, shared with its team)
   --target DIR            any skills directory, or a harness not listed here
-  --vibe                  Mistral Vibe: --user plus the routing snippet in
-                          ~/.vibe/AGENTS.md and the vibe-plugin/ plugin linked
-                          into ~/.vibe/plugins/my-agent-vibe (junction on
-                          Windows, symlink elsewhere, --copy fallback); also
-                          checks for the 'vibe' CLI and installs it with
-                          'uv tool install --python 3.14 mistral-vibe' when
-                          missing (installing uv itself on Linux/macOS)
 
 Options:
   --skills a,b,c        install only these skills (default: all)
@@ -52,17 +37,11 @@ Options:
   --instructions-only FILE
                         like --instructions FILE, without defaulting to ~/.agents/skills
   --uninstall           remove only what this repo installed (with only --instructions,
-                        just remove the snippet; add a destination to remove skills too;
-                        with --vibe, also remove its snippet block and plugin link or
-                        copy — the installed CLI stays)
+                        just remove the snippet; add a destination to remove skills too)
   --dry-run             print what would happen, change nothing
   -h, --help            show this help
 
 Symlinks point into $REPO, so 'git pull' updates every harness at once.
-
-Links this installer made through earlier layouts (/agent-setup-vibe,
-/opt/agent-setup-vibe, /opt/pi-packages/my-agent-setup-*) are migrated to
-this checkout; anything else this repo did not install still needs --force.
 EOF
 }
 
@@ -105,7 +84,6 @@ mode="link"
 force=0
 dry=0
 uninstall=0
-vibe=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -129,7 +107,6 @@ while [ "$#" -gt 0 ]; do
 		--force) force=1 ;;
 		--dry-run) dry=1 ;;
 		--uninstall) uninstall=1 ;;
-		--vibe) vibe=1 ;;
 		-h | --help)
 			usage
 			exit 0
@@ -141,13 +118,6 @@ while [ "$#" -gt 0 ]; do
 	esac
 	shift
 done
-
-# --vibe is a destination of its own: the shared skills, the routing snippet in
-# ~/.vibe/AGENTS.md, and the plugin handled below.
-if [ "$vibe" -eq 1 ]; then
-	dests+=("$HOME/.agents/skills")
-	instructions+=("$VIBE_INSTRUCTIONS")
-fi
 
 # Default destination, except when "--instructions-only FILE" is used, or "--uninstall --instructions FILE".
 if [ "${#dests[@]}" -eq 0 ] && [ "$instructions_only" -eq 0 ] && { [ "$uninstall" -eq 0 ] || [ "${#instructions[@]}" -eq 0 ]; }; then
@@ -216,15 +186,14 @@ install_entry() {
 	fi
 }
 
-
 is_our_copy() {
 	[ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/$COPY_MARKER" ] &&
 		[ "$(cat "$1/$COPY_MARKER")" = "$REPO" ]
 }
 
 # --- migration of stale managed links from prior layouts ----------------------
-# Earlier release layouts installed the skills and the plugin through absolute
-# roots outside any checkout: /agent-setup-vibe, /opt/agent-setup-vibe, and
+# Earlier release layouts installed the skills through absolute roots outside
+# any checkout: /agent-setup-vibe, /opt/agent-setup-vibe, and
 # /opt/pi-packages/my-agent-setup-*. A symlink into one of those roots is this
 # installer's own work from an older layout even though it does not point into
 # the current checkout, so it is migrated (removed and relinked) without
@@ -234,18 +203,18 @@ is_our_copy() {
 # is_stale_managed_link <link> <managed-subpath>
 # Exit 0 when <link> is a symlink whose recorded target is exactly
 # <stale-root>/<managed-subpath> for one of the roots above - "skills/<name>"
-# for a skill link, "vibe-plugin" for the plugin. One earlier layout nested
-# the checkout one level deeper inside the /opt vibe root
-# (/opt/agent-setup-vibe/my-agent-setup/...), so an exact alternative
-# my-agent-setup/<managed-subpath> is accepted too - and only for that root,
-# the layout that actually nested the checkout: the same my-agent-setup
-# level under /agent-setup-vibe or /opt/pi-packages/my-agent-setup-* is not
-# an old layout's link. The nested name must match exactly, so a look-alike
-# directory (my-agent-setup-evil) and anything deeper than one level before
-# the managed subpath are not stale-managed. Only the target string is
-# examined, so a live and a dangling stale link behave the same, and a link
-# into one of these roots that does not have the managed shape (or points
-# anywhere else at all) is not stale-managed.
+# for a skill link. One earlier layout nested the checkout one level deeper
+# inside the /opt vibe root (/opt/agent-setup-vibe/my-agent-setup/...), so an
+# exact alternative my-agent-setup/<managed-subpath> is accepted too - and
+# only for that root, the layout that actually nested the checkout: the same
+# my-agent-setup level under /agent-setup-vibe or
+# /opt/pi-packages/my-agent-setup-* is not an old layout's link. The nested
+# name must match exactly, so a look-alike directory
+# (my-agent-setup-evil) and anything deeper than one level before the managed
+# subpath are not stale-managed. Only the target string is examined, so a
+# live and a dangling stale link behave the same, and a link into one of
+# these roots that does not have the managed shape (or points anywhere else
+# at all) is not stale-managed.
 is_stale_managed_link() {
 	[ -L "$1" ] || return 1
 	local target rest
@@ -259,12 +228,7 @@ is_stale_managed_link() {
 		/agent-setup-vibe/*) [ "${target#/agent-setup-vibe/}" = "$2" ] ;;
 		/opt/pi-packages/my-agent-setup-*)
 			rest="${target#/opt/pi-packages/}"
-			case "$rest" in
-				# The package directory is a single path component, so
-				# my-agent-setup-<id>/<subpath> - not anything deeper.
-				my-agent-setup-*/*) [ "${rest#*/}" = "$2" ] ;;
-				*) return 1 ;;
-			esac
+			[ "$rest" = "$2" ]
 			;;
 		*) return 1 ;;
 	esac
@@ -315,132 +279,6 @@ prune_stale() {
 			say "  removed stale $(basename "$entry")"
 		fi
 	done
-}
-
-# --- Mistral Vibe (--vibe) -----------------------------------------------------
-
-is_windows() {
-	case "$(uname -s)" in
-	MINGW* | MSYS* | CYGWIN*) return 0 ;;
-	*) return 1 ;;
-	esac
-}
-
-# Install the Mistral Vibe CLI with uv when 'vibe' is not on PATH. Non-fatal
-# when the CLI cannot be installed on this machine (prints how to finish by
-# hand — the skills, snippet, and plugin are still set up); fatal when an
-# install was attempted and uv failed.
-ensure_vibe_cli() {
-	if command -v vibe >/dev/null 2>&1; then
-		say "Vibe CLI already installed: $(command -v vibe)"
-		return 0
-	fi
-	if ! command -v uv >/dev/null 2>&1; then
-		if is_windows; then
-			warn "uv was not found, so the Vibe CLI was not installed; the rest of --vibe is still set up"
-			warn "install uv from PowerShell (irm https://astral.sh/uv/install.ps1 | iex), then re-run with --vibe"
-			return 0
-		fi
-		say "Installing uv so the Vibe CLI can be installed (https://docs.astral.sh/uv/)"
-		if [ "$dry" -eq 1 ]; then
-			say "[dry-run] curl -LsSf https://astral.sh/uv/install.sh | sh"
-		else
-			command -v curl >/dev/null 2>&1 ||
-				die "curl is required to install uv; install uv manually (https://docs.astral.sh/uv/) and re-run"
-			curl -LsSf https://astral.sh/uv/install.sh | sh ||
-				die "installing uv failed; install uv manually (https://docs.astral.sh/uv/) and re-run"
-			PATH="$HOME/.local/bin:$PATH"
-		fi
-	fi
-	say "Installing the Vibe CLI (mistral-vibe) with uv"
-	if ! run uv tool install --python 3.14 mistral-vibe; then
-		warn "uv could not install with Python 3.14; retrying with uv's default interpreter"
-		run uv tool install mistral-vibe || die "uv tool install mistral-vibe failed"
-	fi
-	if command -v vibe >/dev/null 2>&1; then
-		say "Vibe CLI installed: $(command -v vibe)"
-	elif [ "$dry" -eq 1 ]; then
-		warn "[dry-run] nothing was installed; a real run needs 'vibe' on this shell's PATH afterwards"
-		warn "add uv's tool bin directory to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""
-	else
-		warn "mistral-vibe is installed, but 'vibe' is not on this shell's PATH"
-		warn "add uv's tool bin directory to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""
-	fi
-}
-
-# A plugin entry this repo made: a symlink on POSIX, a junction on Windows
-# (junctions appear as symlinks to MSYS tools, so both are one readlink
-# comparison), or a copy carrying the same marker file the skills use.
-is_our_plugin() {
-	if [ -L "$1" ] && [ "$(readlink "$1")" = "$PLUGIN_SRC" ]; then
-		return 0
-	fi
-	is_our_copy "$1"
-}
-
-# Create the plugin link: a junction when Windows symlinks would need a
-# privilege, a symlink elsewhere. cmd's mklink reads unquoted forward slashes
-# as switches, so pass backslash Windows paths, one argument per path.
-make_plugin_link() {
-	local link="$1" target="$2" out
-	if is_windows; then
-		command -v cygpath >/dev/null 2>&1 ||
-			die "cygpath is required to create the plugin junction on Windows; use --copy"
-		if ! out="$(run cmd //c mklink //J "$(cygpath -w "$link")" "$(cygpath -w "$target")" 2>&1)"; then
-			die "creating the plugin junction failed: $out
-Use --copy to install a copy of the plugin instead."
-		fi
-		say "  linked plugin $PLUGIN_NAME (junction)"
-	else
-		if ! run ln -s "$target" "$link"; then
-			die "ln -s failed for the plugin; use --copy to install a copy instead"
-		fi
-		say "  linked plugin $PLUGIN_NAME"
-	fi
-}
-
-install_plugin() {
-	local target="$PLUGIN_DST" src="$PLUGIN_SRC"
-	if [ "$mode" = "link" ] && [ -L "$target" ] && [ "$(readlink "$target")" = "$src" ]; then
-		say "  unchanged plugin $PLUGIN_NAME"
-		return 0
-	fi
-	if [ -e "$target" ] || [ -L "$target" ]; then
-		if is_our_plugin "$target"; then
-			run rm -rf "$target"
-		elif is_stale_managed_link "$target" "vibe-plugin"; then
-			say "  migrating stale plugin link ($(readlink "$target"))"
-			run rm -rf "$target"
-		elif [ "$force" -eq 1 ]; then
-			backup "$target"
-		else
-			warn "skipped $target: it exists and was not installed from this repo (use --force to back it up and replace it)"
-			failures=$((failures + 1))
-			return 0
-		fi
-	fi
-	run mkdir -p "$PLUGIN_DST_DIR"
-	if [ "$mode" = "copy" ]; then
-		run cp -R "$src" "$target"
-		if [ "$dry" -eq 1 ]; then
-			printf '[dry-run] write %s\n' "$target/$COPY_MARKER"
-		else
-			printf '%s\n' "$REPO" >"$target/$COPY_MARKER"
-		fi
-		say "  copied plugin $PLUGIN_NAME"
-	else
-		make_plugin_link "$target" "$src"
-	fi
-}
-
-uninstall_plugin() {
-	local target="$PLUGIN_DST"
-	if is_our_plugin "$target"; then
-		run rm -rf "$target"
-		say "  removed plugin $PLUGIN_NAME"
-	elif [ -e "$target" ] || [ -L "$target" ]; then
-		say "  left plugin $PLUGIN_NAME (not installed from this repo)"
-	fi
 }
 
 for dest in ${dests[@]+"${dests[@]}"}; do
@@ -553,18 +391,6 @@ if [ "${#instructions[@]}" -gt 0 ]; then
 	for file in "${instructions[@]}"; do update_instructions "$file"; done
 fi
 
-if [ "$vibe" -eq 1 ]; then
-	if [ "$uninstall" -eq 1 ]; then
-		say "Uninstalling the Vibe plugin from $PLUGIN_DST_DIR"
-		uninstall_plugin
-		say "Note: the Vibe CLI is left installed; remove it with: uv tool uninstall mistral-vibe"
-	else
-		ensure_vibe_cli
-		say "Installing the Vibe plugin to $PLUGIN_DST_DIR"
-		install_plugin
-	fi
-fi
-
 if [ "$failures" -gt 0 ]; then
-	die "$failures installation(s) were skipped because of existing entries; see the warnings above"
+	die "$failures skill(s) were skipped because of existing entries; see the warnings above"
 fi

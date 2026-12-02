@@ -41,6 +41,15 @@
 /** How many runs, across the whole list, may get the full block. */
 export const LIST_DETAIL_BUDGET = 2;
 
+/** Maximum number of recent settled top-level entries shown in the list view. */
+export const MAX_RECENT_SETTLED = 10;
+
+const LIVE_ROW_STATUSES = new Set(["queued", "running", "interrupted"]);
+
+function isLiveRowStatus(status: string): boolean {
+	return LIVE_ROW_STATUSES.has(status);
+}
+
 /** What the list view needs from a run to render it. Preformatted on purpose. */
 export interface ListRow {
 	id: string;
@@ -58,6 +67,8 @@ export interface ListRow {
 	usageText?: string;
 	/** When the run was requested; the newest such run is the likeliest subject. */
 	createdAt: number;
+	/** When the run or plan settled, if settled; used for settled-entry recency. */
+	finishedAt?: number;
 	/** True when this run holds a pane, so a detail block would show something. */
 	detailWorthy: boolean;
 	/**
@@ -118,14 +129,33 @@ export function renderRunList<T extends ListRow>(options: {
 	/** Words for what the budget left out; omitted entirely when nothing was. */
 	omittedNote?: (omitted: readonly T[]) => string | undefined;
 }): string {
-	const detailed = options.compact === true ? [] : selectDetailRuns(options.runs);
+	const settled = options.runs.filter((run) => !isLiveRowStatus(run.status));
+	let displayed: readonly T[] = options.runs;
+	let hiddenSettledCount = 0;
+	if (settled.length > MAX_RECENT_SETTLED) {
+		const recentSettled = [...settled]
+			.sort((a, b) => (a.finishedAt ?? a.createdAt) - (b.finishedAt ?? b.createdAt))
+			.slice(-MAX_RECENT_SETTLED);
+		const keptSettled = new Set<T>(recentSettled);
+		displayed = options.runs.filter((run) => isLiveRowStatus(run.status) || keptSettled.has(run));
+		hiddenSettledCount = settled.length - keptSettled.size;
+	}
+
+	const detailed = options.compact === true ? [] : selectDetailRuns(displayed);
 	// Identity, not id: the cap is about rows, and keying it on an id would let
 	// two rows sharing one render in full and blow the budget.
 	const isDetailed = new Set<T>(detailed);
-	const text = options.runs
+	const text = displayed
 		.map((run) => (isDetailed.has(run) ? options.renderDetail(run) : compactRowText(run)))
 		.join("\n\n");
-	const omitted = options.runs.filter((run) => !isDetailed.has(run));
+	const omitted = displayed.filter((run) => !isDetailed.has(run));
 	const note = options.omittedNote?.(omitted);
-	return note ? `${text}\n\n${note}` : text;
+	const parts = [text];
+	if (note) parts.push(note);
+	if (hiddenSettledCount > 0) {
+		parts.push(
+			`${hiddenSettledCount} older settled ${hiddenSettledCount === 1 ? "entry" : "entries"} hidden; any run or plan remains inspectable via subagent_status({ id }).`,
+		);
+	}
+	return parts.join("\n\n");
 }

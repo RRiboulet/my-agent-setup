@@ -81,7 +81,7 @@ function advisorEntry(triggerKey = "loop:bash|npm test|repeated-failure"): Entry
 		version: 1,
 		at: 10,
 		trigger: { kind: "loop-block", key: triggerKey, summary: "a loop" },
-		model: { provider: "opencode-go", model: "glm-5.3-flash" },
+		model: { provider: "dbx", model: "model_service.models.1adp-gemini-4-hydrogen" },
 		fallbackFrom: null,
 		status: "ok",
 		called: true,
@@ -142,7 +142,7 @@ async function writeAdvisorConfig(cwd: string, budget = 2): Promise<void> {
 		JSON.stringify({
 			version: 1,
 			attemptCap: 3,
-			advisor: { provider: "opencode-go", model: "glm-5.3-flash", budget },
+			advisor: { provider: "dbx", model: "model_service.models.1adp-gemini-4-hydrogen", budget },
 		}),
 	);
 }

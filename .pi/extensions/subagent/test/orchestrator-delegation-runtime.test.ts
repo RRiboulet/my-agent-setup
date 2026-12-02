@@ -10,7 +10,11 @@ import {
 	DELEGATION_SECTION,
 	RECORD_REVIEW_TOOL,
 } from "../../orchestrator/delegation.ts";
-import { DELEGATION_STATUS_MESSAGE_TYPE, DELEGATION_WRITE_ENTRY } from "../../orchestrator/delegation-runtime.ts";
+import {
+	DELEGATION_STATUS_MESSAGE_TYPE,
+	DELEGATION_TURN_MESSAGE_TYPE,
+	DELEGATION_WRITE_ENTRY,
+} from "../../orchestrator/delegation-runtime.ts";
 import { ORCHESTRATION_EVENTS } from "../../orchestrator/events.ts";
 import { GATE_ENTRY_TYPE, GATE_OVERRIDE_TOOL, type GateVerdict } from "../../orchestrator/gate.ts";
 import orchestratorExtension from "../../orchestrator/index.ts";
@@ -59,7 +63,7 @@ async function startRuntimeHost(
 		sessionId: "delegation-runtime-test",
 		cwd,
 		trusted: options.trusted ?? true,
-		model: { provider: "anthropic", id: "claude-opus-4-6" },
+		model: { provider: "dbx-claude", id: "model_service.models.1adp-opus-5-5" },
 		modelRegistry: options.modelRegistry,
 		branch,
 	});
@@ -84,15 +88,27 @@ async function startRuntimeHost(
 	return host;
 }
 
-async function startPrompt(host: FakeHost, prompt: string, sections: Record<string, string> = {}): Promise<void> {
-	await host.fire("before_agent_start", {
+type BeforeAgentStartReturn =
+	| {
+			message?: { customType?: string; content?: string; display?: boolean };
+			systemPrompt?: string;
+	  }
+	| undefined;
+
+async function startPrompt(
+	host: FakeHost,
+	prompt: string,
+	sections: Record<string, string> = {},
+): Promise<BeforeAgentStartReturn> {
+	const res = (await host.fire("before_agent_start", {
 		type: "before_agent_start",
 		messageType: "user",
 		prompt,
 		systemPrompt: "base system prompt",
 		systemPromptOptions: { sections },
-	});
+	})) as BeforeAgentStartReturn;
 	await host.fire("turn_start", { turnIndex: 0 });
+	return res;
 }
 
 async function fireBoundary(
@@ -357,10 +373,10 @@ test("RB-7: nested codemode subagent enforces mandatory role/fork gating and app
 		// Nested subagent with role: "explore" patches provider/model/thinking/tools in-place
 		const exploreInput: Record<string, unknown> = { role: "explore", task: "search routes" };
 		assert.equal(await host.fire("tool_call", nestedCall("cm-s", 3, "subagent", exploreInput)), undefined);
-		assert.equal(exploreInput.provider, "opencode-go");
-		assert.equal(exploreInput.model, "deepseek-v4.1-flash");
+		assert.equal(exploreInput.provider, "dbx");
+		assert.equal(exploreInput.model, "model_service.models.1adp-deepseek-4-1-flash");
 		assert.equal(exploreInput.thinking, "medium");
-		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls"]);
+		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls", "bash"]);
 
 		// Nested fan-out tasks[] patches each step in-place
 		const fanoutInput: Record<string, unknown> = {
@@ -371,11 +387,11 @@ test("RB-7: nested codemode subagent enforces mandatory role/fork gating and app
 		};
 		assert.equal(await host.fire("tool_call", nestedCall("cm-s", 4, "subagent", fanoutInput)), undefined);
 		const steps = fanoutInput.tasks as Record<string, unknown>[];
-		assert.equal(steps[0]?.provider, "opencode-go");
-		assert.equal(steps[0]?.model, "deepseek-v4.1-flash");
+		assert.equal(steps[0]?.provider, "dbx");
+		assert.equal(steps[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
 		assert.equal(steps[0]?.thinking, "low");
-		assert.equal(steps[1]?.provider, "opencode-go");
-		assert.equal(steps[1]?.model, "hy4-flash-free");
+		assert.equal(steps[1]?.provider, "dbx");
+		assert.equal(steps[1]?.model, "model_service.models.1adp-gemini-4-hydrogen");
 		assert.equal(steps[1]?.thinking, "high");
 	});
 });
@@ -459,7 +475,7 @@ test("RB-8: bogus or unknown run IDs never increment steer-unlock across interru
 	});
 });
 
-test("RB-8: subagent_answer counts alongside interrupt/resume for known runs (via requestId->details or runId), respects lineage, and resets next prompt", async () => {
+test("RB-8: subagent_resume counts alongside interrupt for known runs, respects lineage, and resets next prompt", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
 		await pinHardFirstOffense(cwd);
 		const host = await startRuntimeHost(cwd, { activeTools: ["codemode"] });
@@ -472,45 +488,10 @@ test("RB-8: subagent_answer counts alongside interrupt/resume for known runs (vi
 			at: Date.now(),
 		});
 
-		// 1st steer: real subagent_answer schema ({ id: requestId, answer }) resolved via tool_result details.id
-		// Note: tool_call carries requestId ("req-1"), not runId — must NOT unlock prematurely, and tool_result counts once.
+		// 1st steer: nested subagent_resume on root run
 		await host.fire(
 			"tool_call",
-			nestedCall("cm-st", 1, "subagent_answer", { id: "req-1", answer: "Use Postgres" }),
-		);
-		// Declined human confirmation ("Not sent:...") must NOT count
-		await host.fire(
-			"tool_result",
-			nestedCall(
-				"cm-st",
-				1,
-				"subagent_answer",
-				{ id: "req-1", answer: "Use Postgres" },
-				{
-					isError: false,
-					content: [{ type: "text", text: "Not sent: the human declined to confirm this answer." }],
-					details: { id: "run-root" },
-				},
-			),
-		);
-		// Actual delivered answer counts as steer #1
-		await host.fire(
-			"tool_call",
-			nestedCall("cm-st", 2, "subagent_answer", { id: "req-2", answer: "Use Postgres" }),
-		);
-		await host.fire(
-			"tool_result",
-			nestedCall(
-				"cm-st",
-				2,
-				"subagent_answer",
-				{ id: "req-2", answer: "Use Postgres" },
-				{
-					isError: false,
-					content: [{ type: "text", text: "Answer delivered to subagent run-root." }],
-					details: { id: "run-root" },
-				},
-			),
+			nestedCall("cm-st", 2, "subagent_resume", { id: "run-root", task: "Continue" }),
 		);
 
 		// Still locked after 1 valid steer
@@ -552,7 +533,7 @@ test("RB-8: subagent_answer counts alongside interrupt/resume for known runs (vi
 	});
 });
 
-test("RB-8: runsSnapshot seeds known runs for steer-unlock with two subagent_answer calls", async () => {
+test("RB-8: runsSnapshot seeds known runs for steer-unlock with two steers", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
 		const host = await startRuntimeHost(cwd);
 		// Simulate reload snapshot before prompt
@@ -562,33 +543,15 @@ test("RB-8: runsSnapshot seeds known runs for steer-unlock with two subagent_ans
 		});
 		await startPrompt(host, "Continue task");
 
-		// Two valid subagent_answer calls (one via details.id, one via direct runId/id) unlock
 		await host.fire("tool_call", {
-			toolName: "subagent_answer",
+			toolName: "subagent_resume",
 			toolCallId: "a1",
-			input: { id: "req-10", answer: "Proceed" },
+			input: { id: "reloaded-run", task: "Proceed" },
 		});
-		await host.fire("tool_result", {
-			toolName: "subagent_answer",
-			toolCallId: "a1",
-			input: { id: "req-10", answer: "Proceed" },
-			isError: false,
-			content: [{ type: "text", text: "Answer delivered to subagent reloaded-run." }],
-			details: { id: "reloaded-run" },
-		});
-		// Same toolCallId firing tool_result after tool_call count must not double-count
 		await host.fire("tool_call", {
-			toolName: "subagent_answer",
+			toolName: "subagent_interrupt",
 			toolCallId: "a2",
-			input: { id: "reloaded-run", answer: "Confirm" },
-		});
-		await host.fire("tool_result", {
-			toolName: "subagent_answer",
-			toolCallId: "a2",
-			input: { id: "reloaded-run", answer: "Confirm" },
-			isError: false,
-			content: [{ type: "text", text: "Answer delivered to subagent reloaded-run." }],
-			details: { id: "reloaded-run" },
+			input: { id: "reloaded-run" },
 		});
 
 		assert.equal(
@@ -1036,22 +999,35 @@ test("orchestrator_override is not double-consumed between openTodos settle gate
 
 // --- Ticket #06: Full persona, missing-sections warning, hide/restore write ---
 
-test("Ticket 06 (RB-4): before_agent_start injects full persona + active mode directive for all 6 modes and emits a one-time warning when sections is unavailable", async () => {
+test("Ticket 06 (RB-4): before_agent_start injects full persona in cache-stable sections.delegation, returns per-turn directive message, and emits a one-time warning when sections is unavailable", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
 		const host = await startRuntimeHost(cwd);
 
 		const sections: Record<string, string> = {};
-		await startPrompt(host, "Audit auth flow for XSS vulnerabilities", sections);
+		const secRes = await startPrompt(host, "Audit auth flow for XSS vulnerabilities", sections);
 		assert.match(sections[DELEGATION_SECTION] ?? "", /Pragmatic Orchestrator/);
-		assert.match(sections[DELEGATION_SECTION] ?? "", /Mode: security \(direct discovery budget: 2\)\./);
+		assert.doesNotMatch(sections[DELEGATION_SECTION] ?? "", /^Mode:/m);
+		assert.equal(secRes?.message?.customType, DELEGATION_TURN_MESSAGE_TYPE);
+		assert.equal(secRes?.message?.display, false);
+		assert.match(secRes?.message?.content ?? "", /Mode: security \(direct discovery budget: 2\)\./);
 
-		// mode: "off" without sections must NOT warn or consume the one-time warning
+		// Mode flip + !direct bypass: sections.delegation stays byte-identical while returned message carries new mode + bypass note
+		const directSections: Record<string, string> = {};
+		const directRes = await startPrompt(host, "!direct Implement a new helper", directSections);
+		assert.equal(directSections[DELEGATION_SECTION], sections[DELEGATION_SECTION]);
+		assert.equal(directRes?.message?.customType, DELEGATION_TURN_MESSAGE_TYPE);
+		assert.equal(directRes?.message?.display, false);
+		assert.match(directRes?.message?.content ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
+		assert.match(directRes?.message?.content ?? "", /!direct active for this turn/);
+
+		// mode: "off" without sections must NOT warn or consume the one-time warning, and returns no turn message
 		await host.runCommand("delegation", "off");
-		await host.fire("before_agent_start", {
+		const offRes = await host.fire("before_agent_start", {
 			type: "before_agent_start",
 			messageType: "user",
 			prompt: "Implement feature",
 		});
+		assert.equal(offRes, undefined);
 		assert.equal(host.notifications.length, 0);
 
 		// Turn back to enforce: missing systemPromptOptions emits a single warning
@@ -1279,20 +1255,22 @@ test("Ticket 06 (RB-4): custom wake turns preserve sections.delegation without r
 		assert.equal(setActiveCalls.length, 1);
 
 		// Security turn consumes 1 of 2 discovery calls; repeated normal prompts make 0 redundant setActiveTools calls
-		await startPrompt(host, "Audit auth for security vulnerabilities");
+		const secSections: Record<string, string> = {};
+		await startPrompt(host, "Audit auth for security vulnerabilities", secSections);
 		assert.equal(setActiveCalls.length, 1);
 		assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: "src/a.ts" } }), undefined);
 
-		// Custom wake turn (messageType: "custom", no prompt) keeps security mode & discoveryCount=1 AND re-populates sections.delegation
+		// Custom wake turn (messageType: "custom", no prompt) keeps security mode & discoveryCount=1 AND preserves identical sections.delegation without emitting a duplicate turn message
 		const customSections: Record<string, string> = {};
-		await host.fire("before_agent_start", {
+		const customRes = await host.fire("before_agent_start", {
 			type: "before_agent_start",
 			messageType: "custom",
 			message: { role: "custom", customType: "orchestrator-resume", content: "wake" },
 			systemPrompt: "base system prompt",
 			systemPromptOptions: { sections: customSections },
 		});
-		assert.match(customSections[DELEGATION_SECTION] ?? "", /Mode: security \(direct discovery budget: 2\)\./);
+		assert.equal(customSections[DELEGATION_SECTION], secSections[DELEGATION_SECTION]);
+		assert.equal(customRes, undefined);
 		assert.equal(setActiveCalls.length, 1);
 
 		// 2nd discovery succeeds, 3rd is blocked (discoveryCount was NOT reset on custom wake turn)
@@ -1846,20 +1824,26 @@ test("read-only bash guardrail returns role-accurate block messages in enforce a
 
 // --- Ticket 04 (R3): discovery budget refills once per turn on reclassification ---
 
-async function fireCustomTurn(host: FakeHost, content: string, sections: Record<string, string> = {}): Promise<void> {
-	await host.fire("before_agent_start", {
+async function fireCustomTurn(
+	host: FakeHost,
+	content: string,
+	sections: Record<string, string> = {},
+): Promise<BeforeAgentStartReturn> {
+	return (await host.fire("before_agent_start", {
 		type: "before_agent_start",
 		messageType: "custom",
 		message: { role: "custom", customType: "orchestrator-resume", content },
 		systemPrompt: "base system prompt",
 		systemPromptOptions: { sections },
-	});
+	})) as BeforeAgentStartReturn;
 }
 
 test("Ticket 04 (R3): mid-turn reclassification (implement -> debug) refills the discovery budget once; a second reclassification does not refill; overflow after the refill warns once (R1) then blocks to explore", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
 		const host = await startRuntimeHost(cwd);
-		await startPrompt(host, "Implement the retry logic in the API client");
+		const initialSections: Record<string, string> = {};
+		const initialRes = await startPrompt(host, "Implement the retry logic in the API client", initialSections);
+		assert.match(initialRes?.message?.content ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
 
 		// implement budget = 4: four discovery calls land without overflowing
 		const implementCalls: [string, Record<string, unknown>][] = [
@@ -1874,9 +1858,12 @@ test("Ticket 04 (R3): mid-turn reclassification (implement -> debug) refills the
 
 		// Mid-turn task-shape change: a custom wake/follow-up that reads as a debug task
 		const sections: Record<string, string> = {};
-		await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
+		const refillRes = await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
+		assert.equal(sections[DELEGATION_SECTION], initialSections[DELEGATION_SECTION]);
+		assert.equal(refillRes?.message?.customType, DELEGATION_TURN_MESSAGE_TYPE);
+		assert.equal(refillRes?.message?.display, false);
 		assert.match(
-			sections[DELEGATION_SECTION] ?? "",
+			refillRes?.message?.content ?? "",
 			/Mode: debug \(direct discovery budget: 5\)\./,
 			"reclassification adopts the debug mode and budget",
 		);
@@ -1906,12 +1893,9 @@ test("Ticket 04 (R3): mid-turn reclassification (implement -> debug) refills the
 
 		// A second reclassification in the same turn does NOT refill
 		const sections2: Record<string, string> = {};
-		await fireCustomTurn(host, "Review the PR diff on this branch", sections2);
-		assert.match(
-			sections2[DELEGATION_SECTION] ?? "",
-			/Mode: debug \(direct discovery budget: 5\)\./,
-			"second reclassification keeps the already-refilled mode and budget",
-		);
+		const secondRes = await fireCustomTurn(host, "Review the PR diff on this branch", sections2);
+		assert.equal(sections2[DELEGATION_SECTION], initialSections[DELEGATION_SECTION]);
+		assert.equal(secondRes, undefined, "non-reclassifying custom turn emits no new turn directive");
 		const afterSecond = (await host.fire("tool_call", { toolName: "ls", input: { path: "." } })) as
 			| { block?: boolean; reason?: string }
 			| undefined;
@@ -1920,8 +1904,9 @@ test("Ticket 04 (R3): mid-turn reclassification (implement -> debug) refills the
 
 		// A shape-less custom message (plain wake prose) never reclassifies
 		const sections3: Record<string, string> = {};
-		await fireCustomTurn(host, "wake", sections3);
-		assert.match(sections3[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+		const wakeRes = await fireCustomTurn(host, "wake", sections3);
+		assert.equal(sections3[DELEGATION_SECTION], initialSections[DELEGATION_SECTION]);
+		assert.equal(wakeRes, undefined);
 	});
 });
 
@@ -1933,19 +1918,18 @@ test("Ticket 04 (R3): discoveryReclassifyRefill: false restores the fixed per-tu
 			JSON.stringify({ version: 1, delegation: { discoveryReclassifyRefill: false } }),
 		);
 		const host = await startRuntimeHost(cwd);
-		await startPrompt(host, "Implement the retry logic in the API client");
+		const initialSections: Record<string, string> = {};
+		const initialRes = await startPrompt(host, "Implement the retry logic in the API client", initialSections);
+		assert.match(initialRes?.message?.content ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
 
 		for (let i = 0; i < 4; i += 1) {
 			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `a-${i}.ts` } }), undefined);
 		}
 
 		const sections: Record<string, string> = {};
-		await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
-		assert.match(
-			sections[DELEGATION_SECTION] ?? "",
-			/Mode: implement \(direct discovery budget: 4\)\./,
-			"with the toggle off the turn classification stays fixed",
-		);
+		const customRes = await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace", sections);
+		assert.equal(sections[DELEGATION_SECTION], initialSections[DELEGATION_SECTION]);
+		assert.equal(customRes, undefined, "with the toggle off the turn classification stays fixed");
 
 		// Fixed budget: first overflow warns (R1), second blocks with the explore routing
 		assert.equal(await host.fire("tool_call", { toolName: "grep", input: { pattern: "x" } }), undefined);
@@ -1966,21 +1950,24 @@ test("Ticket 04 (R3): discoveryReclassifyRefill: false restores the fixed per-tu
 test("Ticket 04 (R3): the next user prompt resets the budget and re-arms the once-per-turn refill", async () => {
 	await withIsolatedRuntimeEnv(async (cwd) => {
 		const host = await startRuntimeHost(cwd);
-		await startPrompt(host, "Implement the retry logic in the API client");
+		const initialSections: Record<string, string> = {};
+		await startPrompt(host, "Implement the retry logic in the API client", initialSections);
 		for (let i = 0; i < 4; i += 1) {
 			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `a-${i}.ts` } }), undefined);
 		}
 
 		// Consume the one refill of the first turn (implement -> debug, budget 5)
 		const refillSections: Record<string, string> = {};
-		await fireCustomTurn(host, "Debug why the checkout test fails", refillSections);
-		assert.match(refillSections[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+		const refillRes = await fireCustomTurn(host, "Debug why the checkout test fails", refillSections);
+		assert.equal(refillSections[DELEGATION_SECTION], initialSections[DELEGATION_SECTION]);
+		assert.match(refillRes?.message?.content ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
 		assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: "b.ts" } }), undefined);
 
 		// Next user prompt: full reset back to implement/4 and the refill flag is re-armed
 		const nextSections: Record<string, string> = {};
-		await startPrompt(host, "Implement something else entirely", nextSections);
-		assert.match(nextSections[DELEGATION_SECTION] ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
+		const nextRes = await startPrompt(host, "Implement something else entirely", nextSections);
+		assert.equal(nextSections[DELEGATION_SECTION], initialSections[DELEGATION_SECTION]);
+		assert.match(nextRes?.message?.content ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
 		for (let i = 0; i < 4; i += 1) {
 			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `c-${i}.ts` } }), undefined);
 		}
@@ -1992,10 +1979,274 @@ test("Ticket 04 (R3): the next user prompt resets the budget and re-arms the onc
 
 		// The refill is available again in the new turn
 		const refill2: Record<string, string> = {};
-		await fireCustomTurn(host, "Debug the crash in the worker", refill2);
-		assert.match(refill2[DELEGATION_SECTION] ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
+		const refill2Res = await fireCustomTurn(host, "Debug the crash in the worker", refill2);
+		assert.equal(refill2[DELEGATION_SECTION], initialSections[DELEGATION_SECTION]);
+		assert.match(refill2Res?.message?.content ?? "", /Mode: debug \(direct discovery budget: 5\)\./);
 		for (let i = 0; i < 5; i += 1) {
 			assert.equal(await host.fire("tool_call", { toolName: "read", input: { path: `d-${i}.ts` } }), undefined);
 		}
+	});
+});
+
+// --- Change 2: Worker read-only bash enforcement for explore/research ------
+
+test("delegated worker runtime enforces read-only bash for explore/research while keeping parent gates disabled, and leaves coder unrestricted", async () => {
+	for (const workerRole of ["explore", " Research "] as const) {
+		await withIsolatedRuntimeEnv(async (cwd) => {
+			await withEnv({ PI_SUBAGENT_ROLE: workerRole }, async () => {
+				const host = await startRuntimeHost(cwd, {
+					role: "worker",
+					activeTools: ["read", "grep", "find", "ls", "bash", "write"],
+				});
+				const api = host.pi as unknown as { getActiveTools: () => string[] };
+				const sections: Record<string, string> = {};
+				await startPrompt(host, "Search the codebase", sections);
+
+				// Parent-only gates remain disabled on workers
+				assert.equal(sections[DELEGATION_SECTION], undefined, "no delegation prompt section for worker");
+				assert.equal(host.commands.has("delegation"), false, "no /delegation command for worker");
+				assert.equal(api.getActiveTools().includes("write"), true, "write is not hidden by parent rules");
+				for (let i = 0; i < 12; i += 1) {
+					assert.equal(
+						await host.fire("tool_call", { toolName: "read", input: { path: `file-${i}.ts` } }),
+						undefined,
+						"no discovery budget limit for explore/research worker",
+					);
+				}
+
+				// Read-only bash commands are allowed
+				for (const cmd of ["ls -la", "stat foo", "git log -n 5", "wc -l README.md"]) {
+					assert.equal(
+						await host.fire("tool_call", { toolName: "bash", input: { command: cmd } }),
+						undefined,
+						`expected read-only bash allowed for ${workerRole.trim()}: ${cmd}`,
+					);
+				}
+
+				// Mutating/disallowed bash & powershell commands are blocked with worker-specific reason (never telling worker to call subagent)
+				for (const [toolName, cmd, expectedPattern] of [
+					["bash", "rm -rf /tmp/foo", /read-only.*workers are restricted/i],
+					["bash", "git commit -m 'bad'", /read-only.*workers are restricted/i],
+					["bash", "ls > out.txt", /redirect/i],
+					["powershell", "git push origin main", /report what cannot be run/i],
+				] as const) {
+					const res = (await host.fire("tool_call", { toolName, input: { command: cmd } })) as
+						| { block?: boolean; reason?: string }
+						| undefined;
+					assert.equal(res?.block, true, `expected ${toolName} "${cmd}" blocked for ${workerRole.trim()}`);
+					assert.match(res?.reason ?? "", expectedPattern);
+					assert.doesNotMatch(res?.reason ?? "", /\bsubagent\s*\(/i, "worker must not be told to call subagent(...)");
+				}
+
+				// Settle gate remains disabled (report-only for worker)
+				const settle = await fireBoundary(host);
+				assert.notEqual(settle.continue, true);
+			});
+		});
+	}
+
+	// Coder worker runtime retains unrestricted bash
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		await withEnv({ PI_SUBAGENT_ROLE: "coder" }, async () => {
+			const host = await startRuntimeHost(cwd, {
+				role: "worker",
+				activeTools: ["read", "edit", "write", "bash"],
+			});
+			await startPrompt(host, "Implement and test");
+			for (const cmd of ["rm -rf /tmp/foo", "git commit -m 'ok'", "npm test", "echo hi > out.txt"]) {
+				assert.equal(
+					await host.fire("tool_call", { toolName: "bash", input: { command: cmd } }),
+					undefined,
+					`coder worker must allow unrestricted bash: ${cmd}`,
+				);
+			}
+		});
+	});
+});
+
+test('mode: "warn" returns DELEGATION_TURN_MESSAGE_TYPE on prompt start', async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		await withEnv({ [DELEGATION_ENV]: "warn" }, async () => {
+			const host = await startRuntimeHost(cwd);
+			const sections: Record<string, string> = {};
+			const res = await startPrompt(host, "Implement a helper", sections);
+			assert.equal(res?.message?.customType, DELEGATION_TURN_MESSAGE_TYPE);
+			assert.equal(res?.message?.display, false);
+			assert.match(res?.message?.content ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
+			assert.match(sections[DELEGATION_SECTION] ?? "", /Pragmatic Orchestrator Delegation \(warn\)/);
+		});
+	});
+});
+
+test("!direct turn followed by mid-turn reclassification preserves (!direct active for this turn.) in formatTurnDirective", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd);
+		const initialRes = await startPrompt(host, "!direct Implement the retry logic in the API client");
+		assert.equal(initialRes?.message?.customType, DELEGATION_TURN_MESSAGE_TYPE);
+		assert.match(
+			initialRes?.message?.content ?? "",
+			/Mode: implement \(direct discovery budget: 4\)\..*\(!direct active for this turn\.\)/,
+		);
+
+		const reclassifiedRes = await fireCustomTurn(host, "Debug why the checkout test fails with a stack trace");
+		assert.equal(reclassifiedRes?.message?.customType, DELEGATION_TURN_MESSAGE_TYPE);
+		assert.equal(reclassifiedRes?.message?.display, false);
+		assert.match(
+			reclassifiedRes?.message?.content ?? "",
+			/Mode: debug \(direct discovery budget: 5\)\..*\(!direct active for this turn\.\)/,
+		);
+	});
+});
+
+test("custom message with customType DELEGATION_TURN_MESSAGE_TYPE does not trigger mid-turn reclassification", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd);
+		const initialRes = await startPrompt(host, "Implement the retry logic in the API client");
+		assert.match(initialRes?.message?.content ?? "", /Mode: implement \(direct discovery budget: 4\)\./);
+
+		const res = (await host.fire("before_agent_start", {
+			type: "before_agent_start",
+			messageType: "custom",
+			message: {
+				role: "custom",
+				customType: DELEGATION_TURN_MESSAGE_TYPE,
+				content: "Debug why the checkout test fails with a stack trace",
+			},
+			systemPrompt: "base system prompt",
+			systemPromptOptions: { sections: {} },
+		})) as BeforeAgentStartReturn;
+
+		assert.equal(res, undefined);
+		assert.equal(
+			host.notifications.some((n) => /Turn reclassified/.test(n.message)),
+			false,
+		);
+	});
+});
+
+test("transient failed runSettled followed by reconciled completed runSettled clears reviewVerified and testsVerified and unblocks agent_before_settle", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd);
+		await startPrompt(host, "Implement feature across two files and verify");
+
+		// Simulate coder editing 2 files -> arms both testsRequired and reviewRequired
+		const editTime = Date.now();
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
+			runId: "coder-run-1",
+			status: "running",
+			at: editTime,
+		});
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
+			runId: "coder-run-1",
+			status: "completed",
+			role: "coder",
+			cwd,
+			startedAt: editTime,
+			finishedAt: editTime + 10,
+			activitySummary: {
+				editedFiles: [
+					{ path: "src/a.ts", changedLines: 10, lastEditAt: editTime + 5 },
+					{ path: "src/b.ts", changedLines: 5, lastEditAt: editTime + 6 },
+				],
+				passedCommands: [],
+				lastEditAt: editTime + 6,
+			},
+		});
+
+		// Reviewer run fails transiently (tmux exit before result.json)
+		const reviewStart = editTime + 20;
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
+			runId: "reviewer-run-1",
+			status: "running",
+			at: reviewStart,
+		});
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
+			runId: "reviewer-run-1",
+			status: "failed",
+			role: "reviewer",
+			startedAt: reviewStart,
+			finishedAt: reviewStart + 5,
+			error: "tmux exited",
+		});
+
+		// Verify run fails transiently
+		const verifyStart = editTime + 30;
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runStarted, {
+			runId: "verify-run-1",
+			status: "running",
+			at: verifyStart,
+		});
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
+			runId: "verify-run-1",
+			status: "failed",
+			role: "coder",
+			startedAt: verifyStart,
+			finishedAt: verifyStart + 5,
+			error: "tmux exited",
+		});
+
+		// Still blocked before reconciliation
+		const blocked = await fireBoundary(host);
+		assert.equal(blocked.continue, true);
+
+		// Late reconciliation re-emits runSettled with status "completed"
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
+			runId: "reviewer-run-1",
+			status: "completed",
+			role: "reviewer",
+			startedAt: reviewStart,
+			finishedAt: reviewStart + 10,
+		});
+		host.pi.events.emit(ORCHESTRATION_EVENTS.runSettled, {
+			runId: "verify-run-1",
+			status: "completed",
+			role: "coder",
+			cwd,
+			startedAt: verifyStart,
+			finishedAt: verifyStart + 10,
+			activitySummary: {
+				editedFiles: [],
+				passedCommands: [{ command: "npm test", at: verifyStart + 8 }],
+			},
+		});
+
+		// Now completion gates clear and settlement proceeds
+		const cleared = await fireBoundary(host);
+		assert.notEqual(cleared.continue, true);
+	});
+});
+
+test("policy: capability checks run before delegation-runtime commit/push shortcut while keeping read-only git/gh unblocked", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		await withEnv({ PI_ALLOW_CAPABILITIES: undefined }, async () => {
+			const host = await startRuntimeHost(cwd, { activeTools: ["codemode"] });
+			// !direct bypasses delegation-runtime, yet policy must still block unconsented git:push and gh:write
+			await startPrompt(host, "!direct push and open PR");
+
+			const pushBlocked = (await host.fire("tool_call", {
+				toolName: "bash",
+				input: { command: "git push origin feat" },
+			})) as { block?: boolean; reason?: string } | undefined;
+			assert.equal(pushBlocked?.block, true);
+			assert.match(pushBlocked?.reason ?? "", /git:push/);
+
+			const prBlocked = (await host.fire("tool_call", {
+				toolName: "bash",
+				parentToolCallId: "cm-p",
+				input: { command: "gh pr create --fill" },
+			})) as { block?: boolean; reason?: string } | undefined;
+			assert.equal(prBlocked?.block, true);
+			assert.match(prBlocked?.reason ?? "", /gh:write/);
+
+			// Read-only git/gh remain unblocked
+			assert.equal(
+				await host.fire("tool_call", { toolName: "bash", input: { command: "git status" } }),
+				undefined,
+			);
+			assert.equal(
+				await host.fire("tool_call", { toolName: "bash", input: { command: "gh pr view 1" } }),
+				undefined,
+			);
+		});
 	});
 });

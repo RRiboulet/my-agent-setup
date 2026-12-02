@@ -3,14 +3,12 @@
 #
 # The canonical resolve/version kit (spec R3/R4, ticket 05), extended from the
 # resolve-pi-agent-setup.sh pattern pupkeep and analytics-agent already vendor.
-# Three subjects, one version file each in this directory, following the
+# Two subjects, one version file each in this directory, following the
 # pi-agent-setup.version convention: a single line, either "latest" or an
 # exact pin.
 #
 #   pi-cli.version          the pi coding agent CLI   - npm dist-tags.latest
 #                            (@earendil-works/pi-coding-agent)
-#   mistral-vibe.version    the Mistral Vibe CLI      - PyPI info.version
-#                            (pypi.org/pypi/mistral-vibe/json)
 #   my-agent-setup.version  the shared skill package - newest stable vX.Y.Z
 #                            git tag of RRiboulet/my-agent-setup
 #
@@ -26,25 +24,18 @@
 # Once the records exist, assert-agent-version-record.sh fails that build when
 # an exact pin no longer matches its record.
 #
-# The three records land together or not at all: resolutions stage in a
-# temporary directory and move into place only after all three succeed, so a
+# The records land together or not at all: resolutions stage in a
+# temporary directory and move into place only after all subjects succeed, so a
 # failing run never mixes fresh and stale records, and a successful re-run
 # overwrites the records in place (idempotent).
 #
-# PyPI is parsed with sed, not python: warehouse serialises the package
-# document with a "version" key exactly once (info's), and the strict X.Y.Z
-# check below turns any parse drift or registry hiccup into a loud failure
-# rather than a wrong record. A python parser here would add a host
-# dependency that does not survive every initializeCommand host - on Windows
-# Git Bash, `python3` is a Microsoft Store stub, not an interpreter.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 devc="$root/.devcontainer"
 
-subjects="pi-cli mistral-vibe my-agent-setup"
+subjects="pi-cli my-agent-setup"
 pi_package=@earendil-works/pi-coding-agent
-vibe_package=mistral-vibe
 setup_url=https://github.com/RRiboulet/my-agent-setup.git
 
 fail() {
@@ -86,11 +77,6 @@ resolve_latest() {
 		value=$(npm view "$pi_package" version) ||
 			fail "npm view $pi_package version failed"
 		;;
-	mistral-vibe)
-		value=$(curl -fsSL "https://pypi.org/pypi/$vibe_package/json" |
-			sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n 1)
-		[ -n "$value" ] || fail "PyPI query for $vibe_package returned no version"
-		;;
 	my-agent-setup)
 		value=$(git ls-remote --tags --refs --sort=-v:refname "$setup_url" |
 			awk -F 'refs/tags/' '$2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2; exit }')
@@ -126,7 +112,7 @@ for subject in $subjects; do
 	printf '%s: %s -> %s\n' "$subject" "$want" "$resolved"
 done
 
-# Move all three records into place together. mv -f overwrites, so a re-run
+# Move all records into place together. mv -f overwrites, so a re-run
 # with unchanged inputs rewrites byte-identical records.
 for subject in $subjects; do
 	mv -f "$stage/$subject.resolved" "$devc/$subject.resolved"

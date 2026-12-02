@@ -2,12 +2,11 @@
 // Upstream: mitsupi v1.6.0, commit 0865c84.
 //
 // Local patches on top of upstream:
-//  1. Model selection: upstream preferred `openai-codex` gpt-5.x models and
-//     `anthropic` Haiku when they appeared in the model registry, which fails
-//     for setups without credentials for those providers ("No API key for
-//     provider: openai-codex"), because `getApiKeyAndHeaders` reports `ok:
-//     true` even without stored credentials. Extraction now always uses the
-//     current session model; no provider is hardcoded.
+//  1. Model selection: upstream preferred hardcoded external models when they
+//     appeared in the model registry, which fails for setups without
+//     credentials for those providers, because `getApiKeyAndHeaders` reports
+//     `ok: true` even without stored credentials. Extraction now always uses
+//     the current session model; no provider is hardcoded.
 //  2. Message selection: upstream refused to run when the newest assistant
 //     message had a non-"stop" stopReason, so an aborted or errored turn
 //     blocked `/answer`. It now uses the most recent assistant message that
@@ -93,12 +92,8 @@ Example output:
 /**
  * Extract questions with the session's current model.
  *
- * Upstream preferred `openai-codex` gpt-5.x models and `anthropic` Haiku
- * when present in the model registry, which failed for setups without
- * credentials for those providers ("No API key for provider:
- * openai-codex"): `getApiKeyAndHeaders` reports `ok: true` even when no
- * credentials are stored. This deployment only uses the current model, so
- * extraction always runs on it and no provider is hardcoded.
+ * This deployment only uses the current session model, so extraction always
+ * runs on it and no provider is hardcoded.
  */
 export async function extractQuestions(
 	model: Model<Api>,

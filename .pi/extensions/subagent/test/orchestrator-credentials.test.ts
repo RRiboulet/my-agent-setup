@@ -12,8 +12,8 @@ test("authSourceFromRegistry returns configured registry status and prefers it o
 	const registry = {
 		getProviderAuthStatus: () => ({ configured: true, source: "auth.json", label: "stored-key" }),
 	};
-	const auth = authSourceFromRegistry(registry, { OPENROUTER_API_KEY: "env-key" });
-	assert.deepEqual(auth("openrouter"), {
+	const auth = authSourceFromRegistry(registry, { DBX_API_KEY: "env-key" });
+	assert.deepEqual(auth("dbx"), {
 		configured: true,
 		source: "auth.json",
 		label: "stored-key",
@@ -23,17 +23,12 @@ test("authSourceFromRegistry returns configured registry status and prefers it o
 test("authSourceFromRegistry falls back to live env vars when registry is unconfigured or throws", () => {
 	const unconfigured = authSourceFromRegistry(
 		{ getProviderAuthStatus: () => ({ configured: false }) },
-		{ OPENCODE_API_KEY: "secret" },
+		{ DBX_API_KEY: "secret" },
 	);
-	assert.deepEqual(unconfigured("opencode-go"), {
+	assert.deepEqual(unconfigured("dbx"), {
 		configured: true,
 		source: "environment",
-		label: "OPENCODE_API_KEY",
-	});
-	assert.deepEqual(unconfigured("opencode"), {
-		configured: true,
-		source: "environment",
-		label: "OPENCODE_API_KEY",
+		label: "DBX_API_KEY",
 	});
 
 	const throwing = authSourceFromRegistry(
@@ -42,28 +37,28 @@ test("authSourceFromRegistry falls back to live env vars when registry is unconf
 				throw new Error("boom");
 			},
 		},
-		{ CUSTOM_PROVIDER_API_KEY: "token" },
+		{ DBX_CLAUDE_API_KEY: "token" },
 	);
-	assert.deepEqual(throwing("custom-provider"), {
+	assert.deepEqual(throwing("dbx-claude"), {
 		configured: true,
 		source: "environment",
-		label: "CUSTOM_PROVIDER_API_KEY",
+		label: "DBX_CLAUDE_API_KEY",
 	});
 
-	const noMethod = authSourceFromRegistry({}, { OPENROUTER_API_KEY: "or-key" });
-	assert.deepEqual(noMethod("openrouter"), {
+	const noMethod = authSourceFromRegistry({}, { DBX_RESPONSES_API_KEY: "resp-key" });
+	assert.deepEqual(noMethod("dbx-responses"), {
 		configured: true,
 		source: "environment",
-		label: "OPENROUTER_API_KEY",
+		label: "DBX_RESPONSES_API_KEY",
 	});
 });
 
 test("authSourceFromRegistry treats missing credentials and blank env vars accurately", () => {
 	const missing = authSourceFromRegistry(
 		{ getProviderAuthStatus: () => ({ configured: false }) },
-		{ OPENROUTER_API_KEY: "   " },
+		{ DBX_API_KEY: "   " },
 	);
-	assert.deepEqual(missing("openrouter"), { configured: false });
+	assert.deepEqual(missing("dbx"), { configured: false });
 
 	const unknown = authSourceFromRegistry(
 		{
@@ -73,26 +68,26 @@ test("authSourceFromRegistry treats missing credentials and blank env vars accur
 		},
 		{},
 	);
-	assert.equal(unknown("openrouter"), undefined);
-	assert.equal(authSourceFromRegistry({}, {})("openrouter"), undefined);
+	assert.equal(unknown("dbx"), undefined);
+	assert.equal(authSourceFromRegistry({}, {})("dbx"), undefined);
 });
 
-test("PROVIDER_ENV_VARS and providerEnvVar resolve known and custom providers", () => {
-	assert.equal(PROVIDER_ENV_VARS["opencode-go"], "OPENCODE_API_KEY");
-	assert.equal(providerEnvVar("openrouter"), "OPENROUTER_API_KEY");
-	assert.equal(providerEnvVar("opencode"), "OPENCODE_API_KEY");
-	assert.equal(providerEnvVar("opencode-go"), "OPENCODE_API_KEY");
+test("PROVIDER_ENV_VARS and providerEnvVar resolve dbx and custom providers", () => {
+	assert.deepEqual(PROVIDER_ENV_VARS, {});
+	assert.equal(providerEnvVar("dbx"), "DBX_API_KEY");
+	assert.equal(providerEnvVar("dbx-claude"), "DBX_CLAUDE_API_KEY");
+	assert.equal(providerEnvVar("dbx-responses"), "DBX_RESPONSES_API_KEY");
 	assert.equal(providerEnvVar("my-custom.provider"), "MY_CUSTOM_PROVIDER_API_KEY");
 });
 
 test("credentialFix names the resolved env var, /login, and auth.json", () => {
-	const known = credentialFix("opencode-go");
-	assert.match(known, /set OPENCODE_API_KEY/);
-	assert.match(known, /run \/login for opencode-go/);
+	const known = credentialFix("dbx");
+	assert.match(known, /set DBX_API_KEY/);
+	assert.match(known, /run \/login for dbx/);
 	assert.match(known, /auth\.json/);
 
-	const unknown = credentialFix("acme-ai");
-	assert.match(unknown, /set ACME_AI_API_KEY/);
-	assert.match(unknown, /run \/login for acme-ai/);
+	const unknown = credentialFix("dbx-claude");
+	assert.match(unknown, /set DBX_CLAUDE_API_KEY/);
+	assert.match(unknown, /run \/login for dbx-claude/);
 	assert.match(unknown, /auth\.json/);
 });

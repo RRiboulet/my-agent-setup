@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: "User-invoked /handoff (pi: /skill:handoff): compact the session into a handoff document for a fresh agent. (vibe: /handoff)"
+description: "User-invoked /handoff (pi: /skill:handoff): compact the session into a handoff document for a fresh agent."
 disable-model-invocation: true
 ---
 
@@ -15,7 +15,6 @@ This is a cross-session handoff document, not a subagent context-handoff mode (`
 Save the file outside the project workspace as `handoff-<YYYYMMDD-HHMM>-<slug>.md` unless the user names a location:
 
 - **On `pi`:** save under `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/handoffs/handoff-<YYYYMMDD-HHMM>-<slug>.md` (persistent across container rebuilds).
-- **On Vibe:** save under `~/.vibe/handoffs/handoff-<YYYYMMDD-HHMM>-<slug>.md` (persistent; `~/.vibe` is shared with Vibe Desktop).
 
 ## What
 

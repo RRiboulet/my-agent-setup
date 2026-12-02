@@ -15,16 +15,16 @@
     "successPattern": "fail 0"
   },
   "advisor": {
-    "provider": "opencode-go",
-    "model": "glm-5.3-flash",
+    "provider": "dbx",
+    "model": "model_service.models.1adp-gemini-4-hydrogen",
     "cooldownMs": 600000,
     "budget": 2,
     "minGateBlocks": 2,
     "timeoutMs": 60000,
     "redact": true,
     "fallback": {
-      "provider": "openrouter",
-      "model": "anthropic/claude-haiku-5-5"
+      "provider": "dbx-claude",
+      "model": "model_service.models.1adp-haiku-5-5"
     }
   },
   "workspace": {
@@ -40,22 +40,22 @@
     "reviewThresholdLines": 50,
     "roles": {
       "explore": {
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
+        "provider": "dbx",
+        "model": "model_service.models.1adp-deepseek-4-1-flash",
         "thinking": "medium",
-        "tools": ["read", "grep", "find", "ls"],
+        "tools": ["read", "grep", "find", "ls", "bash"],
         "description": "Fast/cheap read-only codebase search and discovery"
       },
       "research": {
-        "provider": "opencode-go",
-        "model": "deepseek-v4.1-flash",
+        "provider": "dbx",
+        "model": "model_service.models.1adp-deepseek-4-1-flash",
         "thinking": "low",
-        "tools": ["read", "grep", "find", "ls"],
+        "tools": ["read", "grep", "find", "ls", "bash"],
         "description": "Fast/cheap read-only docs and reference lookup"
       },
       "coder": {
-        "provider": "opencode-go",
-        "model": "hy4-flash-free",
+        "provider": "dbx",
+        "model": "model_service.models.1adp-gemini-4-hydrogen",
         "thinking": "high",
         "description": "Mid-tier implementation, multi-file edits, and running tests/linters"
       },

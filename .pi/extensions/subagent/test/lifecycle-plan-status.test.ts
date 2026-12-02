@@ -10,11 +10,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { RunRecord } from "../index.ts";
 import type { PlanRecord } from "../plan.ts";
 import { LIST_DETAIL_BUDGET } from "../listview.ts";
 import { withHarness, type Harness } from "./lifecycle-harness.ts";
 import { waitFor } from "./helpers.ts";
+
+const plainTheme = {
+	fg: (_color: string, text: string) => text,
+	bold: (text: string) => text,
+} as unknown as Theme;
 
 const completed = (output = "ok") => ({ version: 1, status: "completed", output, finishedAt: Date.now() });
 const failed = (error = "boom") => ({ version: 1, status: "failed", output: "", error, finishedAt: Date.now() });
@@ -139,7 +145,7 @@ test("a finished plan's stop reason reaches the one-line row and the plan block"
 	await withHarness({ maxConcurrent: "4" }, async (h) => {
 		const { runs } = await callPlan(h, [{ id: "a", task: "task a" }], { failurePolicy: "stop" });
 		const run = runs[0];
-		await h.writeResult(run, failed("the child hit a wall"));
+		await h.failRun(run, { error: "the child hit a wall" });
 		await waitFor(async () => (await h.readPlans())[0]?.status === "failed");
 
 		const listed = await h.call("subagent_status", { compact: true });
@@ -185,7 +191,7 @@ test("the plan-level wait resolves only when every wave is over", async () => {
 		// The plan id is the only handle that covers step b: its run does not exist
 		// yet, so no list of ids in the reply could have named it.
 		const waiting = h.call("subagent_wait", { plan: plan.id, timeoutMs: 30_000 });
-		await h.writeResult(runA, completed("a done"));
+		await h.completeRun(runA, { output: "a done" });
 
 		let runB: RunRecord | undefined;
 		await waitFor(async () => {
@@ -195,7 +201,7 @@ test("the plan-level wait resolves only when every wave is over", async () => {
 			return Boolean(runB);
 		});
 		assert.ok(runB, "the dependent step launched");
-		await h.writeResult(runB, completed("b done"));
+		await h.completeRun(runB, { output: "b done" });
 
 		const waited = await waiting;
 		assert.match(waited.text, /Plan .* finished: completed/, "the wait returned only when the plan was over");
@@ -219,5 +225,107 @@ test("a timed-out plan wait reports the plan as it stands instead of failing", a
 			() => h.call("subagent_wait", { ids: [plan.id] }),
 			/That is a plan id: pass it as plan/,
 		);
+	});
+});
+
+test("plan renderResult displays wave-grouped DAG cards across subagent, subagent_status, subagent_wait, and subagent_cancel", async () => {
+	await withHarness({ maxConcurrent: "4" }, async (h) => {
+		const renderCard = (
+			toolName: string,
+			res: { text: string; details: Record<string, unknown> },
+			expanded: boolean,
+		): string => {
+			const tool = h.tools.get(toolName)!;
+			const renderer = tool.renderResult as (
+				r: unknown,
+				o: { expanded: boolean; isPartial: boolean },
+				t: Theme,
+			) => { render: (w: number) => string[] };
+			return renderer({ content: [{ type: "text", text: res.text }], details: res.details }, { expanded, isPartial: false }, plainTheme)
+				.render(160)
+				.join("\n");
+		};
+
+		// 1. subagent (plan launch)
+		const launched = await h.call("subagent", {
+			tasks: [
+				{ id: "scan", task: "scan codebase", role: "explore" },
+				{ id: "patch", task: "patch bug", role: "coder", dependsOn: ["scan"] },
+			],
+		});
+		const plan = launched.details.plan as unknown as PlanRecord;
+		const shortPlan = `#${plan.id.slice(0, 4)}`;
+		assert.match(launched.text, new RegExp(`Plan ${plan.id} started:`));
+
+		const launchCard = renderCard("subagent", launched, false);
+		assert.ok(launchCard.includes(`Plan ${shortPlan} · 0/2 done · 1 active · 1 queued`));
+		assert.ok(launchCard.includes("Wave 1"));
+		assert.ok(launchCard.includes("Wave 2"));
+		assert.ok(launchCard.includes("patch coder ← scan"));
+		assert.ok(!launchCard.includes("tmux:"));
+
+		const launchExpanded = renderCard("subagent", launched, true);
+		assert.ok(launchExpanded.includes("tmux:"));
+		assert.ok(launchExpanded.includes("attach:"));
+
+		// 2. subagent_status (by plan id) while running
+		const statusById = await h.call("subagent_status", { id: plan.id });
+		assert.match(statusById.text, /policy: continue/);
+		const statusCard = renderCard("subagent_status", statusById, false);
+		assert.ok(statusCard.includes(`Plan ${shortPlan} · 0/2 done · 1 active · 1 queued`));
+		assert.ok(statusCard.includes("Wave 1"));
+		assert.ok(statusCard.includes("explore#"));
+		assert.ok(!statusCard.includes("tmux:"));
+
+		const statusExpanded = renderCard("subagent_status", statusById, true);
+		assert.ok(statusExpanded.includes("tmux:"));
+
+		// 3. subagent_wait (plan) after completion
+		const runA = (launched.details.runs as unknown as RunRecord[])[0]!;
+		const waiting = h.call("subagent_wait", { plan: plan.id, timeoutMs: 30_000 });
+		await h.completeRun(runA, { output: "scan done" });
+		let runB: RunRecord | undefined;
+		await waitFor(async () => {
+			runB = (await h.readRuns().catch(() => [] as RunRecord[])).find(
+				(candidate) => candidate.stepId === "patch" && candidate.status === "running",
+			);
+			return Boolean(runB);
+		});
+		await h.completeRun(runB!, { output: "patch done" });
+		const waited = await waiting;
+		assert.match(waited.text, /Plan .* finished: completed/);
+
+		const waitCard = renderCard("subagent_wait", waited, false);
+		assert.ok(waitCard.includes(`Plan ${shortPlan} · 2/2 done · 0 active · 0 queued`));
+		assert.ok(waitCard.includes("Wave 1"));
+		assert.ok(waitCard.includes("explore#"));
+		assert.ok(waitCard.includes("Wave 2"));
+		assert.ok(waitCard.includes("coder#"));
+		assert.ok(waitCard.includes("← scan"));
+		assert.ok(!waitCard.includes("tmux:"));
+
+		const waitExpanded = renderCard("subagent_wait", waited, true);
+		assert.ok(waitExpanded.includes("tmux:"));
+		assert.ok(waitExpanded.includes("attach:"));
+
+		// 4. subagent_cancel (plan) on a fresh plan
+		const launched2 = await h.call("subagent", {
+			tasks: [
+				{ id: "first", task: "first step", role: "explore" },
+				{ id: "second", task: "second step", role: "coder", dependsOn: ["first"] },
+			],
+		});
+		const plan2 = launched2.details.plan as unknown as PlanRecord;
+		const cancelled = await h.call("subagent_cancel", { id: plan2.id });
+		assert.match(cancelled.text, new RegExp(`Plan ${plan2.id} cancelled\\.`));
+		const cancelCard = renderCard("subagent_cancel", cancelled, false);
+		assert.ok(cancelCard.includes(`Plan #${plan2.id.slice(0, 4)}`));
+		assert.ok(cancelCard.includes("2 cancelled"));
+		assert.ok(cancelCard.includes("Wave 1"));
+		assert.ok(cancelCard.includes("Wave 2"));
+		assert.ok(cancelCard.includes("second coder ← first"));
+		assert.ok(!cancelCard.includes("tmux:"));
+		const cancelExpanded = renderCard("subagent_cancel", cancelled, true);
+		assert.ok(cancelExpanded.includes("tmux:"));
 	});
 });

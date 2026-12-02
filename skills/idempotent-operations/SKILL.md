@@ -24,6 +24,15 @@ Anything a run leaves behind (a lock, a temporary file, a half-written record, a
 - **External side effects** (emails, payments, third-party calls): pass the provider's idempotency key, or record "sent" with a unique key before or atomically with the call, and decide explicitly which failure mode is acceptable: at most once or at least once.
 - **Reconcile loops:** for anything that drifts, prefer a loop that compares desired with actual state and fixes the difference over a sequence of one-shot commands.
 
+## Deploy pre-flight checklist
+
+Before running any mutating deploy or setup script, run a read-only pre-flight check covering four items:
+
+1. **Executable mode and interpreter:** verify `-x` permissions on invoked scripts or run them with an explicit interpreter (`bash script.sh`) so non-executable files do not fail mid-deploy with exit `126`.
+2. **Required environment variables:** confirm every required variable (such as state buckets, lock tables, and `PYTHONPATH`) is set and non-empty before pushing artifacts or mutating state.
+3. **Outbound proxy and network configuration:** check registry auth and proxy settings (`~/.docker/config.json`, `HTTP_PROXY` / `HTTPS_PROXY`, `NO_PROXY`) before remote pulls, pushes, or provider calls.
+4. **Immutable artifact digests vs. `:latest` tags:** deploy pinned immutable digests (`@sha256:...` or versioned tags) rather than mutable `:latest` tags so IaC tools detect changes reliably.
+
 ## The test
 
 1. What happens if this runs twice in a row?

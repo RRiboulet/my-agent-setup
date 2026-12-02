@@ -1,6 +1,6 @@
 ---
 name: librarian
-description: "Cache and refresh remote git repositories under the pi agent dir (Vibe: LIBRARIAN_CACHE_ROOT) so later references reuse a local checkout. Use when: the user points you to a remote git repository as reference; or you encounter one through other means."
+description: "Cache and refresh remote git repositories under the pi agent dir so later references reuse a local checkout. Use when: the user points you to a remote git repository as reference; or you encounter one through other means."
 license: Apache-2.0
 ---
 
@@ -41,7 +41,7 @@ where `<agent dir>` is `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}`. Example:
 
 `github.com/mitsuhiko/minijinja` → `~/.pi/agent/cache/checkouts/github.com/mitsuhiko/minijinja`
 
-> **Harness note:** `checkout.sh` uses `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/cache/checkouts`, falling back to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-librarian` (`LIBRARIAN_CACHE_ROOT` overrides both). On Vibe there is no pi agent dir: set `LIBRARIAN_CACHE_ROOT` to a persistent root (without it the script's default still lands under `~/.pi/agent`).
+> **Harness note:** `checkout.sh` uses `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/cache/checkouts` on pi, falling back to `${XDG_CACHE_HOME:-$HOME/.cache}/agent-librarian` otherwise (`LIBRARIAN_CACHE_ROOT` overrides both).
 
 <!-- LOCAL ADAPTATION A: upstream stored these under ~/.cache/checkouts. On
      this devcontainer ~/.cache is container-local — discarded on every rebuild

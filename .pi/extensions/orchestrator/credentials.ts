@@ -59,16 +59,11 @@ export function authSourceFromRegistry(
 	};
 }
 
-/** The environment variable pi reads for a provider whose key is not in auth.json. */
-export const PROVIDER_ENV_VARS: Readonly<Record<string, string>> = {
-	openrouter: "OPENROUTER_API_KEY",
-	// One OpenCode key authenticates both OpenCode Zen (`opencode`) and Go (`opencode-go`).
-	opencode: "OPENCODE_API_KEY",
-	"opencode-go": "OPENCODE_API_KEY",
-};
+/** Explicit provider-to-env-var overrides when different from `<PROVIDER>_API_KEY`. */
+export const PROVIDER_ENV_VARS: Readonly<Record<string, string>> = {};
 
-/** `OPENROUTER_API_KEY` for `openrouter`, `OPENCODE_API_KEY` for either OpenCode provider, and a
- * predictable fallback for anything else. */
+/** Resolve the `<PROVIDER>_API_KEY` environment variable for a provider
+ * (honouring any entry in `PROVIDER_ENV_VARS`). */
 export function providerEnvVar(provider: string): string {
 	const known = PROVIDER_ENV_VARS[provider];
 	if (known) return known;

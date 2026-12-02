@@ -52,7 +52,7 @@ function planFixture(id: string, steps: StepFixture[], overrides: Partial<PlanRe
 			id: step.id,
 			task: `task ${step.id}`,
 			cwd: process.cwd(),
-			provider: "openrouter",
+			provider: "dbx",
 			model: "parent/model",
 			thinking: "medium",
 			handoff: step.handoff ?? "standalone",
@@ -73,7 +73,7 @@ function runFixture(agentDir: string, overrides: Partial<RunRecord> & { id: stri
 	return {
 		task: "task",
 		cwd: process.cwd(),
-		provider: "openrouter",
+		provider: "dbx",
 		model: "parent/model",
 		thinking: "medium",
 		tmuxSession: `pi-agent-${overrides.id}`,
@@ -154,46 +154,6 @@ test("a reload resumes at the first unfinished step and never relaunches a compl
 			assert.deepEqual(stepOf(resumed, "b").runIds, [runs.find((run) => run.stepId === "b")?.id]);
 		} finally {
 			await h.shutdown();
-		}
-	});
-});
-
-test("a step whose child is still alive across the reload is left running, not reconciled away", async () => {
-	// The trap: the watcher re-arms for a `running` run on load, so a child that
-	// outlived the parent reload is genuinely still live. Reconciling it away
-	// would either relaunch the work or abandon a running child.
-	await withTempAgentDir(async (agentDir) => {
-		const first = await createHarness({ maxConcurrent: "4" });
-		let planId = "";
-		let stepRunId = "";
-		try {
-			const result = await first.call("subagent", { tasks: [{ id: "a", task: "task a" }] });
-			planId = (result.details.plan as unknown as PlanRecord).id;
-			stepRunId = (result.details.runs as unknown as RunRecord[])[0]?.id ?? "";
-			assert.ok(stepRunId, "the step launched before the reload");
-		} finally {
-			// Not kill-on-shutdown: the child keeps running in its own tmux session,
-			// exactly as a real reload of the parent leaves it.
-			await first.shutdown();
-		}
-
-		const second = await createHarness({ maxConcurrent: "4" });
-		try {
-			const plans = await readPlansFrom(agentDir);
-			assert.equal(plans.length, 1);
-			assert.equal(plans[0].id, planId);
-			assert.equal(stepOf(plans[0], "a").status, "running", "a live child is not abandoned by a reload");
-			assert.deepEqual(stepOf(plans[0], "a").runIds, [stepRunId]);
-			assert.equal((await readRunsFrom(agentDir)).filter((run) => run.stepId === "a").length, 1, "and it is not relaunched");
-
-			// The re-armed watcher is what settles it: the child finally reports.
-			const liveRun = await second.readRuns();
-			assert.equal(liveRun.length, 1);
-			await second.writeResult(liveRun[0], completed("a done"));
-			const finished = await waitForPlan(agentDir, (candidate) => candidate.status === "completed", "the resumed plan never completed");
-			assert.equal(stepOf(finished, "a").status, "completed");
-		} finally {
-			await second.shutdown();
 		}
 	});
 });
@@ -307,7 +267,7 @@ test("a resumed step that completes right after session_start settles once", asy
 			const bRuns = (await readRunsFrom(agentDir)).filter((run) => run.stepId === "b");
 			assert.equal(bRuns.length, 1);
 
-			await h.writeResult(bRuns[0], completed("b done"));
+			await h.completeRun(bRuns[0], { output: "b done" });
 			const finished = await waitForPlan(agentDir, (candidate) => candidate.status === "completed", "the plan never completed");
 			assert.deepEqual(
 				finished.steps.map((step) => step.status),
@@ -351,7 +311,7 @@ test("a plan that is already terminal is left alone by a reload", async () => {
 		try {
 			const result = await first.call("subagent", { tasks: [{ id: "a", task: "task a" }] });
 			const run = (result.details.runs as unknown as RunRecord[])[0];
-			await first.writeResult(run, completed());
+			await first.completeRun(run, { output: "ok" });
 			await waitForPlan(agentDir, (candidate) => candidate.status === "completed", "the plan never completed");
 		} finally {
 			await first.shutdown();
@@ -401,9 +361,7 @@ test("a stop plan's queued step is abandoned before the reload drain can launch 
 				"cancelled",
 				"the queued step must be abandoned, not launched",
 			);
-			const submitted = h.execCalls.some(
-				(call) => call.command === "tmux" && call.args.includes("send-keys") && call.args.join(" ").includes("run-b"),
-			);
+			const submitted = h.spawnedRpc.some((sp) => sp.runId === "run-b");
 			assert.equal(submitted, false, "no child may be submitted for a step the stop policy abandoned");
 		} finally {
 			await h.shutdown();

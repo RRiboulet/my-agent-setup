@@ -81,7 +81,7 @@ function main() {
   for (const row of rows) {
     const suite = row.suite ? `${row.suite.passed}/${row.suite.failed}${row.suite.green ? "" : " red"}` : "-";
     lines.push(
-      `| ${row.task} | ${row.model.replace("opencode-go/", "")} | ${row.wallS} | ${row.calls} | ${row.longestMs} | ${row.tokens} | ${row.errors} | ${row.passed ? "pass" : `FAIL${row.timedOut ? " (timeout)" : ""}`} | ${suite} |`,
+      `| ${row.task} | ${row.model.replace("dbx/", "")} | ${row.wallS} | ${row.calls} | ${row.longestMs} | ${row.tokens} | ${row.errors} | ${row.passed ? "pass" : `FAIL${row.timedOut ? " (timeout)" : ""}`} | ${suite} |`,
     );
   }
   lines.push("");

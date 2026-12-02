@@ -99,7 +99,7 @@ function listRows(stdout) {
 // tools/bench/results would put the head-hash cell in skip scope, and the
 // preflight refusals below assert on cells that will actually run.
 function dryRunArgs() {
-	return ["--state", "baseline", "--tasks", "head-hash", "--models", "deepseek-v4.1-flash", "--dry-run", "--out", scratchDir("dry-run-out")];
+	return ["--state", "baseline", "--tasks", "head-hash", "--models", "model_service.models.1adp-deepseek-4-1-flash", "--dry-run", "--out", scratchDir("dry-run-out")];
 }
 
 test("every recorded task repo resolves inside this repository, not one machine's agent directory", () => {
@@ -196,7 +196,7 @@ test("--repo requires a value", () => {
 
 // --- allowDirty: the devc tasks run in the checkout being edited ---
 
-const DRY_RUN_DEVC = ["--state", "baseline", "--tasks", "devc-doctor", "--models", "deepseek-v4.1-flash", "--dry-run"];
+const DRY_RUN_DEVC = ["--state", "baseline", "--tasks", "devc-doctor", "--models", "model_service.models.1adp-deepseek-4-1-flash", "--dry-run"];
 
 test("a task with allowDirty runs --dry-run in a dirty repo without --allow-dirty", () => {
 	// The devc tasks read nothing from their workspace, but their preflight
@@ -223,7 +223,7 @@ test("the two devc tasks record allowDirty: true because their repo is the check
 
 // --- preflight scope: only cells that will actually run (v1.15.1 finding F3) ---
 
-const MODEL_DIR = encodeURIComponent("opencode-go/deepseek-v4.1-flash");
+const MODEL_DIR = encodeURIComponent("dbx/model_service.models.1adp-deepseek-4-1-flash");
 
 function storeResult(out, task, modelDir, value = {}) {
 	mkdirSync(path.join(out, "baseline", modelDir), { recursive: true });
@@ -260,7 +260,7 @@ test("a task that will run still fails the invocation on a bad repo before any c
 	const missing = path.join(scratchDir("bad-repo"), "not-there");
 	const out = scratchDir("bad-repo-out");
 	const { status, stderr } = run([
-		"--state", "baseline", "--tasks", "head-hash", "--models", "deepseek-v4.1-flash", "--out", out, "--repo", missing,
+		"--state", "baseline", "--tasks", "head-hash", "--models", "model_service.models.1adp-deepseek-4-1-flash", "--out", out, "--repo", missing,
 	]);
 	assert.equal(status, 1, "a cell that will run must still be preflighted");
 	assert.ok(stderr.includes("head-hash"), `stderr does not name the task:\n${stderr}`);

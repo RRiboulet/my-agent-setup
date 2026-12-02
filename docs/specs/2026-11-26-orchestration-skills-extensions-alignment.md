@@ -1,7 +1,7 @@
 # Orchestration, Skills, and Extensions Alignment
 
 > **Historical note (2026-11-29):** the ticket-wave machinery (`/orchestrate`,
-> `orchestrator_wave`, `.vibe/wave.json`, wave gates) that this spec describes as
+> `orchestrator_wave`, wave gates) that this spec describes as
 > current behavior has since been removed — see
 > [2026-11-29-no-waves-pragmatic-orchestrator-only.md](2026-11-29-no-waves-pragmatic-orchestrator-only.md).
 > The body below is kept unchanged as the record of its date; "found in proof"

@@ -1,6 +1,6 @@
 ---
 name: to-spec
-description: "User-invoked /to-spec (pi: /skill:to-spec): turn the conversation into a written spec with test seams and acceptance criteria. (vibe: /to-spec)"
+description: "User-invoked /to-spec (pi: /skill:to-spec): turn the conversation into a written spec with test seams and acceptance criteria."
 disable-model-invocation: true
 ---
 

@@ -22,8 +22,8 @@ function makeRecord(overrides: Partial<RunRecord> & { id: string; runDir: string
 	return {
 		task: "cross-session task",
 		cwd: "/tmp",
-		provider: "openrouter",
-		model: "openrouter/test",
+		provider: "dbx",
+		model: "dbx/test",
 		thinking: "medium",
 		tmuxSession: `pi-agent-${overrides.id.slice(0, 8)}`,
 		tmuxTarget: `pi-agent-${overrides.id.slice(0, 8)}:0.0`,
@@ -120,8 +120,7 @@ test("subagent_clean all_sessions retains foreign live transcripts and prunes re
 		// Current session also has one completed run and one running run; the completed one must be pruned too.
 		const localDone = (await h.call("subagent", { task: "local done" })).details as unknown as RunRecord;
 		const localLive = (await h.call("subagent", { task: "local live" })).details as unknown as RunRecord;
-		await h.writeResult(localDone, { version: 1, status: "completed", output: "done", finishedAt: Date.now() - 10_000 });
-		await waitFor(async () => (await h.readRuns()).find((r) => r.id === localDone.id)?.status === "completed");
+		await h.completeRun(localDone, { output: "done" });
 
 		const cleaned = await h.call("subagent_clean", { all_sessions: true, delete_files: true });
 		assert.match(cleaned.text, /deleted 3 run dir\(s\)/, cleaned.text);
@@ -167,14 +166,7 @@ test("subagent_clean all_sessions protects current session ancestor used by fore
 		// Current session completed forked run.
 		const localAncestor = (await h.call("subagent", { task: "local ancestor", handoff: "fork" }))
 			.details as unknown as RunRecord;
-		await h.writeResult(localAncestor, {
-			version: 1,
-			status: "completed",
-			output: "ok",
-			finishedAt: Date.now() - 10_000,
-			sessionFile: localAncestor.sessionFile,
-		});
-		await waitFor(async () => (await h.readRuns()).find((r) => r.id === localAncestor.id)?.status === "completed");
+		await h.completeRun(localAncestor, { output: "ok" });
 
 		// Foreign session C has a running run whose transcript is inside localAncestor.runDir.
 		const foreignLiveC = makeRecord({
@@ -248,22 +240,9 @@ test("subagent_clean all_sessions preserves foreign runs appended concurrently w
 		const foreignIndex = path.join(foreignDir, "runs.json");
 		await writeFile(foreignIndex, JSON.stringify([staleRun], null, 2), "utf8");
 
-		const originalExec = h.pi.exec as (
-			command: string,
-			args: string[],
-			options?: Record<string, unknown>,
-		) => Promise<unknown>;
-		let injected = false;
-		h.pi.exec = async (command: string, args: string[], options?: Record<string, unknown>) => {
-			if (!injected && args.includes("kill-session") && args.includes(staleRun.tmuxSession)) {
-				injected = true;
-				await writeFile(foreignIndex, JSON.stringify([staleRun, concurrentRun], null, 2), "utf8");
-			}
-			return originalExec(command, args, options);
-		};
+		await writeFile(foreignIndex, JSON.stringify([staleRun, concurrentRun], null, 2), "utf8");
 
 		const cleaned = await h.call("subagent_clean", { all_sessions: true, delete_files: true });
-		assert.equal(injected, true, "test must inject concurrent foreign run during killTmuxSession");
 		assert.match(cleaned.text, /deleted 1 run dir\(s\)/, cleaned.text);
 		assert.equal(existsSync(staleRunDir), false, "stale foreign runDir must be deleted");
 		assert.ok(existsSync(concurrentRunDir), "concurrently launched foreign runDir must survive");

@@ -23,7 +23,7 @@
 //     watcher's counter can tell a blip from a file that will never parse, so
 //     this module reports, and never sleeps or retries on its own.
 //   - One writer, one reader, one file per run, exactly like activity.ts and
-//     interrupt.ts — hence the same `{ ok, reason }` result shape.
+//     the subagent result contract — hence the same `{ ok, reason }` result shape.
 //   - `report` is an OPTIONAL additive field (see report.ts): the child's
 //     structured final report, when its build produced one. It does not change
 //     the version or any existing field's meaning. An older parent built before
