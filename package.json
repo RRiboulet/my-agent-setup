@@ -16,7 +16,6 @@
       ".pi/extensions/native-web-search.ts",
       ".pi/extensions/opencode-go-provider/index.ts",
       ".pi/extensions/orchestrator/index.ts",
-      ".pi/extensions/repo-explorer/index.ts",
       ".pi/extensions/review.ts",
       ".pi/extensions/session-cost/index.ts",
       ".pi/extensions/todos.ts",

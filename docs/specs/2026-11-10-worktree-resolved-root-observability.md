@@ -113,8 +113,7 @@ checkout they just resolved, not on wherever the reader happens to stand.
   supports an `env` override for `PATH`.
 - The PATH recorder is the new seam; prior art in the repository is the
   `fakeTmux()` helper in the same test file (a fixture binary that logs what it
-  was asked to do), and `repo-explorer` tests' injected `GitRunner`, which
-  observe argv the same way at a different boundary.
+  was asked to do).
 
 ## Acceptance criteria
 
