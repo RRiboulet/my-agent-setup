@@ -6,6 +6,20 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Maintenance:
+
+- **Registered the parent's discovery tools in both settings files.** The
+  orchestrator's parent bash guard and the delegation policy both directed the
+  agent to use `grep`, `find`, and `ls` directly, but no config registered them:
+  `defaultTools` held only `+tool_search` and `+codemode`, and pi's
+  `tool_search` cannot surface built-in direct-exposure tools, so those
+  directives were a dead end — the parent had no `grep`/`find`/`ls` to reach.
+  Both `.pi/settings.json` and `.devcontainer/pi/settings.json` now declare
+  `+grep`, `+find`, and `+ls` (with the example settings and docs synced), and
+  a new sync test in `orchestrator-delegation.test.ts` pins every non-base
+  entry of the delegation config's `discoveryTools` to a `+name` entry in both
+  files, so the promise can't silently rot again.
+
 ## v3.1.0 — 2026-12-03
 
 Removed:
