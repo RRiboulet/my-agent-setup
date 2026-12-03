@@ -24,7 +24,7 @@ pi --list-models
 Copy and adapt [`examples/settings.example.json`](examples/settings.example.json) while preserving any existing `packages`, `lastChangelogVersion`, and `extensionChangelogVersions` entries:
 
 - `defaultProvider` / `defaultModel` / `defaultThinkingLevel`: set your frontier session model and default effort (`medium` is a good baseline).
-- `defaultTools`: `["+tool_search", "+codemode"]` enables progressive tool discovery and scriptable tool batching.
+- `defaultTools`: `["+tool_search", "+codemode", "+grep", "+find", "+ls"]` enables progressive tool discovery, scriptable tool batching, and the direct `grep`/`find`/`ls` discovery tools.
 - `codemode`: `{ "mode": "only" }` keeps script-callable tools inside `codemode` instead of declaring direct tool schemas on every turn.
 
 ## 3. Configure tiered role routing (`~/.pi/agent/orchestrator-delegation.json`)
