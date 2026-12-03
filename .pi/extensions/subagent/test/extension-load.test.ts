@@ -29,7 +29,6 @@ const EXTENSIONS = [
 	"../../native-web-search.ts",
 	"../../opencode-go-provider/index.ts",
 	"../../orchestrator/index.ts",
-	"../../repo-explorer/index.ts",
 	"../../review.ts",
 	"../../session-cost/index.ts",
 	"../../todos.ts",

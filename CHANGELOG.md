@@ -6,6 +6,18 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v3.1.0 — 2026-12-03
+
+Removed:
+
+- **The `/explore` extension.** Dropped the interactive branch tree browser and
+  quick-open transcript printer extension directory, its five test files, and
+  every manifest, doc, and prose reference (`package.json`,
+  `extension-load.test.ts`, `README.md`, `docs/harnesses.md`,
+  `docs/harness/workflow-schema.md`, the harness-advancement tickets and
+  research, and the bench trials protocol). The extension count drops from
+  12 to 11.
+
 ## v3.0.0 — 2026-12-02
 
 Added:
