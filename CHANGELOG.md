@@ -6,6 +6,26 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Maintenance:
+
+- **Extension-count prose and the load-test's own list are now tied to the
+  manifest.** The extension removals kept being followed by stale prose: after
+  v3.1.0, README.md and docs/harnesses.md still said 12 extensions at HEAD. The
+  manifest check now re-derives the count from `package.json`'s `pi.extensions`
+  and fails on any wrong count it finds in README.md, AGENTS.md, or
+  docs/harnesses.md, and a new assertion pins `extension-load.test.ts`'s
+  hand-maintained `EXTENSIONS` array to the same manifest so the two copies
+  cannot drift apart again.
+- **The changelog checker's label list is synced with its named authority.**
+  `changelog-structure.test.ts` cited `skills/update-changelog/SKILL.md` as the
+  authority on block labels while knowing three labels the skill's list did not
+  state (`Removed:`, `Changed:`) — doc and checker had drifted apart with
+  nothing to catch it, and the checker's coverage of them depended on the live
+  file's text. The skill now states the full canonical ordered set, a sync
+  assertion fails if either side changes alone, and synthetic fixtures pin the
+  order check (Added:/Removed:/Changed: passes; Removed: before Added: fails)
+  independently of the live changelog.
+
 ## v3.1.0 — 2026-12-03
 
 Removed:

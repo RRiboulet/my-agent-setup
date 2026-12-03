@@ -10,7 +10,7 @@
 
 ### `pi` coding agent
 
-1. **Global or project package install** (reads [`package.json`](../package.json) `pi.extensions` [12 entry points] and `pi.skills` [32 skills]):
+1. **Global or project package install** (reads [`package.json`](../package.json) `pi.extensions` [11 entry points] and `pi.skills` [32 skills]):
 
    ```bash
    pi install git:github.com/RRiboulet/my-agent-setup

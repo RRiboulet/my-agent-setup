@@ -11,11 +11,13 @@
 // should not fail because an entry was reworded.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { test } from "node:test";
 
 const CHANGELOG = path.join(import.meta.dirname, "..", "..", "..", "..", "CHANGELOG.md");
+const SKILL = path.join(import.meta.dirname, "..", "..", "..", "..", "skills", "update-changelog", "SKILL.md");
 
 /** Heading lines of the given level, e.g. `## v1.0.0 — 2026-10-02`. */
 async function headings(level: number): Promise<string[]> {
@@ -34,13 +36,15 @@ function versionOf(heading: string): [number, number, number] | undefined {
 }
 
 // The block labels a section may use, in the order sections are expected to run
-// them. `skills/update-changelog/SKILL.md` is the authority on the set: its
-// local adaptation canonizes `Added:`, `Fixed:`, `Maintenance:`, `Features:`,
-// and `Fixes:` (plus prose headings, which the checker does not pin).
-// `Removed:` and `Changed:` are appended unranked because releases use them —
-// v3.0.0 runs Added/Removed/Changed — and the skill's rule is "reuse one that
-// exists before inventing one". The checker only pins the relative order of the
-// labels it recognizes, so an unranked pair at the end constrains nothing extra.
+// them. `skills/update-changelog/SKILL.md` is the authority on the set and its
+// order, and the sync test below parses the canonical list back out of that
+// skill so either side drifting fails. Until 2026-12 the two copies were
+// exactly that: the skill's local adaptation listed only Added/Fixed/
+// Maintenance/Features/Fixes plus a "pruned for a first iteration" note, while
+// the checker (and every release since v3.0.0, which runs
+// Added/Removed/Changed) also knew `Removed:` and `Changed:`. Prose headings
+// (e.g. `Fixes to the handoff work, …:`) are not pinned; the checker only
+// recognizes these seven.
 const BLOCK_LABELS = [
 	"Added:",
 	"Fixed:",
@@ -50,6 +54,67 @@ const BLOCK_LABELS = [
 	"Removed:",
 	"Changed:",
 ];
+
+/** Order violations within one section's text, in the checker's message format. */
+function labelOrderErrors(section: string): string[] {
+	const lines = section.split("\n");
+	const positions = BLOCK_LABELS
+		.map((label) => ({ label, at: lines.findIndex((line) => line.trimEnd() === label) }))
+		.filter((entry) => entry.at !== -1);
+	const errors: string[] = [];
+	for (const [index, entry] of positions.entries()) {
+		const previous = positions[index - 1];
+		if (!previous) continue;
+		if (!(previous.at < entry.at)) {
+			errors.push(`section "${lines[0]}" has ${entry.label} before ${previous.label}`);
+		}
+	}
+	return errors;
+}
+
+/** The canonical ordered label list, parsed out of SKILL.md's local adaptation. */
+function skillLabelList(skillText: string): string[] {
+	// Anchored on the distinctive bullet that states the order, cut at the next
+	// blank line, so nothing else in the skill can corrupt the parse. Only
+	// single-word `` `Label:` `` tokens count: the prose headings the bullet also
+	// cites are multi-word and must not leak into the list.
+	const anchor = "Sections are plain-text headings, never bold";
+	const at = skillText.indexOf(anchor);
+	assert.ok(at !== -1, "skills/update-changelog/SKILL.md no longer states its canonical label order");
+	// The list is bullet without blank lines, so cut at the next `- ` bullet (or
+	// any blank line) rather than trusting paragraph breaks to separate them.
+	const ends = [skillText.indexOf("\n- ", at), skillText.indexOf("\n\n", at)].filter((end) => end !== -1);
+	const paragraph = skillText.slice(at, ends.length > 0 ? Math.min(...ends) : undefined);
+	const labels = [...paragraph.matchAll(/`([A-Z][a-z]+):`/g)].map((m) => `${m[1]}:`);
+	assert.ok(labels.length >= 2, "found no `Label:` entries in SKILL.md's canonical-order bullet");
+	return labels;
+}
+
+test("BLOCK_LABELS matches skills/update-changelog/SKILL.md's canonical list", () => {
+	// The checker once knew three more labels than the skill it cites as
+	// authority — the doc and the code had drifted apart with nobody to catch
+	// it. This pins them together: edit either list without the other and this
+	// fails.
+	assert.deepEqual(BLOCK_LABELS, skillLabelList(readFileSync(SKILL, "utf8")));
+});
+
+test("fixture: a section running Added:/Removed:/Changed: passes the order check", () => {
+	// Synthetic coverage, independent of the live file's text: the live changelog
+	// only exercises the labels today's entries happen to use, so v3.0.0's
+	// Added/Removed/Changed shape is pinned here in miniature.
+	assert.deepEqual(
+		labelOrderErrors("## Unreleased\n\nAdded:\n- Added a thing.\n\nRemoved:\n- Removed a thing.\n\nChanged:\n- Changed a thing.\n"),
+		[],
+	);
+});
+
+test("fixture: blocks out of canonical order are rejected", () => {
+	// Removed: before Added: — the checker must name the violation, not shrug.
+	assert.deepEqual(
+		labelOrderErrors("## Unreleased\n\nRemoved:\n- Removed a thing.\n\nAdded:\n- Added a thing.\n"),
+		['section "## Unreleased" has Removed: before Added:'],
+	);
+});
 
 test("`## Unreleased` exists exactly once, at heading level 2", async () => {
 	// It was an H3 inside the newest release for the life of v1.0.0. Nothing
@@ -138,24 +203,12 @@ test("within a section, blocks run in canonical label order", async () => {
 	// order of the labels a section actually uses is pinned, so a section that
 	// runs Added/Removed/Changed satisfies it without naming Fixed/Maintenance.
 	const text = await readFile(CHANGELOG, "utf8");
-	const order = BLOCK_LABELS;
 	const sections = text.split(/^## /m).slice(1);
 	let checked = 0;
 	for (const section of sections) {
-		const lines = section.split("\n");
-		const positions = order
-			.map((label) => ({ label, at: lines.findIndex((line) => line.trimEnd() === label) }))
-			.filter((entry) => entry.at !== -1);
-		if (positions.length < 2) continue;
-		checked += 1;
-		for (const [index, entry] of positions.entries()) {
-			const previous = positions[index - 1];
-			if (!previous) continue;
-			assert.ok(
-				previous.at < entry.at,
-				`section "${lines[0]}" has ${entry.label} before ${previous.label}`,
-			);
-		}
+		const labelled = section.split("\n").filter((line) => BLOCK_LABELS.includes(line.trimEnd())).length;
+		if (labelled >= 2) checked += 1;
+		assert.deepEqual(labelOrderErrors(section), []);
 	}
 	assert.ok(checked > 0, "expected at least one section with two or more labelled blocks");
 });
