@@ -56,6 +56,65 @@ test("every extension in .pi/extensions is listed in the manifest", () => {
 	assert.deepEqual(listed, expected.sort());
 });
 
+test("extension/skill counts quoted in prose match the manifest", () => {
+	// The manifest is the only source of truth, but prose restates its counts —
+	// README, AGENTS.md, and docs/harnesses.md all quote them — and prose does
+	// not fail loudly when an extension is dropped: v3.1.0 removed /explore and
+	// left "all 12 `pi` extensions" and "12 entry points" behind at HEAD. These
+	// patterns cover every extension-count quotation those three files use, plus
+	// the "N canonical Agent Skills" phrasing (checked by hand against the files;
+	// a match with the wrong number fails naming the file and line). Bare skill
+	// counts ("all 32 skills") are deliberately not matched: "skills" appears in
+	// too many non-count contexts to quote safely. AGENTS.md's "8 user-invoked
+	// entry points" is a skill fact, not an extension count, and the pattern
+	// correctly ignores it.
+	const extensionCount = manifest.pi?.extensions?.length ?? 0;
+	const skillCount = manifest.pi?.skills?.length ?? 0;
+	const patterns: Array<{ pattern: RegExp; what: string; expected: number }> = [
+		{ pattern: /(\d+)\s*\*{0,2}\s*`?pi`?\s+extensions/g, what: "`pi` extensions", expected: extensionCount },
+		{ pattern: /`pi`\s+extensions\s*\((\d+)\s+in/g, what: "`pi` extensions (N in …)", expected: extensionCount },
+		{ pattern: /(\d+)\s*\*{0,2}\s*entry points/gi, what: "entry points", expected: extensionCount },
+		{ pattern: /(\d+)\s*\*{0,2}\s*canonical\s+Agent\s+Skills/gi, what: "canonical Agent Skills", expected: skillCount },
+	];
+	for (const rel of ["README.md", "AGENTS.md", "docs/harnesses.md"]) {
+		const lines = readFileSync(path.join(REPO_ROOT, rel), "utf8").split("\n");
+		for (const [index, line] of lines.entries()) {
+			for (const { pattern, what, expected } of patterns) {
+				pattern.lastIndex = 0;
+				for (const match of line.matchAll(pattern)) {
+					assert.equal(
+						Number(match[1]),
+						expected,
+						`${rel}:${index + 1} quotes "${match[0]}" — expected ${expected} (package.json's pi manifest is the source of truth)`,
+					);
+				}
+			}
+		}
+	}
+});
+
+test("extension-load.test.ts's EXTENSIONS array matches the manifest", () => {
+	// extension-load.test.ts hand-maintains its own copy of the extension list —
+	// the same data as package.json's pi.extensions, two copies that nothing
+	// tied together. If one gains an entry the other lacks, either the load test
+	// silently skips an extension or it loads one the manifest no longer ships.
+	// Compare both sides as repo-relative paths, normalizing the load list's
+	// test-relative imports (e.g. `../../answer.ts`, `../index.ts`).
+	const source = readFileSync(path.join(REPO_ROOT, ".pi/extensions/subagent/test/extension-load.test.ts"), "utf8");
+	const block = source.match(/const EXTENSIONS = \[([\s\S]*?)\] as const/);
+	assert.ok(block, "extension-load.test.ts no longer declares a `const EXTENSIONS = […] as const` array");
+	const listed = [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+	assert.ok(listed.length > 0, "found no entries inside extension-load.test.ts's EXTENSIONS array");
+	const testDir = path.join(REPO_ROOT, ".pi/extensions/subagent/test");
+	const loadList = listed.map((rel) => path.relative(REPO_ROOT, path.resolve(testDir, rel))).sort();
+	const manifestList = [...(manifest.pi?.extensions ?? [])].sort();
+	assert.deepEqual(
+		loadList,
+		manifestList,
+		`extension-load.test.ts's EXTENSIONS array and package.json's pi.extensions disagree\n  load list only: ${loadList.filter((p) => !manifestList.includes(p)).join(", ") || "(none)"}\n  manifest only:  ${manifestList.filter((p) => !loadList.includes(p)).join(", ") || "(none)"}`,
+	);
+});
+
 test("every skill in skills/ is listed in the manifest", () => {
 	const skillsRoot = path.join(REPO_ROOT, "skills");
 	const expected = readdirSync(skillsRoot)
