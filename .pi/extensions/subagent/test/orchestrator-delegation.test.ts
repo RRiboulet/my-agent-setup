@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
 	classifyCommitOrPrCommand,
@@ -3081,5 +3083,23 @@ test("formatDelegationSection separates worktrees from orchestrator_reserve and 
 	assert.match(section, /read.*before retrying|read the target/i);
 });
 
+const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 
-
+test("every delegation discoveryTool is enabled via +name in both settings files' defaultTools", () => {
+	// "read" is a pi base tool exposed without a "+" entry, so it is accepted
+	// (but not required) in defaultTools; only non-base tools must be registered.
+	const baseTools = new Set(["read"]);
+	for (const file of [".pi/settings.json", ".devcontainer/pi/settings.json"]) {
+		const settings = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8")) as {
+			defaultTools?: string[];
+		};
+		const enabled = new Set(settings.defaultTools ?? []);
+		for (const tool of DEFAULT_DELEGATION_CONFIG.discoveryTools) {
+			if (baseTools.has(tool)) continue;
+			assert.ok(
+				enabled.has(`+${tool}`),
+				`${file}: defaultTools is missing "+${tool}" required by the delegation config's discoveryTools`,
+			);
+		}
+	}
+});

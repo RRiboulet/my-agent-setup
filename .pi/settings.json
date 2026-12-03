@@ -1,7 +1,10 @@
 {
   "defaultTools": [
     "+tool_search",
-    "+codemode"
+    "+codemode",
+    "+grep",
+    "+find",
+    "+ls"
   ],
   "codemode": {
     "mode": "on"
