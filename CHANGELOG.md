@@ -6,6 +6,8 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v3.1.0 — 2026-12-03
+
 Removed:
 
 - **The `/explore` extension.** Dropped the interactive branch tree browser and
