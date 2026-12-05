@@ -373,8 +373,8 @@ test("RB-7: nested codemode subagent enforces mandatory role/fork gating and app
 		// Nested subagent with role: "explore" patches provider/model/thinking/tools in-place
 		const exploreInput: Record<string, unknown> = { role: "explore", task: "search routes" };
 		assert.equal(await host.fire("tool_call", nestedCall("cm-s", 3, "subagent", exploreInput)), undefined);
-		assert.equal(exploreInput.provider, "dbx");
-		assert.equal(exploreInput.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(exploreInput.provider, "opencode-go");
+		assert.equal(exploreInput.model, "deepseek-v4.1-flash");
 		assert.equal(exploreInput.thinking, "medium");
 		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls", "bash"]);
 
@@ -387,11 +387,11 @@ test("RB-7: nested codemode subagent enforces mandatory role/fork gating and app
 		};
 		assert.equal(await host.fire("tool_call", nestedCall("cm-s", 4, "subagent", fanoutInput)), undefined);
 		const steps = fanoutInput.tasks as Record<string, unknown>[];
-		assert.equal(steps[0]?.provider, "dbx");
-		assert.equal(steps[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(steps[0]?.provider, "opencode-go");
+		assert.equal(steps[0]?.model, "deepseek-v4.1-flash");
 		assert.equal(steps[0]?.thinking, "low");
-		assert.equal(steps[1]?.provider, "dbx");
-		assert.equal(steps[1]?.model, "model_service.models.1adp-gemini-4-hydrogen");
+		assert.equal(steps[1]?.provider, "opencode-go");
+		assert.equal(steps[1]?.model, "glm-5.3-flash");
 		assert.equal(steps[1]?.thinking, "high");
 	});
 });
