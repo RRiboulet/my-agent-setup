@@ -91,6 +91,10 @@ cd .worktrees/<slug> && PI_CODING_AGENT_DIR="$(bin/pi-agent-dir --print)" pi -p 
 
 The six management tools (`subagent_wait`, `subagent_status`, `subagent_cancel`, `subagent_interrupt`, `subagent_resume`, `subagent_clean`) are hidden behind `tool_search` / `codemode` while `subagent` stays declared: call `tool_search` then invoke, or call `tools.subagent_*` in codemode. Pass `role` (`explore`, `research`, `coder`, `reviewer`, `security-reviewer`) and optional `tools` (`--tools` CLI allowlist) on `subagent`; Pragmatic Orchestrator routing and RPC capability escalation details: `docs/harness/subagents.md`.
 
+## Asking the user to choose
+
+When a turn ends by asking the user to pick between options, the question shares the screen with your own prose — a verbose closing message pushes the choices out of view. Keep any message that ends in a choice short: a one-sentence lead-in, then the options as a numbered list (recommended option first and marked), at most 5 options, one per line, and nothing after the list. Context, findings, and reasoning go in earlier messages — never between the lead-in and the options. If a choice needs more than a line, summarize it and offer to expand on request.
+
 ## Reviews
 
 Reviews follow one unified frontier pipeline: ad-hoc reviews run only when requested (`prove-it-works` never commissions a review)—`/review` dispatches an isolated `subagent({ role: "reviewer" })` (frontier inherited model, read-only tools) on `pi`. In Pragmatic Orchestrator mode, multi-file/large edits (`>= 2` files or `>= 50` lines) arm an automatic `reviewer` gate. Details: `docs/harness/reviews.md`.
