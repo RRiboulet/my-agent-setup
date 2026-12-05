@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: []
 ---
 
 # 02: pupkeep rebuilds green against kit v3.1.0 with the Vibe layer retired
 
 **Blocked by:** None (can start immediately)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
