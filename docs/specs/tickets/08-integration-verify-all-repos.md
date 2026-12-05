@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["01", "04", "05", "06", "07"]
 ---
 
 # 08: All four devcontainers prove green end-to-end
 
 **Blocked by:** 01 (devc verify), 04, 05, 06, 07 (per-repo convergence)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
