@@ -416,12 +416,16 @@ version_covers() {
 # /opt/pi-packages/my-agent-setup/<path>` lines. Only the stable real path is
 # extracted - the versioned `my-agent-setup-${setup_tag}` shape (analytics-agent,
 # lol-dataset) resolves to a different directory per build and cannot be
-# checked offline; those assertions stay with the build itself. Empty output
-# when there is nothing to check.
+# checked offline; those assertions stay with the build itself. grep -o stops
+# at the first `test -f` on each line instead of the greedy-last a leading
+# `.*` would reach, so several assertions sharing one RUN line are all caught.
+# Empty output when there is nothing to check.
 kit_clone_assertions() {
 	local f="$1/.devcontainer/Dockerfile"
 	[ -f "$f" ] || return 0
-	sed -nE 's#^.*test -f "?(/opt/pi-packages/my-agent-setup/[^"\\ ]*)"?.*#\1#p' "$f" | sort -u
+	grep -oE 'test -f "?/opt/pi-packages/my-agent-setup/[^"\\ ]*"?' "$f" 2>/dev/null \
+		| sed -nE 's#^test -f "?(/opt/pi-packages/my-agent-setup/[^"\\ ]*)"?.*#\1#p' \
+		| sort -u
 }
 
 # `devc verify <name|path>` - prove a devcontainer setup is healthy: re-run the
@@ -470,7 +474,7 @@ cmd_verify() {
 			problems=$((problems + 1))
 		fi
 	else
-		local assert="$dir/.devcontainer/assert-agent-version-record.sh" vf
+		local assert="$dir/.devcontainer/assert-agent-version-record.sh" subject vf
 		if [ -f "$assert" ]; then
 			for vf in "$dir"/.devcontainer/*.version; do
 				[ -f "$vf" ] || continue
@@ -507,13 +511,16 @@ cmd_verify() {
 	fi
 
 	# --- the running container
-	local id=""
+	local id="" docker_ok=0
 	if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+		docker_ok=1
 		id="$(container_id "$dir")"
 	else
 		note "docker unreachable; container checks skipped (the host gates above still ran)"
 	fi
-	if [ -z "$id" ]; then
+	if [ "$docker_ok" -eq 0 ]; then
+		: # docker unreachable was already noted; the 'devc up' advice would be wrong
+	elif [ -z "$id" ]; then
 		warn "$name has no running container; run 'devc up $name' for the installed-version report"
 	else
 		local pi_v kit_tag kit_exp pi_exp kit_rec pi_rec
