@@ -544,7 +544,7 @@ test("subagent extension handles ORCHESTRATION_EVENTS.subagentDispatch and emits
 		await waitFor(() => dispatchResult !== undefined);
 		assert.equal(dispatchResult?.ok, true);
 		assert.ok(dispatchResult?.runId);
-		assert.equal(dispatchResult?.provider, "dbx");
+		assert.equal(dispatchResult?.provider, "opencode-go");
 		assert.equal(dispatchResult?.model, "parent/model");
 		assert.equal(dispatchResult?.thinking, "high");
 
