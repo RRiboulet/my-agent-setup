@@ -61,7 +61,7 @@ import { withEnv } from "./helpers.ts";
 type Entry = Record<string, unknown>;
 
 const PROVIDER = "dbx";
-const MODEL = "model_service.models.1adp-gemini-4-hydrogen";
+const MODEL = "glm-5.3-flash";
 
 function config(overrides: Partial<AdvisorConfig> = {}): AdvisorConfig {
 	return {

@@ -341,8 +341,17 @@ const FALLBACK_TAIL_LINES = 12;
 const FALLBACK_TAIL_BYTES = 1_200;
 const REPORT_SUMMARY_DIGEST_CHARS = 500;
 const DIGEST_LIST_MAX_ITEMS = 8;
-const DEFAULT_PROVIDER = "dbx";
+const DEFAULT_PROVIDER = "opencode-go";
 const DEFAULT_MAX_CONCURRENT = 4;
+/** Default per-role concurrency cap for reviewer-role runs. */
+const DEFAULT_REVIEWER_MAX_CONCURRENT = 2;
+/** Roles subject to the reviewer concurrency cap and the rate-limit auto-resume. */
+const REVIEWER_ROLES = new Set(["reviewer", "security-reviewer"]);
+const isReviewerRole = (role: string | undefined): boolean => role !== undefined && REVIEWER_ROLES.has(role);
+/** Fixed follow-up a rate-limited reviewer attempt is auto-resumed with (once). */
+const RATE_LIMIT_RESUME_MESSAGE =
+	"You hit a provider rate limit. Continue your review and emit your final report with honest statuses now.";
+const RATE_LIMIT_ERROR_PATTERN = /rate.?limit|429|too many requests/i;
 const GC_DAYS = 7;
 /** Default grace period for confirming an interrupt before reporting "requested". */
 const DEFAULT_INTERRUPT_CONFIRM_MS = 3_000;
@@ -380,7 +389,7 @@ export type DeliveryState = "unconsumed" | "wait_claimed" | "consumed";
  * to it when — and only when — the management tools are hidden from the model.
  */
 const SUBAGENT_DESCRIPTION =
-	"Start a non-blocking delegated RPC subagent (max 4, dbx default). Pass task or tasks[] plan (dependsOn, failurePolicy: continue/stop, retryLimit), handoff (standalone|lineage|fork), role (explore|research|coder|reviewer|security-reviewer). Wait once via subagent_wait.";
+	"Start a non-blocking delegated RPC subagent (max 4, opencode-go default). Pass task or tasks[] plan (dependsOn, failurePolicy: continue/stop, retryLimit), handoff (standalone|lineage|fork), role (explore|research|coder|reviewer|security-reviewer). Wait once via subagent_wait.";
 
 interface RunActivity {
 	phase: SubagentActivityPhase;
@@ -478,6 +487,10 @@ interface RunRecord {
 	capabilities?: Capability[];
 	/** Per-run turn ceiling before wrap-up steer and hard abort. */
 	maxTurns?: number;
+	/** Set when this run has already scheduled its single rate-limit auto-resume
+	 *  (reviewer roles only). Inherited by resume attempts so a rate-limited
+	 *  lineage cannot loop forever. */
+	autoResumeAttempted?: boolean;
 	/** Structured summary of child file edits and passing commands, when reported. */
 	activitySummary?: ChildActivitySummary;
 	/** Set on session_shutdown when an active RPC child was killed without killOnShutdown. */
@@ -1068,7 +1081,7 @@ function resolveModel(
 	let provider = explicitProvider || ctx.model?.provider || DEFAULT_PROVIDER;
 	let model = explicitModel || ctx.model?.id || process.env.PI_MODEL?.trim() || "";
 
-	// Accept the canonical `dbx/<id>` form for explicit overrides, but
+	// Accept the canonical `opencode-go/<id>` form for explicit overrides, but
 	// never split inherited model ids whose slash belongs to the id itself.
 	const defaultProviderPrefix = `${DEFAULT_PROVIDER}/`;
 	if (explicitModel && !explicitProvider && explicitModel.startsWith(defaultProviderPrefix)) {
@@ -1567,6 +1580,13 @@ export function createSubagentExtension(deps: SubagentExtensionDeps = {}): (pi: 
 		}
 
 	const maxConcurrent = readIntEnv("PI_SUBAGENT_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT);
+	// Reviewer-role runs carry a stricter cap than the global concurrency limit:
+	// reviews are read-heavy and most of their value is in fresh eyes, so piling
+	// N reviewers on one provider at once mostly buys rate-limit errors.
+	const reviewerMaxConcurrent = readIntEnv(
+		"PI_SUBAGENT_REVIEWER_MAX_CONCURRENT",
+		DEFAULT_REVIEWER_MAX_CONCURRENT,
+	);
 	const notifyOnCompletion = readBooleanEnv("PI_SUBAGENT_NOTIFY", true);
 	const killOnShutdown = readBooleanEnv("PI_SUBAGENT_KILL_ON_SHUTDOWN", false);
 	const gcDays = readNonNegativeIntEnv("PI_SUBAGENT_GC_DAYS", GC_DAYS);
@@ -2419,6 +2439,7 @@ export function createSubagentExtension(deps: SubagentExtensionDeps = {}): (pi: 
 		notifyWaiters(run);
 		await advancePlanForRun(run);
 		void drainQueue();
+		maybeScheduleRateLimitResume(run);
 	};
 
 	const markRunFailed = async (run: RunRecord, message: string): Promise<void> => {
@@ -2438,6 +2459,40 @@ export function createSubagentExtension(deps: SubagentExtensionDeps = {}): (pi: 
 		await settleRun(run);
 		notifyWaiters(run);
 		await advancePlanForRun(run);
+		maybeScheduleRateLimitResume(run);
+	};
+
+	/**
+	 * A rate-limited reviewer attempt is auto-resumed exactly once with a fixed
+	 * continue-and-finalize prompt, so a transient provider 429 does not leave a
+	 * half-finished review behind. One shot per run: the flag is set (and
+	 * persisted) before scheduling, and inherited by the resumed attempt, so a
+	 * provider outage can never loop resume attempts. Auto-resumes run
+	 * SEQUENTIALLY (promise chain) — at most one in flight. If the single attempt
+	 * is refused (transcript still held, concurrent resume, missing session), it
+	 * is dropped silently; surfacing the error would only re-notify the parent
+	 * about a failure it already saw.
+	 */
+	let autoResumeChain: Promise<void> = Promise.resolve();
+
+	const maybeScheduleRateLimitResume = (run: RunRecord): void => {
+		if (shuttingDown) return;
+		if (run.status !== "failed") return;
+		if (!isReviewerRole(run.role)) return;
+		if (!run.error || !RATE_LIMIT_ERROR_PATTERN.test(run.error)) return;
+		if (run.autoResumeAttempted) return;
+		run.autoResumeAttempted = true;
+		void persist();
+		autoResumeChain = autoResumeChain
+			.then(async () => {
+				if (shuttingDown) return;
+				try {
+					await resumeTranscript(run, RATE_LIMIT_RESUME_MESSAGE);
+				} catch {
+					// Single attempt, dropped silently — never loop.
+				}
+			})
+			.catch(() => undefined);
 	};
 
 	/**
@@ -3088,11 +3143,28 @@ const installWidget = (): void => {
 			}
 	};
 
+	/** Reviewer-slot count, with the same hold-a-slot semantics as activeCount. */
+	const activeReviewerCount = (): number => {
+		let count = 0;
+		for (const run of runs.values()) {
+			if ((run.status === "running" || run.status === "interrupted") && isReviewerRole(run.role)) count++;
+		}
+		return count;
+	};
+
 	const drainQueue = async (): Promise<void> => {
 		while (activeCount() < maxConcurrent) {
 			const admitted: RunRecord[] = [];
 			while (activeCount() < maxConcurrent) {
-				const next = [...runs.values()].find((run) => run.status === "queued");
+				const next = [...runs.values()].find(
+					(run) =>
+						// Reviewer-role runs are additionally capped by
+						// PI_SUBAGENT_REVIEWER_MAX_CONCURRENT: an over-cap reviewer simply
+						// stays queued (the dispatch itself is never blocked) and is
+						// admitted on a later drain once a reviewer slot frees up.
+						run.status === "queued" &&
+						(!isReviewerRole(run.role) || activeReviewerCount() < reviewerMaxConcurrent),
+				);
 				if (!next) break;
 				next.status = "running";
 				next.startedAt = Date.now();
@@ -3126,7 +3198,131 @@ const installWidget = (): void => {
 		refreshStatusWidget();
 	};
 
-	const normalizeDispatchHandoff = (handoff: SubagentDispatchPayload["handoff"]): LaunchMode => {
+	/**
+	 * Core of `subagent_resume`: relaunch a settled run's transcript with a new
+	 * prompt as a fresh attempt. Shared by the tool handler and the rate-limit
+	 * auto-resume so both get the identical contract: the held-child guard, the
+	 * live-session-file check, the per-file concurrency scan and the
+	 * reserved-resume claim. Throws when the resume is refused; returns the
+	 * newly queued attempt otherwise.
+	 */
+	const resumeTranscript = async (previous: RunRecord, message: string): Promise<RunRecord> => {
+		const trimmed = message.trim();
+		if (!trimmed) throw new Error("Resume message must not be empty.");
+		if (holdsChild(previous.status)) {
+			throw new Error(
+				`Subagent ${previous.id} still has a live child (${previous.status}); a second pi process would append to the same transcript. ` +
+					`Attach (${previous.attachCommand}) and type the follow-up there, or pass mode: "follow_up" | "steer", or subagent_cancel the run first and then resume it.`,
+			);
+		}
+
+		// The transcript outlives the tmux session, so the conversation is
+		// still there. If it is not, fail loudly instead of letting pi
+		// silently open an empty session.
+		const sessionFile = requireExistingSession(previous.sessionFile, previous.id);
+
+		// A finished run stays terminal forever, so nothing stops two resumes
+		// of the same transcript from both passing the guard above. Two pi
+		// processes appending to one JSONL produce interleaved branches and
+		// scrambled usage baselines, so refuse while one is still in flight.
+		const concurrent = [...runs.values()].find(
+			(candidate) =>
+				candidate.id !== previous.id && holdsChild(candidate.status) && candidate.sessionFile === sessionFile,
+		);
+		if (concurrent) {
+			throw new Error(
+				`Run ${concurrent.id} is already using this session file (${concurrent.status}). ` +
+					`Wait for it to finish, or resume it instead of ${previous.id}.`,
+			);
+		}
+
+		// The scan above only sees runs that have ALREADY registered. The work
+		// below (mkdir, countSessionLines) awaits before the new run lands, so a
+		// second resume fired without awaiting this one would pass the same scan.
+		// Claim the transcript synchronously — no await between the check and the
+		// add — and release it once the run is registered, where the scan sees it.
+		if (reservedResumes.has(sessionFile)) {
+			throw new Error(
+				`Another resume of session file ${sessionFile} is already starting. ` +
+					`Wait for it to launch, then resume it instead of ${previous.id}.`,
+			);
+		}
+		reservedResumes.add(sessionFile);
+		try {
+			const id = randomUUID();
+			const runDir = path.join(sessionRunsDir, id);
+			const tmuxSession = tmuxSessionName(id);
+			const resumedSkills = sanitizeSkills(previous.skills);
+			const run: RunRecord = {
+				...previous,
+				...(resumedSkills ? { skills: resumedSkills } : { skills: undefined }),
+				id,
+				// The follow-up becomes this attempt's task; the original stays on the
+				// ancestor record, which `resumeOf` points at. Appending instead
+				// would grow the field without bound across attempts.
+				task: trimmed,
+				tmuxSession,
+				tmuxTarget: `${tmuxSession}:0.0`,
+				attachCommand: "",
+				runDir,
+				resultPath: path.join(runDir, "result.json"),
+				status: "queued",
+				deliveryState: "unconsumed",
+				createdAt: Date.now(),
+				startedAt: undefined,
+				finishedAt: undefined,
+				pane: undefined,
+				output: undefined,
+				// The ancestor's artifact belongs to the ancestor's run dir and
+				// describes the ancestor's answer; inheriting it would report a
+				// previous attempt's report as this one's from the moment it is
+				// queued, and keep it if this attempt is cancelled.
+				report: undefined,
+				error: undefined,
+				usage: undefined,
+				activity: undefined,
+				activitySummary: undefined,
+				// Interrupt history belongs to the run that owns it: a fresh child was
+				// never sent an Escape, and inheriting the counters would make
+				// subagent_status report an interrupt for an attempt that had none.
+				interrupts: undefined,
+				interruptedAt: undefined,
+				interruptRequestedAt: undefined,
+				// A pending question belongs to the attempt that asked it: this attempt
+				// gets a fresh channel, so inheriting one would report a blocked run that
+				// is not blocked and point subagent_answer at a dead request.
+				mode: "resume",
+				resumeOf: previous.id,
+				attempt: (previous.attempt ?? 1) + 1,
+				planId: undefined,
+				stepId: undefined,
+				sessionFile,
+			};
+			// The auto-resume flag is deliberately inherited (not reset): if a resumed
+			// reviewer attempt rate-limits again, it must NOT be auto-resumed once
+			// more, or a provider outage would loop resume attempts forever.
+
+			updateAttachCommand(run);
+
+			await mkdir(runDir, { recursive: true, mode: 0o700 });
+			await mkdir(path.join(runDir, "session"), { recursive: true, mode: 0o700 });
+			await writeFile(path.join(runDir, "task.md"), buildChildTaskPrompt(trimmed), {
+				encoding: "utf8",
+				mode: 0o600,
+			});
+			// Only the child's new turns are charged to this attempt.
+			run.usageFromLine = await countSessionLines(sessionFile);
+
+			await startRun(run);
+			return run;
+		} finally {
+			// `startRun` has registered the run, so the ordinary scan sees it now;
+			// the claim has done its job either way.
+			reservedResumes.delete(sessionFile);
+		}
+	};
+
+	const normalizeDispatchHandoff =  (handoff: SubagentDispatchPayload["handoff"]): LaunchMode => {
 		if (handoff === undefined || handoff === false) return "standalone";
 		if (handoff === true) return "fork";
 		if (handoff === "standalone" || handoff === "lineage" || handoff === "fork") return handoff;
@@ -4494,113 +4690,17 @@ const installWidget = (): void => {
 					};
 				}
 
-				// The transcript outlives the tmux session, so the conversation is
-				// still there. If it is not, fail loudly instead of letting pi
-				// silently open an empty session.
-				const sessionFile = requireExistingSession(previous.sessionFile, previous.id);
+				const run = await resumeTranscript(previous, message);
 
-				// A finished run stays terminal forever, so nothing stops two resumes
-				// of the same transcript from both passing the guard above. Two pi
-				// processes appending to one JSONL produce interleaved branches and
-				// scrambled usage baselines, so refuse while one is still in flight.
-				const concurrent = [...runs.values()].find(
-					(candidate) =>
-						candidate.id !== previous.id && holdsChild(candidate.status) && candidate.sessionFile === sessionFile,
-				);
-				if (concurrent) {
-					throw new Error(
-						`Run ${concurrent.id} is already using this session file (${concurrent.status}). ` +
-							`Wait for it to finish, or resume it instead of ${previous.id}.`,
-					);
-				}
-
-				// The scan above only sees runs that have ALREADY registered. The work
-				// below (mkdir, countSessionLines) awaits before the new run lands, so a
-				// second resume fired without awaiting this one would pass the same scan.
-				// Claim the transcript synchronously — no await between the check and the
-				// add — and release it once the run is registered, where the scan sees it.
-				if (reservedResumes.has(sessionFile)) {
-					throw new Error(
-						`Another resume of session file ${sessionFile} is already starting. ` +
-							`Wait for it to launch, then resume it instead of ${previous.id}.`,
-					);
-				}
-				reservedResumes.add(sessionFile);
-				try {
-					const id = randomUUID();
-					const runDir = path.join(sessionRunsDir, id);
-					const tmuxSession = tmuxSessionName(id);
-					const resumedSkills = sanitizeSkills(previous.skills);
-					const run: RunRecord = {
-						...previous,
-						...(resumedSkills ? { skills: resumedSkills } : { skills: undefined }),
-						id,
-						// The follow-up becomes this attempt's task; the original stays on the
-						// ancestor record, which `resumeOf` points at. Appending instead
-						// would grow the field without bound across attempts.
-						task: message,
-						tmuxSession,
-						tmuxTarget: `${tmuxSession}:0.0`,
-						attachCommand: "",
-						runDir,
-						resultPath: path.join(runDir, "result.json"),
-						status: "queued",
-						deliveryState: "unconsumed",
-						createdAt: Date.now(),
-						startedAt: undefined,
-						finishedAt: undefined,
-						pane: undefined,
-						output: undefined,
-						// The ancestor's artifact belongs to the ancestor's run dir and
-						// describes the ancestor's answer; inheriting it would report a
-						// previous attempt's report as this one's from the moment it is
-						// queued, and keep it if this attempt is cancelled.
-						report: undefined,
-						error: undefined,
-						usage: undefined,
-						activity: undefined,
-						activitySummary: undefined,
-						// Interrupt history belongs to the run that owns it: a fresh child was
-						// never sent an Escape, and inheriting the counters would make
-						// subagent_status report an interrupt for an attempt that had none.
-						interrupts: undefined,
-						interruptedAt: undefined,
-						interruptRequestedAt: undefined,
-						// A pending question belongs to the attempt that asked it: this attempt
-						// gets a fresh channel, so inheriting one would report a blocked run that
-						// is not blocked and point subagent_answer at a dead request.
-						mode: "resume",
-						resumeOf: previous.id,
-						attempt: (previous.attempt ?? 1) + 1,
-						planId: undefined,
-						stepId: undefined,
-						sessionFile,
-					};
-					updateAttachCommand(run);
-
-					await mkdir(runDir, { recursive: true, mode: 0o700 });
-					await mkdir(path.join(runDir, "session"), { recursive: true, mode: 0o700 });
-					await writeFile(path.join(runDir, "task.md"), buildChildTaskPrompt(message), {
-						encoding: "utf8",
-						mode: 0o600,
-					});
-					// Only the child's new turns are charged to this attempt.
-					run.usageFromLine = await countSessionLines(sessionFile);
-
-					await startRun(run);
-
-					const lines = [
-						`Resumed subagent ${previous.id} as ${id} (attempt ${run.attempt}).`,
-						`Follow-up: ${message.split("\n", 1)[0] ?? message}`,
-						`Session: ${sessionFile}`,
-						`Attach: ${run.attachCommand}`,
-					];
-					return { content: [{ type: "text", text: lines.join("\n") }], details: run };
-				} finally {
-					// `startRun` has registered the run, so the ordinary scan sees it now;
-					// the claim has done its job either way.
-					reservedResumes.delete(sessionFile);
-				}
+				return {
+					content: [
+						{ type: "text", text: `Resumed subagent ${previous.id} as ${run.id} (attempt ${run.attempt}).` },
+						{ type: "text", text: `Follow-up: ${message.split("\n", 1)[0] ?? message}` },
+						{ type: "text", text: `Session: ${run.sessionFile}` },
+						{ type: "text", text: `Attach: ${run.attachCommand}` },
+					],
+					details: run,
+				};
 			},
 			renderCall(args, theme) {
 				return renderLifecycleCall("subagent_resume", args as Record<string, unknown>, theme);

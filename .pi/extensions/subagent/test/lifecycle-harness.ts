@@ -123,6 +123,7 @@ export interface Harness {
 
 export interface HarnessOptions {
 	maxConcurrent?: string;
+	reviewerMaxConcurrent?: string;
 	cwd?: string;
 	interruptConfirmMs?: string;
 	stallSeconds?: string;
@@ -414,6 +415,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 			PI_TMUX_SUBAGENT_RESULT: undefined,
 			PI_TMUX_SUBAGENT_INTERRUPT: undefined,
 			PI_SUBAGENT_MAX_CONCURRENT: options.maxConcurrent ?? "4",
+			PI_SUBAGENT_REVIEWER_MAX_CONCURRENT: options.reviewerMaxConcurrent ?? "2",
 			PI_SUBAGENT_INTERRUPT_CONFIRM_MS: options.interruptConfirmMs,
 			PI_SUBAGENT_NOTIFY: "true",
 			PI_SUBAGENT_AUTO_REAP: "true",
