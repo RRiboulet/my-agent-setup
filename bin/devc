@@ -439,13 +439,17 @@ version_covers() {
 # checked offline; those assertions stay with the build itself. grep -o stops
 # at the first `test -f` on each line instead of the greedy-last a leading
 # `.*` would reach, so several assertions sharing one RUN line are all caught.
-# Empty output when there is nothing to check.
+# Empty output when there is nothing to check - a valid answer, not an error:
+# since ticket 06 the kit's own Dockerfile bakes no clone (the checkout is the
+# package), so grep legitimately finds zero matches and exits 1. bin/devc runs
+# `set -euo pipefail`, which would kill the whole verify run on that exit code,
+# hence the same `|| true` guard every other grep here carries.
 kit_clone_assertions() {
 	local f="$1/.devcontainer/Dockerfile"
 	[ -f "$f" ] || return 0
 	grep -oE 'test -f "?/opt/pi-packages/my-agent-setup/[^"\\ ]*"?' "$f" 2>/dev/null \
 		| sed -nE 's#^test -f "?(/opt/pi-packages/my-agent-setup/[^"\\ ]*)"?.*#\1#p' \
-		| sort -u
+		| sort -u || true
 }
 
 # `devc verify <name|path>` - prove a devcontainer setup is healthy: re-run the

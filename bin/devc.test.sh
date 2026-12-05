@@ -359,4 +359,23 @@ if PATH="$shim_up:$PATH" run_doctor "$tmp/kitlib" && grep -q 'stale' "$tmp/out" 
 fi
 ok "a kit test-file edit does not stale the container"
 
+# --- 18. a Dockerfile with no baked-kit assertions must not kill verify ------
+# The kit's own repo is this shape: ticket 06 removed the baked clone (the
+# checkout is the package), so its Dockerfile has zero
+# `test -f /opt/pi-packages/my-agent-setup/...` lines. kit_clone_assertions'
+# grep then exits 1 on no match, and under bin/devc's `set -euo pipefail` that
+# exit code killed the whole verify run right after the gate line, silently
+# (observed 2026-… by the ticket-08 sweep). No match is a valid answer: empty
+# output, not a crash.
+mkrepo noassertions
+with_gate noassertions
+printf 'latest\n' >"$tmp/noassertions/.devcontainer/my-agent-setup.version"
+printf 'v3.1.0\n' >"$tmp/noassertions/.devcontainer/my-agent-setup.resolved"
+printf 'latest\n' >"$tmp/noassertions/.devcontainer/pi-cli.version"
+printf '1.7.0\n' >"$tmp/noassertions/.devcontainer/pi-cli.resolved"
+printf 'FROM scratch\nRUN echo no baked-kit assertions here\n' \
+    >"$tmp/noassertions/.devcontainer/Dockerfile"
+PATH="$shim_off:$PATH" expect_ok "$tmp/noassertions"
+ok "a Dockerfile with no baked-kit assertions verifies healthy (kit-repo shape)"
+
 printf 'devc verify: all %d checks passed\n' "$passed"
