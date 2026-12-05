@@ -22,6 +22,14 @@ cp "$THEME_SRC" "$AGENT_DIR/themes/kokomi-theme.json"
 # temp-file-then-rename as every other seed, for the same reason: an empty
 # file must never land here.
 SETTINGS="$AGENT_DIR/settings.json"
+# Fail safe the way the trust.json merge does: a truncated or otherwise
+# invalid settings.json is announced and rewritten from the theme default,
+# never silently clobbered — a wholesale overwrite would discard the volume's
+# packages and model prefs with no message naming the file.
+if [ -f "$SETTINGS" ] && ! jq -e . "$SETTINGS" >/dev/null 2>&1; then
+	echo "postCreate: $SETTINGS was not valid JSON; rewriting it" >&2
+	rm -f "$SETTINGS"
+fi
 if [ -f "$SETTINGS" ] && command -v jq >/dev/null 2>&1 \
 	&& jq --arg t kokomi-theme '.theme = $t' "$SETTINGS" >"$SETTINGS.tmp" \
 	&& [ -s "$SETTINGS.tmp" ]; then

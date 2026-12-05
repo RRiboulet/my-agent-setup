@@ -61,7 +61,9 @@ drift, so repos not yet adopted stay honest without failing.
 Consumers vendor a byte-identical copy of each canonical block as
 `<repo>/.devcontainer/<basename>.sh` — top level of `.devcontainer/`, so the
 devc config stamp keeps covering it (the stamp hashes `.devcontainer/` files
-at maxdepth 1). Vendored copies are adopted one block per repo per ticket;
+at maxdepth 1). The vendorable set is the seven block scripts;
+`drift-check.sh` and the `*.test.sh` files are library metadata and are
+never vendored (the checker excludes itself from the comparison). Vendored copies are adopted one block per repo per ticket;
 `drift-check.sh` reports both `missing` (not yet adopted) and `DRIFT`
 (adopted but edited) without failing a build until enforcement is switched
 on. Each consumer's postCreate then runs `bash

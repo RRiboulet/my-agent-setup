@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Canonical gh (GitHub CLI) config block.
 #
-# Byte-faithful copy of the block lol-dataset and my-agent-setup carry
-# identically. The token is not in the image and never in git: it arrives as
+# Edited copy of the gh config block lol-dataset and my-agent-setup carry
+# identically: identical commands, but the heredoc wording is cleaned up
+# (the consumers' dangling "Then run" fragment is dropped and the
+# one-time-code line added), so this is NOT byte-identical to any consumer.
+# The token is not in the image and never in git: it arrives as
 # GH_TOKEN from the host environment, so every container gets the same
 # credential without sharing a volume. GH_CONFIG_DIR only holds gh's
 # non-secret config on this container's private volume. Creating the

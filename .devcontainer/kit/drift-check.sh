@@ -68,7 +68,10 @@ for repo in "${repos[@]}"; do
 		canonical="$(basename -- "$canonical")"
 		# The checker's own test files are library metadata, not blocks a
 		# consumer vendors.
-		case "$canonical" in *.test.sh) continue ;; esac
+		# Library metadata is never vendored: test files live only here, and
+		# the checker itself is run from the kit — a consumer vendoring a copy
+		# of a checker would make the check about the copy, not the code.
+		case "$canonical" in *.test.sh | drift-check.sh) continue ;; esac
 		vendored="$repo/.devcontainer/$canonical"
 		if [ ! -e "$vendored" ]; then
 			printf '%s %s missing\n' "$repo_name" "$canonical"

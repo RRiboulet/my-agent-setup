@@ -73,6 +73,16 @@ done
 uid="$(id -u)"
 owner="${PI_PREP_USER:-$(id -un)}"
 group="${PI_PREP_GROUP:-$(id -gn)}"
+# Privilege prefix for entries owned by another user. PI_PREP_SUDO, when set
+# (even empty, meaning "no sudo"), overrides the default: `sudo`, which the
+# containers provide as NOPASSWD, or nothing when already root.
+if [ "${PI_PREP_SUDO+x}" = x ]; then
+	SUDO_PREFIX=$PI_PREP_SUDO
+elif [ "$uid" != 0 ] && command -v sudo >/dev/null 2>&1; then
+	SUDO_PREFIX=sudo
+else
+	SUDO_PREFIX=
+fi
 
 # Repair an entry we can reach as its owner with plain chmod; a foreign-owned
 # entry needs the privilege prefix. Both run BEFORE any write into the volume.
@@ -86,10 +96,10 @@ repair() {
 		# chmod does not follow symlinks; the 2>/dev/null swallows the error
 		# a dangling symlink causes, which repair must survive by design.
 		chmod -R u+rwX -- "$path" 2>/dev/null || true
-	elif command -v sudo >/dev/null 2>&1; then
-		sudo chown -R -- "$owner:$group" "$path"
+	elif [ -n "$SUDO_PREFIX" ]; then
+		$SUDO_PREFIX chown -R -- "$owner:$group" "$path"
 	else
-		echo "prepare-pi-config-volume: $path is not owned by $owner and no sudo is available to repair it" >&2
+		echo "prepare-pi-config-volume: $path is not owned by $owner and no sudo is available to repair it (set PI_PREP_SUDO to the privilege prefix)" >&2
 		return 1
 	fi
 	if [ ! -w "$path" ] || [ ! -r "$path" ]; then
@@ -127,13 +137,12 @@ atomic_seed() {
 	mv -- "$dest.tmp" "$dest"
 }
 
-i=0
-while [ "$i" -lt "${#seeds[@]}" ]; do
-	atomic_seed "${seeds[$i]}" "${seeds[$((i + 1))]}"
-	i=$((i + 2))
-done
-
 # --- 2. prune only exact-match dangling shared-state links --------------------
+# BEFORE any seed: a seed name overlapping a pruned name (auth.json,
+# models-store.json, models.json are exactly the names the pruning exists
+# for) would otherwise be skipped because the dangling link counts as
+# present, and would only land on a second run — breaking single-run
+# convergence for the poisoned inputs this step exists to repair.
 # The retired experiment wrote links to /shared-pi-state/<name>; the current
 # shared-state dir may also have moved away from links that pointed at it. Both
 # are pruned ONLY when the link is dangling AND readlink matches the expected
@@ -153,7 +162,14 @@ for name in auth.json models-store.json models.json; do
 	esac
 done
 
-# --- 3. done: other postCreate blocks may now write safely -------------------
+# --- 3. seed atomically, after the pruning -----------------------------------
+i=0
+while [ "$i" -lt "${#seeds[@]}" ]; do
+	atomic_seed "${seeds[$i]}" "${seeds[$((i + 1))]}"
+	i=$((i + 2))
+done
+
+# --- 4. done: other postCreate blocks may now write safely -------------------
 # Ownership is repaired, exact-match dangling links are gone, the agent dir is
 # 700 under umask 077. Every seed this step performs was create-if-missing and
 # atomic, so a second run changes nothing.

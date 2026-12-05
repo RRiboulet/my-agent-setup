@@ -70,14 +70,32 @@ chmod 000 "$agent/settings.json"
 mkdir -p "$agent/themes"
 chmod 000 "$agent/themes"
 
-bash "$prep" "$tmp/vol/.pi" >"$tmp/out" 2>"$tmp/err" || {
+# The seed name auth.json deliberately OVERLAPS the pruned-link name class:
+# pruning must run first, so the seed lands in this same run instead of only
+# after a second run (single-run convergence on poisoned input).
+printf '%s\n' '{"seeded":true}' >"$tmp/seed-overlap.json"
+bash "$prep" "$tmp/vol/.pi" --seed auth.json "$tmp/seed-overlap.json" \
+	>"$tmp/out" 2>"$tmp/err" || {
 	echo "prep failed on a poisoned volume: $(cat "$tmp/err")" >&2
 	exit 1
 }
 
-[ ! -L "$agent/auth.json" ] || echo 'exact-match dangling link was not pruned' >&2
-[ ! -e "$agent/auth.json" ] || true
-[ ! -L "$agent/models.json" ] || echo 'retired-location dangling link was not pruned' >&2
+[ ! -L "$agent/auth.json" ] || {
+	echo 'exact-match dangling link was not pruned' >&2
+	exit 1
+}
+[ -f "$agent/auth.json" ] || {
+	echo 'the seed overlapping a pruned link did not land in the same run' >&2
+	exit 1
+}
+[ "$(cat "$agent/auth.json")" = '{"seeded":true}' ] || {
+	echo 'the overlapping seed wrote the wrong content' >&2
+	exit 1
+}
+[ ! -L "$agent/models.json" ] || {
+	echo 'retired-location dangling link was not pruned' >&2
+	exit 1
+}
 [ -L "$agent/unknown.json" ] || { echo 'an unknown dangling symlink was deleted' >&2; exit 1; }
 [ "$(readlink -- "$agent/unknown.json")" = /nowhere/else.json ] || {
 	echo 'the unknown symlink was retargeted' >&2
@@ -143,8 +161,14 @@ echo "ok 3 - scaffolding and seed discipline (700 dirs, 600 files, create-if-mis
 # --- 4. a missing volume root is created, not failed ------------------------
 absent="$tmp/absent/.pi"
 bash "$prep" "$absent" >/dev/null 2>&1
-[ -d "$absent/agent" ] || echo 'an absent volume root was not created' >&2
-[ "$(stat -c %a "$absent/agent")" = 700 ] || echo 'the created agent dir is not 700' >&2
+[ -d "$absent/agent" ] || {
+	echo 'an absent volume root was not created' >&2
+	exit 1
+}
+[ "$(stat -c %a "$absent/agent")" = 700 ] || {
+	echo 'the created agent dir is not 700' >&2
+	exit 1
+}
 echo "ok 4 - an absent volume root is created"
 
 # --- 5. root-owned entries (only where sudo is delegated) --------------------
@@ -162,7 +186,10 @@ if command -v sudo >/dev/null 2>&1 && [ "$(sudo -n id -u 2>/dev/null || true)" =
 		echo 'the root-owned volume was not repaired' >&2
 		exit 1
 	}
-	[ ! -L "$rown/.pi/agent/auth.json" ] || echo 'root-owned exact-match link was not pruned' >&2
+	[ ! -L "$rown/.pi/agent/auth.json" ] || {
+		echo 'root-owned exact-match link was not pruned' >&2
+		exit 1
+	}
 	[ -L "$rown/.pi/agent/unknown.json" ] || {
 		echo 'a root-owned unknown symlink was deleted' >&2
 		exit 1

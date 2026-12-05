@@ -26,10 +26,6 @@ cp "$root/seed-zsh-p10k.sh" "$repo_dev/"
 printf '%s\n' '# p10k config' >"$repo_dev/shell/p10k.zsh"
 printf '%s\n' '# tmux config' >"$repo_dev/shell/tmux.conf"
 printf '%s\n' '# aliases' >"$tmp/home/.aliases.zsh"
-printf '%s\n' '# p10k theme' >"$tmp/home/powerlevel10k.zsh-theme" 2>/dev/null || {
-	mkdir -p "$tmp/home/powerlevel10k"
-	mv "$tmp/home/powerlevel10k.zsh-theme" "$tmp/home/powerlevel10k/powerlevel10k.zsh-theme" 2>/dev/null || true
-}
 mkdir -p "$tmp/home/powerlevel10k"
 printf '%s\n' '# p10k theme' >"$tmp/home/powerlevel10k/powerlevel10k.zsh-theme"
 
@@ -78,5 +74,16 @@ bash "$root/seed-zsh-p10k.sh" "$tmp/repo/.devcontainer" "$tmp/home"
 [ "$(cat "$tmp/home/.p10k.zsh")" = '# p10k config' ] || fail "p10k.zsh was not installed"
 [ "$(cat "$tmp/home/.tmux.conf")" = '# tmux config' ] || fail "tmux.conf was not installed"
 echo "ok 4 - zsh/Powerlevel10k seeding is idempotent"
+
+# --- 5. an invalid settings.json is reported and rewritten, not clobbered ----
+printf '%s\n' '{truncated' >"$agent/settings.json"
+out="$(bash "$root/merge-theme.sh" "$repo_dev/pi/themes/kokomi-theme.json" "$agent" 2>&1)"
+printf '%s\n' "$out" | grep -q 'was not valid JSON; rewriting it' || {
+	fail "an invalid settings.json was rewritten without a message naming it"
+}
+jq -e '.theme == "kokomi-theme"' "$agent/settings.json" >/dev/null || {
+	fail "the rewritten settings.json is not valid theme JSON"
+}
+echo "ok 5 - an invalid settings.json is announced and rewritten, not silently clobbered"
 
 printf 'canonical-blocks: all tests passed\n'
