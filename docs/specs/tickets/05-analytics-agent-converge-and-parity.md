@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["03"]
 ---
 
 # 05: analytics-agent builds on the canonical model and can push after a rebuild
 
 **Blocked by:** 03 (canonical library and drift checker)
-**Status:** ready
+**Status:** done
 
 ## What to build
 

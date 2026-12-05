@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["03"]
 ---
 
 # 06: my-agent-setup's own container runs on its canonical scripts with no phantom record
 
 **Blocked by:** 03 (canonical library and drift checker)
-**Status:** ready
+**Status:** done
 
 ## What to build
 

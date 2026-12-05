@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["03"]
 ---
 
 # 04: lol-dataset builds reproducibly on the canonical model
 
 **Blocked by:** 03 (canonical library and drift checker)
-**Status:** ready
+**Status:** done
 
 ## What to build
 

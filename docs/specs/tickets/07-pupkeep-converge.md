@@ -1,12 +1,12 @@
 ---
-status: ready
+status: done
 blocked-by: ["02", "03"]
 ---
 
 # 07: pupkeep runs on the canonical scripts, post-Vibe
 
 **Blocked by:** 02 (Vibe retirement — same files), 03 (canonical library and drift checker)
-**Status:** ready
+**Status:** done
 
 ## What to build
 
