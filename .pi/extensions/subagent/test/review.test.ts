@@ -544,7 +544,9 @@ test("subagent extension handles ORCHESTRATION_EVENTS.subagentDispatch and emits
 		await waitFor(() => dispatchResult !== undefined);
 		assert.equal(dispatchResult?.ok, true);
 		assert.ok(dispatchResult?.runId);
-		assert.equal(dispatchResult?.provider, "opencode-go");
+		// No provider in the payload: the run inherits the harness parent's model,
+	// so its provider is the parent's (dbx), not DEFAULT_PROVIDER.
+	assert.equal(dispatchResult?.provider, "dbx");
 		assert.equal(dispatchResult?.model, "parent/model");
 		assert.equal(dispatchResult?.thinking, "high");
 
