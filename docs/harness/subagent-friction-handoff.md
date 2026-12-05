@@ -1,7 +1,10 @@
 # Handoff: Subagent Friction Observed in the 2026-12-05 Implement-Spec Run (Retro Candidate)
 
-Status: **candidate, not fixed.** This document is the starting point for a future
-session; nothing here has been applied. Evidence paths are relative to
+Status: **partially fixed.** The kit-instruction layer (item 2 of the proposed
+fixes below — the dispatch guidance) is implemented in `AGENTS.md`
+("Subagent tools → Dispatch guidance"); the upstream harness items (1a-d) are
+the remaining work, tracked as drafts in `docs/harness/upstream-issues/`.
+Evidence paths are relative to
 `~/.pi/agent-host/tmux-subagents/01a246c3-8100-71a0-9e9e-fb908d4e622a/` (this
 run's child transcripts).
 
