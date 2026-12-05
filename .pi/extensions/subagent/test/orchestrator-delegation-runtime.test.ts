@@ -2025,10 +2025,10 @@ test("delegated worker runtime enforces read-only bash for explore/research whil
 
 				// Mutating/disallowed bash & powershell commands are blocked with worker-specific reason (never telling worker to call subagent)
 				for (const [toolName, cmd, expectedPattern] of [
-					["bash", "rm -rf /tmp/foo", /read-only.*workers are restricted/i],
-					["bash", "git commit -m 'bad'", /read-only.*workers are restricted/i],
+					["bash", "rm -rf /tmp/foo", /read-only.*allows single simple commands only/i],
+					["bash", "git commit -m 'bad'", /read-only.*allows single simple commands only/i],
 					["bash", "ls > out.txt", /redirect/i],
-					["powershell", "git push origin main", /report what cannot be run/i],
+					["powershell", "git push origin main", /read`\/`grep`\/`find/i],
 				] as const) {
 					const res = (await host.fire("tool_call", { toolName, input: { command: cmd } })) as
 						| { block?: boolean; reason?: string }

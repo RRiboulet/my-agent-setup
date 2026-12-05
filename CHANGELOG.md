@@ -8,6 +8,27 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 Maintenance:
 
+- **Turn-ending choice questions now have a screen-space convention.** When a
+  turn ends by asking the user to pick between options, a verbose closing
+  message pushed the choices out of view. AGENTS.md gains an "Asking the user
+  to choose" rule (short lead-in, numbered options last, nothing after the
+  list) and the orchestrator's parent prompt states the same convention next
+  to its clarifying-questions guidance.
+- **Doc citations to todo ids are now guarded against.** Todo records under
+  `.pi/todos/` are ephemeral session state, so `docs/harness/testing.md`'s
+  citation of a `TODO-<id>` record pointed at one unreachable from a fresh
+  checkout. The citation is replaced by the decision inline, and a new
+  `todo-citations.test.ts` fails on any `TODO-<id>` citation in tracked docs
+  (all tracked markdown), naming the inline-citation
+  fix in its failure message.
+- **The read-only bash guard's refusal now names the fix.** An
+  `explore`/`research` worker whose command was blocked got a message that
+  never said the pipe allowance or to split the command, costing a turn. The
+  refusal now states what was rejected and what to do — single simple
+  commands only (no `&&`, `||`, `;`, subshells, redirects, or pipes other
+  than `| head|tail|wc|cat`), split into separate calls or use
+  `read`/`grep`/`find`/`ls` instead — pinned by a new assertion in
+  `orchestrator-delegation.test.ts`.
 - **Extension-count prose and the load-test's own list are now tied to the
   manifest.** The extension removals kept being followed by stale prose: after
   v3.1.0, README.md and docs/harnesses.md still said 12 extensions at HEAD. The

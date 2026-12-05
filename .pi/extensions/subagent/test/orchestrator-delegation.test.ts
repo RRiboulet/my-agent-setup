@@ -23,6 +23,7 @@ import {
 	evaluateParentWrite,
 	evaluateSubagentCall,
 	explainReadOnlyBashBlock,
+	explainWorkerReadOnlyBashBlock,
 	extractEditInfo,
 	formatDelegationSection,
 	formatTurnDirective,
@@ -3061,6 +3062,31 @@ test("explainReadOnlyBashBlock routes read-only search/inspection commands to di
 	}
 });
 
+test("explainWorkerReadOnlyBashBlock states what was rejected and names the fix: single simple commands, allowed pipes, split or read/grep/find", () => {
+	const compound = explainWorkerReadOnlyBashBlock("ls -la && wc -l README.md", "explore");
+	assert.match(compound, /explore/);
+	assert.match(compound, /single simple commands only/i);
+	assert.match(compound, /&&/);
+	assert.match(compound, /\|\|/);
+	assert.match(compound, /;/);
+	assert.match(compound, /subshells?/i);
+	assert.match(compound, /redirects?/i);
+	assert.match(compound, /\| head\|tail\|wc\|cat/);
+	assert.match(compound, /split/i);
+	assert.match(compound, /read`\/`grep`\/`find/i);
+
+	const research = explainWorkerReadOnlyBashBlock("git ls-files | grep x", "research");
+	assert.match(research, /research/);
+	assert.match(research, /\| grep/);
+	assert.match(research, /\| head\|tail\|wc\|cat/);
+	assert.match(research, /split/i);
+	assert.doesNotMatch(research, /\bexplore\b/);
+
+	const defaultRole = explainWorkerReadOnlyBashBlock("cat a > b");
+	assert.match(defaultRole, /explore/);
+	assert.match(defaultRole, /redirect/i);
+});
+
 test("formatDelegationSection states the single-command, no-chaining, and pipe-sink restriction concisely", () => {
 	const section = formatDelegationSection(DEFAULT_DELEGATION_CONFIG);
 	assert.match(section, /single simple commands only/i);
@@ -3070,6 +3096,8 @@ test("formatDelegationSection states the single-command, no-chaining, and pipe-s
 	assert.match(section, /redirects/i);
 	assert.match(section, /\| head\|tail\|wc\|cat/);
 	assert.match(section, /explore/);
+	assert.match(section, /asking the user to choose/i);
+	assert.match(section, /numbered options last/i);
 });
 
 test("formatDelegationSection separates worktrees from orchestrator_reserve and includes wait/codemode/edit-retry guidance", () => {
