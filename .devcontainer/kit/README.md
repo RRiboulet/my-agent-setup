@@ -10,9 +10,13 @@ and the guarded volume-prep contract below is what makes it safe.
 Location rationale: `.devcontainer/kit/` keeps the library next to the
 devcontainer definitions it serves. It is deliberately one level below
 `.devcontainer/`, because `devc`'s config stamp hashes `.devcontainer/`
-files at maxdepth 1 — the library itself is not part of any container's
-config, so it must not move that stamp. See "Consuming" for how vendored
-copies stay stamp-covered.
+files at maxdepth 1 — for a consumer, the library itself is not part of its
+container's config, so it must not move that stamp (the consumer's vendored
+copies, under `.devcontainer/` proper, are what the stamp covers). The kit's
+own repo is the exception, and deliberately so: its postCreate consumes the
+blocks in place, so `devc`'s stamp hashes the library's block scripts too
+(`bin/devc`, `cfg_hash` — host-side metadata like the test files and the
+checker stay out). See "Consuming" for both shapes.
 
 ## Contents
 
@@ -69,6 +73,15 @@ never vendored (the checker excludes itself from the comparison). Vendored copie
 on. Each consumer's postCreate then runs `bash
 .devcontainer/prepare-pi-config-volume.sh /home/vscode/.pi` before anything
 else writes, and calls the vendored blocks.
+
+The kit's own repo (ticket 06) consumes a different way: it has nothing to
+vendor — its postCreate calls `bash .devcontainer/kit/<block>.sh` in place —
+so there is no copy to hash against itself, and the checker's self-consumer
+mode (a consumer whose `.devcontainer/kit` IS the canonical directory) checks
+adoption instead: every canonical block must still be consumed by the kit's
+own postCreate, and `--strict` fails CI otherwise. Because the postCreate now
+runs the library directly, `devc`'s config stamp covers the library's block
+scripts, so a library edit rebuilds the kit's own container.
 
 ## Tests (offline, no docker)
 

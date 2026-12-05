@@ -61,10 +61,24 @@ run_verify() { # <repo-path>; stdout+stderr into tmp/out and tmp/err
 	set -e
 }
 
+run_up() { # <repo-path>; stdout+stderr into tmp/out and tmp/err
+	set +e
+	bash "$devc" up "$1" >"$tmp/out" 2>"$tmp/err"
+	rc=$?
+	set -e
+}
+
+run_doctor() { # <repo-path>; stdout+stderr into tmp/out and tmp/err
+	set +e
+	bash "$devc" doctor "$1" >"$tmp/out" 2>"$tmp/err"
+	rc=$?
+	set -e
+}
+
 expect_ok() {
 	run_verify "$1"
 	[ "$rc" -eq 0 ] || {
-		echo "verify exited $rc, expected 0:" >&2
+		echo "devc exited $rc, expected 0:" >&2
 		sed 's/^/  out: /' "$tmp/out" >&2
 		sed 's/^/  err: /' "$tmp/err" >&2
 		exit 1
@@ -274,5 +288,75 @@ ok "a container running an older pi than the exact pin fails, naming 'devc rebui
 [ -z "$(find "$tmp/state" \( -name '*.lock' -o -name '*.cfgsha' \) -print 2>/dev/null)" ] ||
 	fail "verify wrote a lock or a config stamp"
 ok "verify writes no lock and no config stamp"
+
+# --- 15. an edit to the canonical library stales the kit's own stamp ---------
+# The kit repo consumes its canonical library directly (.devcontainer/kit/),
+# which the config stamp's `.devcontainer` maxdepth-1 walk does not see. A
+# library edit must therefore move the stamp — otherwise the kit's own
+# container keeps running a postCreate that no longer matches the library
+# (spec D4 stamp constraint; ticket 06). The seam is `devc up` (writes the
+# stamp) plus `devc doctor` (reports a moved stamp as stale) with shims: no
+# daemon, no build.
+shim_up="$tmp/shim-up"
+mkdir -p "$shim_up"
+{
+	printf '#!/bin/sh\n'
+	printf 'case "$1" in\n'
+	printf '  info) exit 0 ;;\n'
+	printf '  ps) case "$2" in -q) echo fake-container-id ;; esac; exit 0 ;;\n'
+	printf 'esac\n'
+	printf 'exit 0\n'
+} >"$shim_up/docker"
+chmod +x "$shim_up/docker"
+{
+	printf '#!/bin/sh\n'
+	printf 'case "$1" in\n'
+	printf '  --version) echo 0.90.0 ;;\n'
+	printf '  exec) case "$*" in *" true"*) exit 0 ;; *" id -u"*) id -u ;; *) exit 0 ;; esac ;;\n'
+	printf '  up) exit 0 ;;\n'
+	printf 'esac\n'
+	printf 'exit 0\n'
+} >"$shim_up/devcontainer"
+chmod +x "$shim_up/devcontainer"
+
+mkrepo kitlib
+mkdir -p "$tmp/kitlib/.devcontainer/kit"
+printf '#!/usr/bin/env bash\n# canonical block, first edition\n' \
+	>"$tmp/kitlib/.devcontainer/kit/merge-theme.sh"
+PATH="$shim_up:$PATH" run_up "$tmp/kitlib"
+[ "$rc" -eq 0 ] || {
+	echo "devc up exited $rc, expected 0:" >&2
+	sed 's/^/  out: /' "$tmp/out" >&2
+	sed 's/^/  err: /' "$tmp/err" >&2
+	exit 1
+}
+stamp=$(find "$tmp/state" -name '*.cfgsha' -print -quit)
+[ -n "$stamp" ] || fail "devc up did not write a config stamp"
+[ "$(find "$tmp/state" -name '*.cfgsha')" = "$stamp" ] ||
+	fail "devc up wrote more than one stamp"
+
+# No edit, no staleness: the same config hashes identically.
+if PATH="$shim_up:$PATH" run_doctor "$tmp/kitlib" && grep -q 'stale' "$tmp/out" "$tmp/err"; then
+	fail "an unchanged config was reported stale"
+fi
+ok "an unchanged config is not reported stale"
+
+# Editing a canonical library block moves the hash: doctor must call it stale.
+printf '%s\n' '# canonical block, second edition' >>"$tmp/kitlib/.devcontainer/kit/merge-theme.sh"
+PATH="$shim_up:$PATH" run_doctor "$tmp/kitlib"
+grep -q 'stale' "$tmp/out" "$tmp/err" ||
+	fail "a canonical library edit did not stale the config stamp"
+ok "a canonical library edit stales the kit's own container"
+
+# Library metadata never runs inside the container, so it must not move the
+# stamp either: refreshing the stamp, then editing a test file, stays current.
+PATH="$shim_up:$PATH" run_up "$tmp/kitlib"
+[ "$rc" -eq 0 ] || fail "the stamp-refreshing devc up exited $rc"
+stamp2=$(find "$tmp/state" -name '*.cfgsha' -print -quit)
+printf '%s\n' '# a test edit' >>"$tmp/kitlib/.devcontainer/kit/merge-theme.test.sh"
+if PATH="$shim_up:$PATH" run_doctor "$tmp/kitlib" && grep -q 'stale' "$tmp/out" "$tmp/err"; then
+	fail "a kit test-file edit was reported stale"
+fi
+ok "a kit test-file edit does not stale the container"
 
 printf 'devc verify: all %d checks passed\n' "$passed"

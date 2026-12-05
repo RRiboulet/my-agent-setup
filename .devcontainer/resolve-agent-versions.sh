@@ -1,16 +1,20 @@
 #!/bin/sh
 # Resolve the agent versions this devcontainer build installs, and record them.
 #
-# The canonical resolve/version kit (spec R3/R4, ticket 05), extended from the
-# resolve-pi-agent-setup.sh pattern pupkeep and analytics-agent already vendor.
-# Two subjects, one version file each in this directory, following the
-# pi-agent-setup.version convention: a single line, either "latest" or an
-# exact pin.
+# The canonical resolve/version kit (spec R3/R4). One subject, one version
+# file in this directory, following the pi-agent-setup.version convention: a
+# single line, either "latest" or an exact pin.
 #
-#   pi-cli.version          the pi coding agent CLI   - npm dist-tags.latest
-#                            (@earendil-works/pi-coding-agent)
-#   my-agent-setup.version  the shared skill package - newest stable vX.Y.Z
-#                            git tag of RRiboulet/my-agent-setup
+#   pi-cli.version  the pi coding agent CLI - npm dist-tags.latest
+#                   (@earendil-works/pi-coding-agent)
+#
+# The kit's own container installs no my-agent-setup package: the checkout
+# mounted at /workspace IS the package (README, "One copy of the extensions,
+# never two"), so there is no release to resolve and no record anything
+# consumes — the my-agent-setup subject this resolver once carried was a
+# phantom requirement that failed a fresh clone on a file whose absence
+# changed nothing (spec R7, ticket 06). Consumer repos that DO install the
+# kit as a package keep the subject in their own copies of this resolver.
 #
 # "latest" queries the recorded registry at build time; an exact pin stays
 # offline and deterministic. Every resolution lands in a <subject>.resolved
@@ -34,9 +38,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 devc="$root/.devcontainer"
 
-subjects="pi-cli my-agent-setup"
+subjects="pi-cli"
 pi_package=@earendil-works/pi-coding-agent
-setup_url=https://github.com/RRiboulet/my-agent-setup.git
 
 fail() {
 	printf 'resolve-agent-versions: %s\n' "$*" >&2
@@ -51,36 +54,19 @@ read_version() {
 	tr -d '[:space:]' < "$1"
 }
 
-# exact_help <subject> - what an exact pin looks like, for error messages.
-exact_help() {
-	case $1 in
-	my-agent-setup) printf 'a stable vX.Y.Z release tag' ;;
-	*) printf 'an X.Y.Z version' ;;
-	esac
-}
-
-# valid_exact <subject> <value> - exit 0 iff value is a well-formed exact pin
-# for the subject: bare semver for the two CLIs (what their registries print),
-# a v-prefixed release tag for my-agent-setup.
+# valid_exact <subject> <value> - exit 0 iff value is a well-formed exact pin:
+# bare semver, what the subject's registry prints.
 valid_exact() {
-	case $1 in
-	my-agent-setup) printf '%s\n' "$2" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' ;;
-	*) printf '%s\n' "$2" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ;;
-	esac
+	printf '%s\n' "$2" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
-# resolve_latest <subject> - the recorded "latest" query for the subject
-# (ticket 01 probes), printed on stdout as a single clean token.
+# resolve_latest <subject> - the recorded "latest" query for the subject,
+# printed on stdout as a single clean token.
 resolve_latest() {
 	case $1 in
 	pi-cli)
 		value=$(npm view "$pi_package" version) ||
 			fail "npm view $pi_package version failed"
-		;;
-	my-agent-setup)
-		value=$(git ls-remote --tags --refs --sort=-v:refname "$setup_url" |
-			awk -F 'refs/tags/' '$2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print $2; exit }')
-		[ -n "$value" ] || fail "no stable vX.Y.Z release tag found at $setup_url"
 		;;
 	*) fail "unknown subject '$1'" ;;
 	esac
@@ -100,7 +86,7 @@ for subject in $subjects; do
 		;;
 	*)
 		valid_exact "$subject" "$want" ||
-			fail "expected 'latest' or $(exact_help "$subject") in $version_file, got '$want'"
+			fail "expected 'latest' or an X.Y.Z version in $version_file, got '$want'"
 		resolved=$want
 		;;
 	esac

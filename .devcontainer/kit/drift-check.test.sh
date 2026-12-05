@@ -92,3 +92,35 @@ printf '%s' "$(cat "$tmp/err")" | grep -q "no-such-repo" || {
 echo "ok 7 - an unknown repo path fails loudly naming it"
 
 printf 'drift-check: all tests passed\n'
+
+# --- self-consumer: the kit repo consumes its canonical blocks in place ------
+# The kit's own .devcontainer holds no vendored copies — its postCreate runs
+# .devcontainer/kit/<block>.sh directly — so the checker's self-consumer mode
+# checks adoption (every canonical block consumed by postCreate.sh) instead of
+# hashing copies against themselves.
+kit_repo="$tmp/kit-repo"
+mkdir -p "$kit_repo/.devcontainer/kit"
+cp "$canon/block-a.sh" "$canon/block-b.sh" "$kit_repo/.devcontainer/kit/"
+printf '#!/bin/sh\nbash .devcontainer/kit/block-a.sh\nbash .devcontainer/kit/block-b.sh\n' \
+	>"$kit_repo/.devcontainer/postCreate.sh"
+out="$(bash "$check" --canonical "$kit_repo/.devcontainer/kit" "$kit_repo")" ||
+	fail "a fully-adopting self-consumer repo failed the check"
+printf '%s\n' "$out" | grep -q "kit-repo.*block-a.sh.*ok" ||
+	fail "a consumed canonical block was not reported ok for the self-consumer"
+printf '%s\n' "$out" | grep -q "kit-repo.*block-b.sh.*ok" ||
+	fail "a consumed canonical block was not reported ok for the self-consumer"
+printf '%s\n' "$out" | grep -q "DRIFT" &&
+	fail "the self-consumer mode invented drift"
+echo "ok 4 - a self-consumer repo consuming every canonical block reports ok"
+
+# Dropping a block's consumption from postCreate is reported missing, and
+# --strict fails on it — the enforcement the kit's CI runs.
+printf '#!/bin/sh\nbash .devcontainer/kit/block-a.sh\n' \
+	>"$kit_repo/.devcontainer/postCreate.sh"
+out="$(bash "$check" --canonical "$kit_repo/.devcontainer/kit" "$kit_repo")"
+printf '%s\n' "$out" | grep -q "kit-repo.*block-b.sh.*missing" ||
+	fail "an unconsumed canonical block was not reported missing for the self-consumer"
+if bash "$check" --strict --canonical "$kit_repo/.devcontainer/kit" "$kit_repo" >/dev/null 2>&1; then
+	fail "strict mode did not fail on an unconsumed canonical block"
+fi
+echo "ok 5 - strict mode fails a self-consumer repo that dropped a block"

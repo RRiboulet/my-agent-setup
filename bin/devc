@@ -240,6 +240,26 @@ cfg_hash() {
 			done < <(find .devcontainer -maxdepth 1 -type f \
 				\( -name '*.json' -o -name '*.yml' -o -name '*.yaml' -o -name 'Dockerfile' -o -name '*.sh' \) \
 				-print0 2>/dev/null | sort -z)
+			# The canonical library a repo can consume directly from
+			# `.devcontainer/kit/` (my-agent-setup's own postCreate runs these
+			# scripts in place). It sits one level below `.devcontainer/`, which
+			# the walk above never descends past — so a library edit changed
+			# nothing a container runs, by the stamp's account, and the kit's own
+			# container silently kept running the previous library. Only the
+			# block scripts count: the library's test files and its checker are
+			# host-side tooling that never runs inside a container, so editing
+			# them must not force a rebuild. A repo without the library hashes
+			# nothing extra (consumers vendor copies at `.devcontainer/*.sh`,
+			# which the walk above already covers).
+			if [ -d .devcontainer/kit ]; then
+				while IFS= read -r -d '' f; do
+					f="${f#./}"
+					found=1
+					cat "$f" 2>/dev/null || die "cannot read $f"
+					done < <(find .devcontainer/kit -maxdepth 1 -type f -name '*.sh' \
+						! -name '*.test.sh' ! -name 'drift-check.sh' \
+						-print0 2>/dev/null | sort -z)
+			fi
 			# The repo-root layout. An `if`, like the ignore file below: the
 			# group's status is its last command's, so `[ -f … ] && cat` here
 			# would make every directory-style project fail under `set -e`.

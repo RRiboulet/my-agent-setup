@@ -64,6 +64,29 @@ for repo in "${repos[@]}"; do
 		continue
 	fi
 	repo_name="$(basename -- "$repo")"
+	# Self-consumer: the kit's own repo consumes its canonical blocks in place
+	# — its postCreate runs .devcontainer/kit/<block>.sh directly, and it
+	# vendors no copies (a copy next to the canonical file would be a second
+	# source of truth). There is no vendored file to hash, so the check here
+	# is adoption instead: every canonical block must still be consumed by
+	# the repo's own postCreate. (Ticket 06; enforced with --strict in this
+	# repo's CI.)
+	repo_kit="$(cd -- "$repo/.devcontainer/kit" 2>/dev/null && pwd)" || repo_kit=""
+	if [ "$repo_kit" = "$canon_dir" ]; then
+		postcreate="$repo/.devcontainer/postCreate.sh"
+		for canonical in "$canon_dir"/*.sh; do
+			canonical="$(basename -- "$canonical")"
+			case "$canonical" in *.test.sh | drift-check.sh) continue ;; esac
+			if [ -f "$postcreate" ] && grep -Fq -- "$canonical" "$postcreate"; then
+				printf '%s %s ok\n' "$repo_name" "$canonical"
+			else
+				printf '%s %s missing (not consumed by .devcontainer/postCreate.sh)\n' \
+					"$repo_name" "$canonical"
+				drift_found=1
+			fi
+			done
+		continue
+	fi
 	for canonical in "$canon_dir"/*.sh; do
 		canonical="$(basename -- "$canonical")"
 		# The checker's own test files are library metadata, not blocks a

@@ -93,6 +93,26 @@ jobs:
       - name: Devcontainer version-policy gate tests
         run: sh .devcontainer/assert-agent-version-record.test.sh
 
+      # The canonical devcontainer library's own offline suites: the guarded
+      # volume-prep contract, the shared blocks' behaviour, the drift checker
+      # (ticket 03). Every test tree, its own step.
+      - name: Devcontainer kit volume-prep tests
+        run: sh .devcontainer/kit/prepare-pi-config-volume.test.sh
+
+      - name: Devcontainer kit canonical-block tests
+        run: sh .devcontainer/kit/canonical-blocks.test.sh
+
+      - name: Devcontainer drift checker tests
+        run: sh .devcontainer/kit/drift-check.test.sh
+
+      # The kit repo consumes its canonical library in place: its own
+      # postCreate runs .devcontainer/kit/<block>.sh directly, so there is no
+      # vendored copy to hash and the checker's self-consumer mode checks
+      # adoption instead. --strict fails CI when a canonical block is no
+      # longer consumed by the kit's own postCreate (spec R4/D4, ticket 06).
+      - name: Devcontainer drift check (kit self-consumer, enforced)
+        run: bash .devcontainer/kit/drift-check.sh --strict "$PWD"
+
       - name: Subagent and tool tests
         run: node --test --test-concurrency=8 .pi/extensions/subagent/test/*.test.ts
 
