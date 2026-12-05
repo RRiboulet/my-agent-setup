@@ -27,6 +27,8 @@
 #   devc rebuild <name> [--no-cache]
 #   devc stop <name>         stop the container; volumes are kept
 #   devc doctor [name]       preflight checks and known blockers
+#   devc verify <name|path>  re-run the repo's version gates and report the
+#                            installed pi/kit versions; non-zero names the fix
 #
 # Configuration: ~/.config/devc/roots holds one project root per line
 # (blank lines and #-comments ignored). It is seeded on first use.
@@ -238,6 +240,26 @@ cfg_hash() {
 			done < <(find .devcontainer -maxdepth 1 -type f \
 				\( -name '*.json' -o -name '*.yml' -o -name '*.yaml' -o -name 'Dockerfile' -o -name '*.sh' \) \
 				-print0 2>/dev/null | sort -z)
+			# The canonical library a repo can consume directly from
+			# `.devcontainer/kit/` (my-agent-setup's own postCreate runs these
+			# scripts in place). It sits one level below `.devcontainer/`, which
+			# the walk above never descends past — so a library edit changed
+			# nothing a container runs, by the stamp's account, and the kit's own
+			# container silently kept running the previous library. Only the
+			# block scripts count: the library's test files and its checker are
+			# host-side tooling that never runs inside a container, so editing
+			# them must not force a rebuild. A repo without the library hashes
+			# nothing extra (consumers vendor copies at `.devcontainer/*.sh`,
+			# which the walk above already covers).
+			if [ -d .devcontainer/kit ]; then
+				while IFS= read -r -d '' f; do
+					f="${f#./}"
+					found=1
+					cat "$f" 2>/dev/null || die "cannot read $f"
+					done < <(find .devcontainer/kit -maxdepth 1 -type f -name '*.sh' \
+						! -name '*.test.sh' ! -name 'drift-check.sh' \
+						-print0 2>/dev/null | sort -z)
+			fi
 			# The repo-root layout. An `if`, like the ignore file below: the
 			# group's status is its last command's, so `[ -f … ] && cat` here
 			# would make every directory-style project fail under `set -e`.
@@ -309,6 +331,282 @@ lock_project() {
 		note "another devc run holds $name's lock; waiting for it"
 		flock -w 900 9 || die "another devc run is still working on $name (lock: $lockfile)"
 	fi
+}
+
+# ------------------------------------------------- verify (read-only, R6/D6)
+
+# The kit checkout this devc ships from: the repo one level above bin/. Its
+# content is the newest kit an offline check can see, so it is what a 'latest'
+# my-agent-setup policy resolves the next build to as far as `devc verify` can
+# know without a registry. Read-only: verify never writes here.
+kit_dir() {
+	local self
+	self="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+	(cd "$(dirname "$self")/.." && pwd)
+}
+
+kit_version() {
+	git -C "$(kit_dir)" describe --tags --match 'v*' 2>/dev/null || true
+}
+
+# is_kit_checkout <dir> - true when the directory is a checkout of the kit
+# repository itself. The kit's self-container has no baked clone to stamp: the
+# checkout is the package, so its tag is the checkout's own - identified by
+# origin, not by path, so a linked worktree running this devc still matches.
+is_kit_checkout() {
+	case "$(git -C "$1" remote get-url origin 2>/dev/null || true)" in
+	*RRiboulet/my-agent-setup | *RRiboulet/my-agent-setup.git) return 0 ;;
+	esac
+	return 1
+}
+
+# The kit subject's policy and record. Three devcontainer generations name the
+# same subject: my-agent-setup.{version,resolved} (the resolve/version kit) and
+# the older pi-agent-setup.* (analytics-agent, lol-dataset). Absent file means
+# empty output, never a failure: verify reports what is there.
+kit_policy() {
+	local d="$1" f
+	for f in my-agent-setup pi-agent-setup; do
+		if [ -f "$d/.devcontainer/$f.version" ]; then
+			tr -d '[:space:]' <"$d/.devcontainer/$f.version"
+			return 0
+		fi
+	done
+	printf ''
+}
+
+kit_record() {
+	local d="$1" f
+	for f in my-agent-setup pi-agent-setup; do
+		if [ -f "$d/.devcontainer/$f.resolved" ]; then
+			tr -d '[:space:]' <"$d/.devcontainer/$f.resolved"
+			return 0
+		fi
+	done
+	printf ''
+}
+
+record_token() { # <file> - its one token, empty when the file is absent
+	if [ -f "$1" ]; then
+		tr -d '[:space:]' <"$1"
+	else
+		printf ''
+	fi
+}
+
+# expected_pin <dir> kit|pi - the exact version the checkout demands the
+# container run: the record when one exists, else the policy when it is an
+# exact pin (the analytics-agent generation pins without a record). Empty for
+# a 'latest' policy: there, the record only says what a past build installed,
+# and a registry that moved on since is not drift.
+expected_pin() {
+	local d="$1" v="" p
+	if [ "$2" = kit ]; then
+		v="$(kit_record "$d")"
+		if [ -z "$v" ]; then
+			p="$(kit_policy "$d")"
+			if [ -n "$p" ] && [ "$p" != "latest" ]; then
+				v="$p"
+			fi
+		fi
+	else
+		v="$(record_token "$d/.devcontainer/pi-cli.resolved")"
+		if [ -z "$v" ]; then
+			p="$(record_token "$d/.devcontainer/pi-cli.version")"
+			if [ -n "$p" ] && [ "$p" != "latest" ]; then
+				v="$p"
+			fi
+		fi
+	fi
+	printf '%s' "$v"
+}
+
+# version_covers <installed> <expected> - true when the installed version is
+# the expected one, or that one plus a git-describe suffix (a checkout built
+# from the recorded tag with commits on top reports v3.1.0-4-g… for v3.1.0).
+version_covers() {
+	[ "$1" = "$2" ] && return 0
+	case "$1" in
+	"$2"-*) return 0 ;;
+	esac
+	return 1
+}
+
+# The Dockerfile's assertions on the baked kit clone: the `test -f
+# /opt/pi-packages/my-agent-setup/<path>` lines. Only the stable real path is
+# extracted - the versioned `my-agent-setup-${setup_tag}` shape (analytics-agent,
+# lol-dataset) resolves to a different directory per build and cannot be
+# checked offline; those assertions stay with the build itself. grep -o stops
+# at the first `test -f` on each line instead of the greedy-last a leading
+# `.*` would reach, so several assertions sharing one RUN line are all caught.
+# Empty output when there is nothing to check - a valid answer, not an error:
+# since ticket 06 the kit's own Dockerfile bakes no clone (the checkout is the
+# package), so grep legitimately finds zero matches and exits 1. bin/devc runs
+# `set -euo pipefail`, which would kill the whole verify run on that exit code,
+# hence the same `|| true` guard every other grep here carries.
+kit_clone_assertions() {
+	local f="$1/.devcontainer/Dockerfile"
+	[ -f "$f" ] || return 0
+	grep -oE 'test -f "?/opt/pi-packages/my-agent-setup/[^"\\ ]*"?' "$f" 2>/dev/null \
+		| sed -nE 's#^test -f "?(/opt/pi-packages/my-agent-setup/[^"\\ ]*)"?.*#\1#p' \
+		| sort -u || true
+}
+
+# `devc verify <name|path>` - prove a devcontainer setup is healthy: re-run the
+# repo's offline version gates, report the installed pi and kit versions when
+# its container runs, and exit non-zero naming the fix when anything drifts
+# (spec 2026-12-05, R6/D6).
+#
+# Read-only, in the DEVC_DRY_RUN posture: no lock is taken (nothing here
+# decides what the container is), no config stamp is written, and the only
+# daemon calls are `docker ps`/`docker exec` reads. DEVC_DRY_RUN changes
+# nothing because there is nothing to preview.
+#
+# Degradation, not failure, when the container half is unavailable: docker
+# unreachable skips the container checks with a warning, and a repo with no
+# running container still gets every host-side gate - only the version report
+# is missing, and that is what `devc up` is for.
+#
+# The gates are the repo's own, discovered rather than hardcoded: the wrapper
+# checker (check-agent-versions.sh / check-pi-agent-setup.sh) when the repo
+# vendors one, otherwise the assert-agent-version-record.sh loop over the
+# checkout's <subject>.version/.resolved pairs. On top of them verify owns one
+# cross-check no consumer repo can make alone: the Dockerfile's baked-clone
+# assertions against the kit checkout this devc ships from. A 'latest' kit
+# policy resolves the next build to a kit at least as new as this one, so an
+# assertion on a path this kit no longer ships is a rebuild that dies before
+# postCreate - caught here, offline, naming the path and the fix.
+cmd_verify() {
+	local dir="$1" name problems=0 out
+	name="$(basename "$dir")"
+	printf '%s%s%s %s\n' "$BOLD" "$name" "$RESET" "$dir"
+
+	# --- the repo's offline version gates
+	local wrapper=""
+	if [ -f "$dir/.devcontainer/check-agent-versions.sh" ]; then
+		wrapper="$dir/.devcontainer/check-agent-versions.sh"
+	elif [ -f "$dir/.devcontainer/check-pi-agent-setup.sh" ]; then
+		wrapper="$dir/.devcontainer/check-pi-agent-setup.sh"
+	fi
+	if [ -n "$wrapper" ]; then
+		if out="$(sh "$wrapper" 2>&1)"; then
+			printf '  gate       %s ok\n' "$(basename "$wrapper")"
+		else
+			printf '  gate       %s FAILED\n' "$(basename "$wrapper")"
+			printf '%s\n' "$out" | sed 's/^/    /'
+			note "fix: resolve the drift the gate names above"
+			problems=$((problems + 1))
+		fi
+	else
+		local assert="$dir/.devcontainer/assert-agent-version-record.sh" subject vf
+		if [ -f "$assert" ]; then
+			for vf in "$dir"/.devcontainer/*.version; do
+				[ -f "$vf" ] || continue
+				subject="$(basename "$vf" .version)"
+				if out="$(sh "$assert" "$subject" "$dir/.devcontainer" 2>&1)"; then
+					printf '  gate       %s ok\n' "$subject"
+				else
+					printf '  gate       %s FAILED\n' "$subject"
+					printf '%s\n' "$out" | sed 's/^/    /'
+					note "fix: the records come from the devcontainer initialize step; run 'devc up $name', or re-pin $subject.version and re-run the resolver"
+					problems=$((problems + 1))
+				fi
+			done
+		fi
+	fi
+
+	# --- the Dockerfile's baked-kit assertions vs the kit this devc ships from
+	local kit policy asserted p
+	kit="$(kit_dir)"
+	policy="$(kit_policy "$dir")"
+	asserted="$(kit_clone_assertions "$dir")"
+	if [ "$policy" = "latest" ] && [ -n "$asserted" ]; then
+		while IFS= read -r p; do
+			[ -n "$p" ] || continue
+			if [ -e "$kit/${p#/opt/pi-packages/my-agent-setup/}" ]; then
+				printf '  kitassert  %s ok\n' "$p"
+			else
+				printf '  kitassert  FAILED: the Dockerfile asserts %s\n' "$p"
+				note "this devc's kit$(kv="$(kit_version)"; [ -n "$kv" ] && printf ' (%s)' "$kv") no longer ships it, and my-agent-setup policy 'latest' resolves the next build to a kit at least this new: the rebuild will fail at this assertion"
+				note "fix: remove the assertion and everything that needs ${p#/opt/pi-packages/my-agent-setup/} from $name's devcontainer definition, or pin my-agent-setup.version to a release that still ships it"
+				problems=$((problems + 1))
+			fi
+		done <<<"$asserted"
+	fi
+
+	# --- the running container
+	local id="" docker_ok=0
+	if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+		docker_ok=1
+		id="$(container_id "$dir")"
+	else
+		note "docker unreachable; container checks skipped (the host gates above still ran)"
+	fi
+	if [ "$docker_ok" -eq 0 ]; then
+		: # docker unreachable was already noted; the 'devc up' advice would be wrong
+	elif [ -z "$id" ]; then
+		warn "$name has no running container; run 'devc up $name' for the installed-version report"
+	else
+		local pi_v kit_tag kit_exp pi_exp kit_rec pi_rec
+		pi_v="$(docker exec "$id" pi --version 2>/dev/null || true)"
+		kit_tag="$(docker exec "$id" sh -c 'cat /opt/pi-packages/my-agent-setup/.my-agent-setup-tag 2>/dev/null || cat /opt/pi-packages/my-agent-setup/.pi-agent-setup-tag 2>/dev/null' || true)"
+		# The kit's self-container has no baked clone - the checkout is the
+		# package - so its tag is the (bind-mounted) checkout's own.
+		if [ -z "$kit_tag" ] && is_kit_checkout "$dir"; then
+			kit_tag="$(git -C "$dir" describe --tags 2>/dev/null || true)"
+		fi
+		kit_exp="$(expected_pin "$dir" kit)"
+		pi_exp="$(expected_pin "$dir" pi)"
+		kit_rec="$(kit_record "$dir")"
+		pi_rec="$(record_token "$dir/.devcontainer/pi-cli.resolved")"
+		printf '  pi         %s\n' "${pi_v:-not found in the container}"
+		if [ -n "$kit_rec" ]; then
+			printf '  kit        %s (record %s)\n' "${kit_tag:-unknown}" "$kit_rec"
+		else
+			printf '  kit        %s\n' "${kit_tag:-unknown}"
+		fi
+
+		# An exact pin the container does not run is drift; a 'latest' policy
+		# with a stale record is not (the registry moved on), just lag.
+		if [ -n "$kit_exp" ] && [ -n "$kit_tag" ] && ! version_covers "$kit_tag" "$kit_exp"; then
+			printf '  kit        FAILED: container runs %s, the checkout pins %s\n' "$kit_tag" "$kit_exp"
+			note "fix: 'devc rebuild $name' installs the pinned release"
+			problems=$((problems + 1))
+		elif [ -z "$kit_exp" ] && [ -n "$kit_rec" ] && [ -n "$kit_tag" ] && ! version_covers "$kit_tag" "$kit_rec"; then
+			note "the container's kit ($kit_tag) predates this checkout's resolution ($kit_rec); 'devc rebuild $name' converges them"
+		fi
+		if [ -n "$pi_exp" ] && [ -n "$pi_v" ] && ! version_covers "$pi_v" "$pi_exp"; then
+			printf '  pi         FAILED: container runs %s, the checkout pins %s\n' "$pi_v" "$pi_exp"
+			note "fix: 'devc rebuild $name' installs the pinned release"
+			problems=$((problems + 1))
+		elif [ -z "$pi_exp" ] && [ -n "$pi_rec" ] && [ -n "$pi_v" ] && ! version_covers "$pi_v" "$pi_rec"; then
+			note "the container's pi ($pi_v) predates this checkout's resolution ($pi_rec); 'devc rebuild $name' converges them"
+		fi
+
+		# The installed kit must still satisfy what the definition asserts of
+		# it - the same `test -f` layer the build ran, re-run against the
+		# running container.
+		if [ -n "$asserted" ]; then
+			while IFS= read -r p; do
+				[ -n "$p" ] || continue
+				if docker exec "$id" test -e "$p" 2>/dev/null; then
+					printf '  kitassert  %s ok (container)\n' "$p"
+				else
+					printf '  kitassert  FAILED: the running container does not ship %s\n' "$p"
+					note "fix: the installed kit no longer matches what $name's Dockerfile asserts; re-pin or update the definition, then 'devc rebuild $name'"
+					problems=$((problems + 1))
+				fi
+			done <<<"$asserted"
+		fi
+	fi
+
+	printf '\n'
+	if [ "$problems" -eq 0 ]; then
+		printf '%shealthy%s\n' "$BOLD" "$RESET"
+		return 0
+	fi
+	printf '%s%d check(s) failed%s\n' "$BOLD" "$problems" "$RESET"
+	return 1
 }
 
 # -------------------------------------------------------------------- actions
@@ -608,7 +906,12 @@ doctor() {
 }
 
 usage() {
-	sed -n '3,40p' "$0" | sed -e 's/^# \{0,1\}//' -e '/^$/q'
+	# Print the header block: from the title line to the first empty source
+	# line, with the '# ' prefix stripped. The bare '#' separator lines become
+	# the paragraph breaks. (Quitting at the first empty *output* line instead
+	# quit at the first separator, two lines in, and printed nothing but the
+	# title - any usage line added below it was invisible.)
+	sed -n '3,/^$/{s/^# \{0,1\}//p}' "$0"
 }
 
 # ----------------------------------------------------------------------- main
@@ -646,6 +949,11 @@ stop)
 	[ $# -ge 2 ] || die "usage: devc stop <name>"
 	dir="$(find_project "$2")"
 	cmd_stop "$dir"
+	;;
+verify)
+	[ $# -ge 2 ] || die "usage: devc verify <name|path>"
+	dir="$(find_project "$2")"
+	cmd_verify "$dir"
 	;;
 doctor)
 	if [ $# -ge 2 ]; then

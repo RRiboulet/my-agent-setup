@@ -112,9 +112,11 @@ if sh "$helper" pi-cli "$dir" extra >/dev/null 2>&1; then
 fi
 
 # 7. A subject with no files at all fails on its missing policy: the gate is
-# generic, not hardcoded to the three canonical subjects.
-expect_fail my-agent-setup 'a subject without any records'
-grep -q 'my-agent-setup.version' "$tmp/err" || {
+# generic, not hardcoded to this repo's single subject. The name is a
+# stand-in subject, not the kit itself: my-agent-setup was removed as a
+# subject here (the checkout IS the package; spec R7, ticket 06).
+expect_fail some-agent 'a subject without any records'
+grep -q 'some-agent.version' "$tmp/err" || {
 	echo 'the no-records failure did not name the missing file' >&2
 	exit 1
 }
