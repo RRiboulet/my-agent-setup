@@ -6,6 +6,31 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+Fixed:
+
+- **The enforce-mode parent bash guard now warns once per turn for off-list
+  read-only commands instead of denying.** Every off-list bash command (e.g.
+  `grep -ril "FDE" /workspace --include="*.md"` or `gh repo view <repo>
+  --json ...`) cost a denied frontier roundtrip whose only lesson was
+  "delegate", and the denial pointed at direct `grep`/`find`/`ls` tools the
+  parent session may not have loaded. A deny-by-default soft bucket — the
+  pure readers `grep`/`cat`/`head`/`tail`/`wc`/`nl` (no flag in any common
+  implementation writes a file or executes a command), `git ls-files`, or
+  allowlisted first stages piped only to `head|tail|wc|cat` — now takes the
+  R1 soft-first path —
+  the first per-turn offense warns and proceeds, the second hard-denies —
+  while mutating commands (`gh pr edit 21 --base dev`), disallowed constructs
+  (`&&`, `||`, `;`, subshells, redirects), unclosed quotes, empty pipe stages,
+  and unclassified pipe sinks (e.g. `| xargs rm`) still hard-deny on the
+  first offense, so the parent shell stays read-only. Search tools with any
+  exec/write capability in common implementations (`rg --pre`, `fd
+  -x`/`-X`/`--exec`, `find -delete`/`-fprint*`/`-exec*`, `tree -o`,
+  `less`/`more`, `ag`/`ack --pager`) never take the soft path. The refusal
+  messages now lead with delegation (`explore`/`coder`) and hedge direct
+  tools with
+  "if your session exposes them", and `gh repo view` (safe flags, one
+  positional, no `--web`) joined the read-only gh allowlist.
+
 Maintenance:
 
 - **Turn-ending choice questions now have a screen-space convention.** When a

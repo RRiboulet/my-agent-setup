@@ -34,6 +34,7 @@ import {
 	formatTurnDirective,
 	isReadOnlyBashAllowed,
 	isReviewInspectionBashCommand,
+	isSoftReadOnlyBashBlock,
 	normalizeFilePath,
 	readDelegationConfig,
 	reclassifyTurn,
@@ -45,6 +46,7 @@ import {
 	recordRunStarted,
 	recordRunsSnapshot,
 	recordSteer,
+	softFirstWarnOnce,
 	resetTurnState,
 	resolveSteerRunId,
 	type DelegationConfig,
@@ -536,7 +538,17 @@ export function registerDelegationRuntime(
 			}
 			if (!isReadOnlyBashAllowed(cmd)) {
 				const reason = explainReadOnlyBashBlock(cmd);
-				if (config.mode === "enforce") return blockToolCall(event, reason);
+				if (config.mode === "enforce") {
+					// R1: the first off-list *verifiably read-only* bash command of
+					// the turn warns and proceeds instead of costing a denied
+					// roundtrip; mutating commands and disallowed constructs always
+					// hard-deny, so the parent shell stays read-only.
+					if (isSoftReadOnlyBashBlock(cmd) && softFirstWarnOnce(state, config, "bash")) {
+						ctx.ui?.notify?.(reason, "warning");
+						return;
+					}
+					return blockToolCall(event, reason);
+				}
 				if (config.mode === "warn") ctx.ui?.notify?.(reason, "warning");
 			}
 			return;
