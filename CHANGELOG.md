@@ -6,6 +6,8 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v3.1.1 — 2026-12-06
+
 Fixed:
 
 - **The enforce-mode parent bash guard now warns once per turn for off-list
