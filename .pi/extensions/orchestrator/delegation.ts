@@ -43,8 +43,10 @@ export type TurnMode = "qa" | "debug" | "review" | "implement" | "quick-fix" | "
 
 /** The parent rules that get a per-turn warn-once when `softFirstOffense` is on
  *  (spec R1): direct `write`, edit of an unread file, edit-line cap, edit-file
- *  cap, and discovery-budget overflow. */
-export const SOFT_FIRST_RULES = ["write", "edit-unread", "edit-lines", "edit-files", "discovery"] as const;
+ *  cap, discovery-budget overflow, and the first off-list verifiably read-only
+ *  bash command (`bash`; mutating commands and disallowed constructs always
+ *  hard-deny on the first offense). */
+export const SOFT_FIRST_RULES = ["write", "edit-unread", "edit-lines", "edit-files", "discovery", "bash"] as const;
 export type SoftFirstRule = (typeof SOFT_FIRST_RULES)[number];
 
 export interface RoleSpec {
@@ -819,7 +821,7 @@ export function extractEditInfo(
  * mode (or with the toggle off) it never engages, so `warn`/`off`/`!direct`
  * behavior is unchanged.
  */
-function softFirstWarnOnce(state: DelegationState, config: DelegationConfig, rule: SoftFirstRule): boolean {
+export function softFirstWarnOnce(state: DelegationState, config: DelegationConfig, rule: SoftFirstRule): boolean {
 	if (config.mode !== "enforce" || config.softFirstOffense !== true) return false;
 	if (state.softWarnedRules.has(rule)) return false;
 	state.softWarnedRules.add(rule);
@@ -1138,7 +1140,10 @@ const ALLOWED_GH_READ_SUBCOMMANDS: Readonly<Record<string, ReadonlySet<string>>>
 	run: new Set(["list", "view"]),
 	issue: new Set(["list", "view"]),
 	release: new Set(["list", "view"]),
+	repo: new Set(["view"]),
 };
+/** Long flags of `gh repo view` that consume a following value token. */
+const GH_REPO_VIEW_VALUE_FLAGS = new Set(["--json", "--jq", "--template", "--hostname"]);
 const ALLOWED_PIPE_SINKS = new Set(["head", "tail", "wc", "cat"]);
 
 function isSafeGitBranchArgs(args: string[]): boolean {
@@ -1256,6 +1261,35 @@ function isSafeGitFetchArgs(args: string[]): boolean {
 }
 
 function isSafeGhReadArgs(group: string, sub: string, args: string[]): boolean {
+	if (group === "repo" && sub === "view") {
+		let positionals = 0;
+		for (let i = 0; i < args.length; i += 1) {
+			const arg = args[i]!;
+			if (arg === "--") break;
+			if (arg.startsWith("--")) {
+				const eqIdx = arg.indexOf("=");
+				const flagName = eqIdx === -1 ? arg : arg.slice(0, eqIdx);
+				// `--web` opens a browser instead of printing a read-only result.
+				if (flagName === "--web") return false;
+				if (GH_REPO_VIEW_VALUE_FLAGS.has(flagName) && eqIdx === -1) i += 1;
+				continue;
+			}
+			if (arg.startsWith("-") && arg.length > 1) {
+				for (let j = 1; j < arg.length; j += 1) {
+					const ch = arg[j]!;
+					if (ch === "w") return false; // shorthand for --web
+					if (ch === "q" || ch === "t" || ch === "h") {
+						if (j === arg.length - 1) i += 1;
+						continue;
+					}
+					return false;
+				}
+				continue;
+			}
+			positionals += 1;
+			if (positionals > 1) return false;
+		}
+	}
 	if (group === "auth" && sub === "status") {
 		for (let i = 0; i < args.length; i += 1) {
 			const arg = args[i]!;
@@ -1362,9 +1396,24 @@ const FIND_MUTATING_FLAGS = new Set([
 	"-ok",
 	"-okdir",
 	"-fprint",
+	"-fprint0",
 	"-fprintf",
 	"-fls",
 ]);
+/**
+ * Search/inspection commands with NO flag in any common implementation that
+ * writes a file or executes a command — the only leading commands allowed to
+ * take the R1 soft-first bash path (besides `git ls-files`, whose argument
+ * safety the security audit of 8815341 verified). Deny-by-default: everything
+ * else hard-denies on the first offense. Excluded from this set, with the
+ * demonstrated or documented capability that excludes it: `rg` (`--pre`
+ * executes a command per file, including quote-spelled `--p"re"`), `fd`
+ * (`-x`/`-X`/`--exec` execute a command per result), `find` (write actions
+ * `-delete`/`-fprint`/`-fprint0`/`-fprintf`/`-fls`/`-exec*`), `tree` (`-o`
+ * writes a file), `less`/`more` (interactive pagers that can write logs),
+ * and `ag`/`ack` (`--pager` may execute).
+ */
+const SOFT_READ_ONLY_SEARCH_COMMANDS = new Set(["grep", "cat", "head", "tail", "wc", "nl"]);
 
 interface ShellCommandAnalysis {
 	firstStageTokens: string[];
@@ -1715,6 +1764,41 @@ function classifyReadOnlyBashBlock(command: string): ReadOnlyBashBlockReason {
 	return { kind: "other" };
 }
 
+/**
+ * True when a blocked direct-bash command is verifiably read-only end to end
+ * and may take the R1 soft-first bash path (warn once per turn and allow).
+ * Deny-by-default: the leading command must be `git ls-files` (argument
+ * safety verified by the security audit of 8815341) or a pure reader from
+ * `SOFT_READ_ONLY_SEARCH_COMMANDS` (grep/cat/head/tail/wc/nl — no flag in any
+ * common implementation writes a file or executes a command; rg/fd/find/tree/
+ * less/more/ag/ack are excluded for their exec/write capabilities); already-
+ * allowlisted pure readers (`wc`, …) count too even though they never reach
+ * the soft path. There must be no disallowed constructs (no `&&`, `||`, `;`,
+ * subshells, redirects, command substitution, backticks, or newlines), no
+ * unclosed quote, no empty pipe stage, and every pipe sink must be one of the
+ * allowed read-only sinks — commands piped to an unclassified sink (whose
+ * worst-case effect may be a write, e.g. `| xargs rm`) always hard-deny on
+ * the first offense.
+ */
+export function isSoftReadOnlyBashBlock(command: string): boolean {
+	const trimmed = String(command ?? "").trim();
+	if (!trimmed) return false;
+	const analysis = analyzeShellCommand(trimmed);
+	if (analysis.disallowedConstructs.length > 0 || analysis.unclosedQuote || analysis.hasEmptyPipeStage) {
+		return false;
+	}
+	for (let i = 1; i < analysis.stages.length; i += 1) {
+		const sink = analysis.stages[i]![0];
+		if (!sink || !ALLOWED_PIPE_SINKS.has(sink)) return false;
+	}
+	const reason = classifyReadOnlyBashBlock(trimmed);
+	if (reason.kind === "git-ls-files") return true;
+	if (reason.kind === "read-only-search") return SOFT_READ_ONLY_SEARCH_COMMANDS.has(reason.commandName);
+	// Already-allowlisted pure readers classify as `allowed-direct` (kind
+	// `other`); they never reach the soft path in practice but stay eligible.
+	return analysis.firstStageTokens.length > 0 && SOFT_READ_ONLY_SEARCH_COMMANDS.has(analysis.firstStageTokens[0]!);
+}
+
 export function explainReadOnlyBashBlock(command: string): string {
 	const reason = classifyReadOnlyBashBlock(command);
 	switch (reason.kind) {
@@ -1726,13 +1810,13 @@ export function explainReadOnlyBashBlock(command: string): string {
 			return "Direct bash command has an empty pipe stage. Run a single simple command or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
 		case "bad-pipe-sink":
 			if (reason.isGitLsFiles) {
-				return `Unsupported pipe sink (${reason.formattedSinks}) in direct bash (only | head, | tail, | wc, | cat are allowed; \`git ls-files\` is also outside the direct bash allowlist). Filter in JS/codemode, use \`find\`/\`grep\`/\`ls\`, or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+				return `Unsupported pipe sink (${reason.formattedSinks}) in direct bash (only | head, | tail, | wc, | cat are allowed; \`git ls-files\` is also outside the direct bash allowlist). Filter in JS/codemode, use \`find\`/\`grep\`/\`ls\` if your session exposes them, or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
 			}
 			return `Unsupported pipe sink (${reason.formattedSinks}) in direct bash (only | head, | tail, | wc, | cat are allowed). Run without the pipe and filter in JS/codemode, split calls, or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
 		case "git-ls-files":
-			return "Direct bash does not allow `git ls-files`. Use `find`/`ls` directly or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).";
+			return "Direct bash does not allow `git ls-files`. Delegate read-only discovery to subagent({ role: 'explore', task: '...' }), or use `find`/`ls` directly if your session exposes them.";
 		case "read-only-search":
-			return `Direct bash does not allow \`${reason.commandName}\` for read-only search/inspection. Use \`read\`/\`grep\`/\`find\`/\`ls\` directly (prefer \`${reason.toolHint}\`) or delegate read-only discovery to subagent({ role: 'explore', task: '...' }).`;
+			return `Direct bash does not allow \`${reason.commandName}\` for read-only search/inspection. Delegate read-only discovery to subagent({ role: 'explore', task: '...' }), or use the \`read\`/\`grep\`/\`find\`/\`ls\` tools if your session exposes them (prefer \`${reason.toolHint}\`).`;
 		case "empty":
 		case "other":
 			return DEFAULT_BASH_CODER_REASON;
@@ -1742,7 +1826,7 @@ export function explainReadOnlyBashBlock(command: string): string {
 export function explainWorkerReadOnlyBashBlock(command: string, role?: string): string {
 	const roleLabel = role?.trim().toLowerCase() === "research" ? "research" : "explore";
 	const workerGuidance =
-		`Read-only \`${roleLabel}\` (\`explore\`/\`research\`) workers are restricted to simple read-only bash commands (like \`ls\`, \`stat\`, \`wc\`, and read-only \`git\`/\`gh\` subcommands without chaining, subshells, or redirects). Use \`read\`/\`grep\`/\`find\`/\`ls\` instead, or report what cannot be run.`;
+		`Read-only \`${roleLabel}\` bash allows single simple commands only — no \`&&\`, \`||\`, \`;\`, subshells, redirects, or pipes other than \`| head|tail|wc|cat\`. Split the command into separate calls, or use the \`read\`/\`grep\`/\`find\`/\`ls\` tools instead.`;
 
 	const reason = classifyReadOnlyBashBlock(command);
 	switch (reason.kind) {
@@ -2462,7 +2546,7 @@ export function formatDelegationSection(config: DelegationConfig): string {
 		"You are the user-facing orchestrator on the current session model. Understand intent, clarify tradeoffs, plan, delegate heavy execution to subagents, and verify results—avoid spending frontier tokens on broad discovery, routine multi-file edits, or verbose command output.",
 		"",
 		"**Role split:**",
-		`- **Handle directly (orchestrator):** conversation, requirement playback, clarifying questions, architecture decisions, task breakdown, short read-only inspection within the discovery budget (\`read\`/\`grep\`/\`find\`/\`ls\`; read-only shell \`ls\`, \`stat\`, \`wc\`, \`git status|diff|log|show|rev-parse|branch|merge-base|describe|fetch\`, \`gh auth status|pr|run|issue|release\` — single simple commands only: no \`&&\`, \`||\`, \`;\`, subshells \`(...)\`, redirects \`>\`/\`<\`, or pipes other than \`| head|tail|wc|cat\`; split into separate calls or delegate to \`explore\` otherwise), reviewing subagent diffs/output (and recording main-model reviews via \`${RECORD_REVIEW_TOOL}\` after diff inspection), and tiny surgical \`edit\`s (≤${config.maxEditLines} changed lines total across up to ${config.maxEditedFilesPerTurn} files per turn, on \`read\` files, no \`write\`).`,
+		`- **Handle directly (orchestrator):** conversation, requirement playback, clarifying questions, architecture decisions, task breakdown, short read-only inspection within the discovery budget (\`read\`/\`grep\`/\`find\`/\`ls\`; read-only shell \`ls\`, \`stat\`, \`wc\`, \`git status|diff|log|show|rev-parse|branch|merge-base|describe|fetch\`, \`gh auth status|pr|run|issue|release|repo view\` — single simple commands only: no \`&&\`, \`||\`, \`;\`, subshells \`(...)\`, redirects \`>\`/\`<\`, or pipes other than \`| head|tail|wc|cat\`; split into separate calls or delegate to \`explore\` otherwise), reviewing subagent diffs/output (and recording main-model reviews via \`${RECORD_REVIEW_TOOL}\` after diff inspection), and tiny surgical \`edit\`s (≤${config.maxEditLines} changed lines total across up to ${config.maxEditedFilesPerTurn} files per turn, on \`read\` files, no \`write\`). When you end a turn asking the user to choose, keep the closing message short — one-line lead-in, numbered options last.`,
 		`- **Delegate by default (\`subagent\`):** \`explore\` (broad/parallel codebase discovery), \`research\` (docs/external references), \`coder\` (implementation, file creation/\`write\`, over-budget edits, tests/lint/build without long-lived servers/watchers), \`reviewer\` (independent diff review at ≥${config.reviewThresholdFiles} non-doc files or ≥${config.reviewThresholdLines} changed lines), \`security-reviewer\` (vulnerability audits and \`/security-review\`).`,
 		"",
 		"**Configured roles:**",

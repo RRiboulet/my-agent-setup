@@ -18,7 +18,7 @@ Before timing anything, check `cat /proc/loadavg` and `ps`, and record the load 
 
 ## Deliberate absence of typechecking
 
-There is no `tsconfig.json` and no `tsc` step in this repository (decision recorded 2026-10-05, `TODO-914d99f8`). Node 24 executes `.ts` directly via type stripping without adding an npm compiler dependency (this repository consumes no npm packages).
+There is no `tsconfig.json` and no `tsc` step in this repository (deliberate decision, recorded 2026-10-05: node's direct `.ts` execution was preferred over adding a typecheck step). Node 24 executes `.ts` directly via type stripping without adding an npm compiler dependency (this repository consumes no npm packages).
 
 - Historical note: `todos.ts` previously used TypeScript parameter properties rejected by Node's strip-only loader (accepted by pi's jiti loader), which blocked adding it to `extension-load.test.ts`; those parameter properties were later removed and `todos.ts` is now covered by strict-ESM loading.
 - Bare-identifier and config-wiring bugs caught during P1/P2 audits are pinned by the unit and load tests.

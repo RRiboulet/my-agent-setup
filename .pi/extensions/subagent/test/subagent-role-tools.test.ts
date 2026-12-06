@@ -579,10 +579,10 @@ test("subagent child mode enforces read-only bash for explore/research without o
 
 			// Disallowed direct and nested codemode bash & powershell commands are blocked with worker-specific guidance
 			for (const [toolName, cmd, expectedPattern] of [
-				["bash", "rm -rf /tmp/foo", /read-only.*workers are restricted/i],
+				["bash", "rm -rf /tmp/foo", /read-only.*allows single simple commands only/i],
 				["bash", "git status && ls", /chaining|redirect|subshell/i],
 				["bash", "ls > out.txt", /redirect/i],
-				["powershell", "git push origin main", /report what cannot be run/i],
+				["powershell", "git push origin main", /read`\/`grep`\/`find/i],
 				["powershell", "npm test", /read`\/`grep`\/`find`\/`ls/],
 			] as const) {
 				const directRes = (await child.fireToolCall({

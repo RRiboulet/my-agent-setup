@@ -122,13 +122,12 @@ The example above is upstream's (CPython). This repository's changelog is not a
 flat bullet list, and copying that shape into it would be wrong. What is
 actually here:
 
-- Sections are plain-text headings, never bold: `Added:`, `Fixed:`,
-  `Maintenance:`, `Features:`, `Fixes:`, `Pruned for a first iteration,
-  deliberately (all removed, not deprecated):`, and prose headings that name
-  where the fixes came from (`Fixes to the handoff work, from an adversarial
-  review:`, `Fixes found by reviewing that work, before it shipped:`). Reuse one
-  that exists before inventing one — an agent given three headings invents a
-  fourth.
+- Sections are plain-text headings, never bold, in this canonical order:
+  `Added:`, `Fixed:`, `Maintenance:`, `Features:`, `Fixes:`, `Removed:`,
+  `Changed:` — plus prose headings that name where the fixes came from (`Fixes
+  to the handoff work, from an adversarial review:`, `Fixes found by reviewing
+  that work, before it shipped:`). Reuse one that exists before inventing one —
+  an agent given three headings invents a fourth.
 - Entries explain **why**, at length. A `Fixed:` bullet here routinely runs ten
   lines and names the failure it prevents. That is deliberate: this is a
   personal repo where the reasoning is the point.

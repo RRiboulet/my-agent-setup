@@ -1785,8 +1785,20 @@ test("read-only bash guardrail returns role-accurate block messages in enforce a
 		assert.match(gitLogPipe?.reason ?? "", /explore/);
 		assert.doesNotMatch(gitLogPipe?.reason ?? "", /role:\s*'coder'/);
 
-		// 3. Bare git ls-files and read-only search commands -> point to direct tools or explore (not coder)
-		for (const cmd of ["git ls-files", "rg -n foo src/", "find . -name '*.ts'"]) {
+		// 3. Bare git ls-files and read-only search commands: the first per-turn
+		// off-list read-only bash soft-warns + proceeds (R1), the rest hard-block
+		// pointing to direct tools or explore (not coder)
+		const firstSoft = await host.fire("tool_call", {
+			toolName: "bash",
+			input: { command: "git ls-files" },
+		});
+		assert.equal(firstSoft, undefined, "first per-turn off-list read-only bash warns + proceeds (R1)");
+		assert.ok(
+			host.notifications.some(
+				(n) => n.type === "warning" && /git ls-files/.test(n.message) && /explore/.test(n.message),
+			),
+		);
+		for (const cmd of ["rg -n foo src/", "find . -name '*.ts'"]) {
 			const searchRes = (await host.fire("tool_call", {
 				toolName: "bash",
 				input: { command: cmd },
@@ -1806,7 +1818,8 @@ test("read-only bash guardrail returns role-accurate block messages in enforce a
 			assert.match(coderRes?.reason ?? "", /coder/);
 		}
 
-		// 5. Warn mode emits the same role-accurate reason without blocking
+		// 5. Warn mode emits the same role-accurate reason without blocking (R1
+		// never engages outside enforce)
 		await host.runCommand("delegation", "warn");
 		host.notifications.length = 0;
 		const warnAllowed = await host.fire("tool_call", {
@@ -1820,7 +1833,101 @@ test("read-only bash guardrail returns role-accurate block messages in enforce a
 	});
 });
 
+test("R1 soft-first bash: the first per-turn off-list read-only bash command warns + proceeds (top-level and nested codemode), the second same-turn violation hard-denies, mutating commands deny on the first offense, and the next prompt re-arms the warn", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		const host = await startRuntimeHost(cwd, { activeTools: ["read", "bash", "edit", "codemode"] });
+		await startPrompt(host, "Investigate repository files");
 
+		// (a) First off-list read-only bash of the turn: allowed with a steering
+		// warning naming delegation, not a possibly-unloaded direct tool
+		const softCmd = 'grep -ril "FDE" /workspace --include="*.md"';
+		assert.equal(
+			await host.fire("tool_call", { toolName: "bash", input: { command: softCmd } }),
+			undefined,
+			"first per-turn off-list read-only bash warns + proceeds (R1)",
+		);
+		assert.ok(
+			host.notifications.some(
+				(n) => n.type === "warning" && /explore/.test(n.message) && /grep/.test(n.message),
+			),
+		);
+
+		// Search tools with exec/write capabilities never take the soft path
+		// (deny-by-default: `rg --pre` executes a command per file), so `rg`
+		// hard-denies even though the bash warn is still unconsumed
+		const rgCall = (await host.fire("tool_call", {
+			toolName: "bash",
+			input: { command: "rg -n FDE src/" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(rgCall?.block, true, "rg is not a pure reader and never takes the soft path");
+		assert.match(rgCall?.reason ?? "", /explore/);
+
+		// (b) Second same-turn bash violation (soft class): hard block with the reason
+		const second = (await host.fire("tool_call", {
+			toolName: "bash",
+			input: { command: "git ls-files" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(second?.block, true, "second same-turn bash violation hard-denies");
+		assert.match(second?.reason ?? "", /git ls-files/);
+		assert.match(second?.reason ?? "", /explore/);
+
+		// (d) The next user prompt resets the warn-once. Nested codemode bash
+		// calls share the top-level accounting: the nested soft call consumes
+		// the shared warn (RB-7 parity), so the later top-level soft call denies.
+		await startPrompt(host, "Investigate again");
+		assert.equal(
+			await host.fire("tool_call", nestedCall("cm-soft", 1, "bash", { command: "grep -rn FDE src/" })),
+			undefined,
+			"nested codemode bash warns + proceeds on the first per-turn soft offense",
+		);
+		assert.ok(
+			host.notifications.some(
+				(n) => n.type === "warning" && /explore/.test(n.message) && /grep/.test(n.message),
+			),
+		);
+		const afterNested = (await host.fire("tool_call", {
+			toolName: "bash",
+			input: { command: softCmd },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(afterNested?.block, true, "top-level soft call after the nested warn hard-denies");
+		assert.match(afterNested?.reason ?? "", /explore/);
+
+
+
+		// (c) Mutating gh command: hard-deny on the FIRST offense of a turn (never soft)
+		await startPrompt(host, "Implement a fix");
+		const prEdit = (await host.fire("tool_call", {
+			toolName: "bash",
+			input: { command: "gh pr edit 21 --base dev" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(prEdit?.block, true, "mutating bash hard-denies on the first offense (never soft)");
+		assert.match(prEdit?.reason ?? "", /coder/);
+
+		// Disallowed constructs hard-deny on the first offense too
+		const compound = (await host.fire("tool_call", {
+			toolName: "bash",
+			input: { command: "git status && ls docs" },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(compound?.block, true, "chained/construct bash hard-denies on the first offense");
+		assert.match(compound?.reason ?? "", /&&/);
+	});
+});
+
+test("R1 soft-first bash: softFirstOffense: false keeps the hard deny on the first offense", async () => {
+	await withIsolatedRuntimeEnv(async (cwd) => {
+		await pinHardFirstOffense(cwd);
+		const host = await startRuntimeHost(cwd, { activeTools: ["read", "bash", "edit", "codemode"] });
+		await startPrompt(host, "Investigate repository files");
+
+		const first = (await host.fire("tool_call", {
+			toolName: "bash",
+			input: { command: 'grep -ril "FDE" /workspace --include="*.md"' },
+		})) as { block?: boolean; reason?: string } | undefined;
+		assert.equal(first?.block, true, "toggle off: first read-only bash offense hard-denies");
+		assert.match(first?.reason ?? "", /explore/);
+		assert.equal(host.notifications.length, 0, "toggle off: no steering warning is emitted");
+	});
+});
 
 // --- Ticket 04 (R3): discovery budget refills once per turn on reclassification ---
 
@@ -2025,10 +2132,10 @@ test("delegated worker runtime enforces read-only bash for explore/research whil
 
 				// Mutating/disallowed bash & powershell commands are blocked with worker-specific reason (never telling worker to call subagent)
 				for (const [toolName, cmd, expectedPattern] of [
-					["bash", "rm -rf /tmp/foo", /read-only.*workers are restricted/i],
-					["bash", "git commit -m 'bad'", /read-only.*workers are restricted/i],
+					["bash", "rm -rf /tmp/foo", /read-only.*allows single simple commands only/i],
+					["bash", "git commit -m 'bad'", /read-only.*allows single simple commands only/i],
 					["bash", "ls > out.txt", /redirect/i],
-					["powershell", "git push origin main", /report what cannot be run/i],
+					["powershell", "git push origin main", /read`\/`grep`\/`find/i],
 				] as const) {
 					const res = (await host.fire("tool_call", { toolName, input: { command: cmd } })) as
 						| { block?: boolean; reason?: string }

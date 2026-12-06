@@ -6,6 +6,85 @@ Older releases are read from their tags with `git show vX.Y.Z:CHANGELOG.md` and 
 
 ## Unreleased
 
+## v3.1.1 — 2026-12-06
+
+Fixed:
+
+- **The enforce-mode parent bash guard now warns once per turn for off-list
+  read-only commands instead of denying.** Every off-list bash command (e.g.
+  `grep -ril "FDE" /workspace --include="*.md"` or `gh repo view <repo>
+  --json ...`) cost a denied frontier roundtrip whose only lesson was
+  "delegate", and the denial pointed at direct `grep`/`find`/`ls` tools the
+  parent session may not have loaded. A deny-by-default soft bucket — the
+  pure readers `grep`/`cat`/`head`/`tail`/`wc`/`nl` (no flag in any common
+  implementation writes a file or executes a command), `git ls-files`, or
+  allowlisted first stages piped only to `head|tail|wc|cat` — now takes the
+  R1 soft-first path —
+  the first per-turn offense warns and proceeds, the second hard-denies —
+  while mutating commands (`gh pr edit 21 --base dev`), disallowed constructs
+  (`&&`, `||`, `;`, subshells, redirects), unclosed quotes, empty pipe stages,
+  and unclassified pipe sinks (e.g. `| xargs rm`) still hard-deny on the
+  first offense, so the parent shell stays read-only. Search tools with any
+  exec/write capability in common implementations (`rg --pre`, `fd
+  -x`/`-X`/`--exec`, `find -delete`/`-fprint*`/`-exec*`, `tree -o`,
+  `less`/`more`, `ag`/`ack --pager`) never take the soft path. The refusal
+  messages now lead with delegation (`explore`/`coder`) and hedge direct
+  tools with
+  "if your session exposes them", and `gh repo view` (safe flags, one
+  positional, no `--web`) joined the read-only gh allowlist.
+
+Maintenance:
+
+- **Turn-ending choice questions now have a screen-space convention.** When a
+  turn ends by asking the user to pick between options, a verbose closing
+  message pushed the choices out of view. AGENTS.md gains an "Asking the user
+  to choose" rule (short lead-in, numbered options last, nothing after the
+  list) and the orchestrator's parent prompt states the same convention next
+  to its clarifying-questions guidance.
+- **Doc citations to todo ids are now guarded against.** Todo records under
+  `.pi/todos/` are ephemeral session state, so `docs/harness/testing.md`'s
+  citation of a `TODO-<id>` record pointed at one unreachable from a fresh
+  checkout. The citation is replaced by the decision inline, and a new
+  `todo-citations.test.ts` fails on any `TODO-<id>` citation in tracked docs
+  (all tracked markdown), naming the inline-citation
+  fix in its failure message.
+- **The read-only bash guard's refusal now names the fix.** An
+  `explore`/`research` worker whose command was blocked got a message that
+  never said the pipe allowance or to split the command, costing a turn. The
+  refusal now states what was rejected and what to do — single simple
+  commands only (no `&&`, `||`, `;`, subshells, redirects, or pipes other
+  than `| head|tail|wc|cat`), split into separate calls or use
+  `read`/`grep`/`find`/`ls` instead — pinned by a new assertion in
+  `orchestrator-delegation.test.ts`.
+- **Extension-count prose and the load-test's own list are now tied to the
+  manifest.** The extension removals kept being followed by stale prose: after
+  v3.1.0, README.md and docs/harnesses.md still said 12 extensions at HEAD. The
+  manifest check now re-derives the count from `package.json`'s `pi.extensions`
+  and fails on any wrong count it finds in README.md, AGENTS.md, or
+  docs/harnesses.md, and a new assertion pins `extension-load.test.ts`'s
+  hand-maintained `EXTENSIONS` array to the same manifest so the two copies
+  cannot drift apart again.
+- **The changelog checker's label list is synced with its named authority.**
+  `changelog-structure.test.ts` cited `skills/update-changelog/SKILL.md` as the
+  authority on block labels while knowing three labels the skill's list did not
+  state (`Removed:`, `Changed:`) — doc and checker had drifted apart with
+  nothing to catch it, and the checker's coverage of them depended on the live
+  file's text. The skill now states the full canonical ordered set, a sync
+  assertion fails if either side changes alone, and synthetic fixtures pin the
+  order check (Added:/Removed:/Changed: passes; Removed: before Added: fails)
+  independently of the live changelog.
+- **Registered the parent's discovery tools in both settings files.** The
+  orchestrator's parent bash guard and the delegation policy both directed the
+  agent to use `grep`, `find`, and `ls` directly, but no config registered them:
+  `defaultTools` held only `+tool_search` and `+codemode`, and pi's
+  `tool_search` cannot surface built-in direct-exposure tools, so those
+  directives were a dead end — the parent had no `grep`/`find`/`ls` to reach.
+  Both `.pi/settings.json` and `.devcontainer/pi/settings.json` now declare
+  `+grep`, `+find`, and `+ls` (with the example settings and docs synced), and
+  a new sync test in `orchestrator-delegation.test.ts` pins every non-base
+  entry of the delegation config's `discoveryTools` to a `+name` entry in both
+  files, so the promise can't silently rot again.
+
 ## v3.1.0 — 2026-12-03
 
 Removed:

@@ -8,7 +8,10 @@
   "defaultThinkingLevel": "medium",
   "defaultTools": [
     "+tool_search",
-    "+codemode"
+    "+codemode",
+    "+grep",
+    "+find",
+    "+ls"
   ],
   "codemode": {
     "mode": "only"

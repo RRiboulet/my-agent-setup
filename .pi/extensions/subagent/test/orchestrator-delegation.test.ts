@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
 	classifyCommitOrPrCommand,
@@ -21,6 +23,7 @@ import {
 	evaluateParentWrite,
 	evaluateSubagentCall,
 	explainReadOnlyBashBlock,
+	explainWorkerReadOnlyBashBlock,
 	extractEditInfo,
 	formatDelegationSection,
 	formatTurnDirective,
@@ -28,6 +31,7 @@ import {
 	isReadOnlyBashAllowed,
 	isReviewFile,
 	isReviewInspectionBashCommand,
+	isSoftReadOnlyBashBlock,
 	isVerifyCommand,
 	MAIN_REVIEW_VERDICTS,
 	readDelegationConfig,
@@ -1213,6 +1217,12 @@ test("RB-6: isReadOnlyBashAllowed permits documented read-only gh inspection and
 		"gh issue view 42",
 		"gh release list --limit 5",
 		"gh release view v1.0.0",
+		"gh repo view",
+		"gh repo view owner/repo",
+		"gh repo view owner/repo --json name,defaultBranchRef",
+		"gh repo view 55 --json name",
+		"gh repo view owner/repo --jq .name",
+		"gh repo view --hostname enterprise owner/repo",
 		"git merge-base --is-ancestor dev HEAD",
 		"git merge-base dev HEAD",
 		"git describe --tags --abbrev=0",
@@ -1250,6 +1260,16 @@ test("RB-6: isReadOnlyBashAllowed permits documented read-only gh inspection and
 		"gh release create v1.0.0",
 		"gh release delete v1.0.0",
 		"gh release download v1.0.0",
+		"gh repo create owner/repo",
+		"gh repo delete owner/repo --yes",
+		"gh repo edit owner/repo --description x",
+		"gh repo sync owner/repo",
+		"gh repo view owner/repo --web",
+		"gh repo view -w owner/repo",
+		"gh repo view owner/repo extra/positional",
+		"gh repo view owner/repo && rm -rf /",
+		"gh repo view owner/repo > repo.json",
+		"gh repo view $(whoami)",
 		"gh run rerun 123",
 		"gh run cancel 123",
 		"gh run watch 123",
@@ -3059,8 +3079,103 @@ test("explainReadOnlyBashBlock routes read-only search/inspection commands to di
 	}
 });
 
+test("isSoftReadOnlyBashBlock marks verifiably read-only bash blocks soft and everything else hard", () => {
+	// Soft: the whole pipeline's worst-case effect is a read, and the leading
+	// command is a pure reader (grep/cat/head/tail/wc/nl — no flag in any
+	// common implementation writes a file or executes a command), `git
+	// ls-files`, or an allowlisted first stage piped only to
+	// `head|tail|wc|cat`. Deny-by-default: search tools with any exec/write
+	// capability (rg --pre, fd -x/-X/--exec, find -delete/-fprint*/-exec*,
+	// tree -o, ag/ack --pager, less/more) never take the soft path.
+	const soft = [
+		'grep -ril "FDE" /workspace --include="*.md"',
+		"grep -rn foo src/",
+		"cat package.json",
+		"cat CHANGELOG.md | head -5",
+		"head -n 20 package.json",
+		"tail -n 20 package.json",
+		"wc -l package.json",
+		"nl skills/commit/SKILL.md",
+		"git ls-files",
+		"git --no-pager -C /repo ls-files '*.ts'",
+		"git ls-files | head -n 20",
+	];
+	for (const cmd of soft) {
+		assert.equal(isSoftReadOnlyBashBlock(cmd), true, `expected soft: ${cmd}`);
+	}
+
+	// Hard: mutating commands, disallowed constructs, unclosed quotes, empty
+	// pipe stages, bad pipe sinks (the sink itself may mutate), anything the
+	// classifier routes to coder, and search tools with exec/write flags —
+	// these always deny on the first offense (security audit of 8815341:
+	// fd -x/--exec and rg --pre execute, find -fprint0/tree -o/less -o write).
+	const hard = [
+		"",
+		"npm test",
+		"gh pr edit 21 --base dev",
+		"gh repo delete owner/repo",
+		"git checkout -b feat",
+		"git push origin dev",
+		"rm -rf /tmp/scratch",
+		"ls -la && (ls docs || true)",
+		"git status; echo hi",
+		"git status || true",
+		"git diff > out.txt",
+		"cat a.txt > b.txt",
+		'git log "$(whoami)"',
+		"git log `whoami`",
+		"git log 'unterminated",
+		"ls @(npm test)",
+		"ls -la | sort",
+		"git log -n 10 | grep foo",
+		"git ls-files | xargs rm",
+		"grep -rn foo src/ | xargs rm",
+		"find . -name '*.tmp' -delete",
+		"grep -rn foo src/ 2>/dev/null",
+		"fd -x rm",
+		"fd --exec rm -rf",
+		"fd -X rm -rf",
+		"rg --pre rm foo a.txt",
+		'rg --p"re" touch README.md',
+		"find . -fprint0 /tmp/x",
+		"tree -o /tmp/x",
+		"less -o /tmp/x",
+		"ag --pager touch /tmp/x",
+		"ack --pager touch /tmp/x",
+	];
+	for (const cmd of hard) {
+		assert.equal(isSoftReadOnlyBashBlock(cmd), false, `expected hard: ${cmd}`);
+	}
+});
+
+test("explainWorkerReadOnlyBashBlock states what was rejected and names the fix: single simple commands, allowed pipes, split or read/grep/find", () => {
+	const compound = explainWorkerReadOnlyBashBlock("ls -la && wc -l README.md", "explore");
+	assert.match(compound, /explore/);
+	assert.match(compound, /single simple commands only/i);
+	assert.match(compound, /&&/);
+	assert.match(compound, /\|\|/);
+	assert.match(compound, /;/);
+	assert.match(compound, /subshells?/i);
+	assert.match(compound, /redirects?/i);
+	assert.match(compound, /\| head\|tail\|wc\|cat/);
+	assert.match(compound, /split/i);
+	assert.match(compound, /read`\/`grep`\/`find/i);
+
+	const research = explainWorkerReadOnlyBashBlock("git ls-files | grep x", "research");
+	assert.match(research, /research/);
+	assert.match(research, /\| grep/);
+	assert.match(research, /\| head\|tail\|wc\|cat/);
+	assert.match(research, /split/i);
+	assert.doesNotMatch(research, /\bexplore\b/);
+
+	const defaultRole = explainWorkerReadOnlyBashBlock("cat a > b");
+	assert.match(defaultRole, /explore/);
+	assert.match(defaultRole, /redirect/i);
+});
+
 test("formatDelegationSection states the single-command, no-chaining, and pipe-sink restriction concisely", () => {
 	const section = formatDelegationSection(DEFAULT_DELEGATION_CONFIG);
+	assert.match(section, /gh auth status\|pr\|run\|issue\|release\|repo view/);
 	assert.match(section, /single simple commands only/i);
 	assert.match(section, /&&/);
 	assert.match(section, /\|\|/);
@@ -3068,6 +3183,8 @@ test("formatDelegationSection states the single-command, no-chaining, and pipe-s
 	assert.match(section, /redirects/i);
 	assert.match(section, /\| head\|tail\|wc\|cat/);
 	assert.match(section, /explore/);
+	assert.match(section, /asking the user to choose/i);
+	assert.match(section, /numbered options last/i);
 });
 
 test("formatDelegationSection separates worktrees from orchestrator_reserve and includes wait/codemode/edit-retry guidance", () => {
@@ -3081,5 +3198,23 @@ test("formatDelegationSection separates worktrees from orchestrator_reserve and 
 	assert.match(section, /read.*before retrying|read the target/i);
 });
 
+const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
 
-
+test("every delegation discoveryTool is enabled via +name in both settings files' defaultTools", () => {
+	// "read" is a pi base tool exposed without a "+" entry, so it is accepted
+	// (but not required) in defaultTools; only non-base tools must be registered.
+	const baseTools = new Set(["read"]);
+	for (const file of [".pi/settings.json", ".devcontainer/pi/settings.json"]) {
+		const settings = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8")) as {
+			defaultTools?: string[];
+		};
+		const enabled = new Set(settings.defaultTools ?? []);
+		for (const tool of DEFAULT_DELEGATION_CONFIG.discoveryTools) {
+			if (baseTools.has(tool)) continue;
+			assert.ok(
+				enabled.has(`+${tool}`),
+				`${file}: defaultTools is missing "+${tool}" required by the delegation config's discoveryTools`,
+			);
+		}
+	}
+});

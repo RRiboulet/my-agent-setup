@@ -4,7 +4,7 @@ Engineering setup for the **`pi` coding agent**, hosted at `https://github.com/R
 
 One repository provides **32 canonical Agent Skills** ([`skills/`](skills/)), **`pi` extensions** (`.pi/extensions/`), and devcontainer/worktree isolation tooling (`bin/`, [`.devcontainer/`](.devcontainer/devcontainer.json)).
 
-See [`docs/harnesses.md`](docs/harnesses.md) for the authoritative **harness compatibility matrix** covering installation, all 32 skills, all 12 `pi` extensions, and known limitations.
+See [`docs/harnesses.md`](docs/harnesses.md) for the authoritative **harness compatibility matrix** covering installation, all 32 skills, all 11 `pi` extensions, and known limitations.
 
 ---
 
@@ -21,7 +21,7 @@ bash scripts/install.sh --instructions-only ~/.pi/agent/AGENTS.md
 bash bin/mcp-catalogue   # optional: merges mcp/catalogue.json (Figma, Playwright; disabled by default)
 ```
 
-- [`package.json`](package.json) declares all 12 entry points in `.pi/extensions/` and all 32 skills in `skills/`.
+- [`package.json`](package.json) declares all 11 entry points in `.pi/extensions/` and all 32 skills in `skills/`.
 - Use `--instructions-only` (rather than `--instructions`) so `scripts/install.sh` does not also link all 32 skills into `~/.agents/skills/`, which would collide with `pi install`.
 - **Isolated checkouts and linked worktrees:** Never combine a `git:` install with a working checkout of this repo—`pi` treats duplicate tool registration as a hard load error. See [One copy of the extensions, never two](#one-copy-of-the-extensions-never-two) below.
 
@@ -81,7 +81,7 @@ in-your-own-words ──► grilling (if coupled decisions remain)
 | `docs/specs/` | Architecture specs and ticket sets, including [`2026-11-26-orchestration-skills-extensions-alignment.md`](docs/specs/2026-11-26-orchestration-skills-extensions-alignment.md) |
 | [`skills/`](skills/) | 32 canonical Agent Skills (8 user-invoked, 24 model-invoked) |
 | `.pi/extensions/` | 11 `pi` extensions: `subagent`, `orchestrator`, `btw`, `review`, `answer`, `continue`, `todos`, `session-cost`, `mcp-catalogue`, `native-web-search`, `opencode-go-provider` |
-| [`.pi/settings.json`](.pi/settings.json) | Default `pi` tool config (`+tool_search`, `+codemode`, `codemode.mode: "on"`) |
+| [`.pi/settings.json`](.pi/settings.json) | Default `pi` tool config (`+tool_search`, `+codemode`, `+grep`, `+find`, `+ls`, `codemode.mode: "on"`) |
 | [`instructions/AGENTS.md`](instructions/AGENTS.md) | Shared global instruction snippet injected by `scripts/install.sh --instructions` |
 | [`mcp/catalogue.json`](mcp/catalogue.json) | `pi` MCP server catalogue (Figma, Playwright; disabled with `exposure: "codemode"`) |
 | `bin/` | Host & container wrappers: [`devc`](bin/devc), [`mcp-catalogue`](bin/mcp-catalogue), [`pi-agent-dir`](bin/pi-agent-dir), [`pi-wrapped`](bin/pi-wrapped) |

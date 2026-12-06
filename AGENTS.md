@@ -50,7 +50,7 @@ This repository ships one shared skill stack for the **`pi`** coding agent (full
 - `skills/` — **32 canonical Agent Skills** (8 user-invoked, 24 model-invoked), listed in `package.json`'s `pi.skills` and symlinked/copied for other harnesses via `scripts/install.sh` (with `instructions/AGENTS.md` as the routing snippet).
 - `.pi/extensions/` — **11 `pi` extensions**, listed explicitly in `package.json`'s `pi.extensions` manifest (checked by `.pi/extensions/subagent/test/package-manifest.test.ts`). Cross-extension imports have one home per extension (`.pi/extensions/orchestrator/events.ts`).
 
-`pi` settings: `.pi/settings.json` (tracked in git) sets `defaultTools: ["+tool_search", "+codemode"]` and `codemode.mode: "on"`; `.devcontainer/pi/settings.json` holds container defaults. Prefer `codemode` to batch independent/parallel calls and filter large output; use direct tools (`read`, `edit`, `write`, `bash`) for single-step work.
+`pi` settings: `.pi/settings.json` (tracked in git) is the source of truth for `defaultTools` — it enables the parent's read-only discovery tools `grep`/`find`/`ls`, over which the delegation discovery budget is counted — plus `codemode.mode: "on"`; `.devcontainer/pi/settings.json` holds container defaults. Prefer `codemode` to batch independent/parallel calls and filter large output; use direct tools (`read`, `edit`, `write`, `bash`) for single-step work.
 
 On a host running `pi` from this checkout, install by local path (`pi install /path/to/my-agent-setup`), never `git:`, to avoid duplicate tool registration errors (`README.md`, "Isolated checkouts and linked worktrees"). Linked worktrees live under gitignored `.worktrees/` (`skills/worktree/`). Consult pi's API docs at `/usr/lib/node_modules/@earendil-works/pi-coding-agent/docs/`; do not modify pi itself.
 
@@ -90,6 +90,10 @@ cd .worktrees/<slug> && PI_CODING_AGENT_DIR="$(bin/pi-agent-dir --print)" pi -p 
 ```
 
 The six management tools (`subagent_wait`, `subagent_status`, `subagent_cancel`, `subagent_interrupt`, `subagent_resume`, `subagent_clean`) are hidden behind `tool_search` / `codemode` while `subagent` stays declared: call `tool_search` then invoke, or call `tools.subagent_*` in codemode. Pass `role` (`explore`, `research`, `coder`, `reviewer`, `security-reviewer`) and optional `tools` (`--tools` CLI allowlist) on `subagent`; Pragmatic Orchestrator routing and RPC capability escalation details: `docs/harness/subagents.md`.
+
+## Asking the user to choose
+
+When a turn ends by asking the user to pick between options, the question shares the screen with your own prose — a verbose closing message pushes the choices out of view. Keep any message that ends in a choice short: a one-sentence lead-in, then the options as a numbered list (recommended option first and marked), at most 5 options, one per line, and nothing after the list. Context, findings, and reasoning go in earlier messages — never between the lead-in and the options. If a choice needs more than a line, summarize it and offer to expand on request.
 
 ## Reviews
 
