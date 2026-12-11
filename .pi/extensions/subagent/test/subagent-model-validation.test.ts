@@ -88,7 +88,7 @@ test("subagent allows no-auth local providers and minimal mocked registries with
 		};
 		const minimal = await h.call("subagent", {
 			task: "minimal registry",
-			provider: "dbx",
+			provider: "opencode-go",
 			model: "model_service.models.1adp-gemini-4-neon",
 		});
 		assert.match(minimal.text, /started/);
@@ -110,11 +110,11 @@ test("subagent tasks plan rejects invalid model or auth on any step before creat
 			() =>
 				h.call("subagent", {
 					tasks: [
-						{ id: "ok-step", task: "valid", provider: "dbx", model: "valid-model" },
-						{ id: "bad-step", task: "invalid", provider: "dbx", model: "missing-model" },
+						{ id: "ok-step", task: "valid", provider: "opencode-go", model: "valid-model" },
+						{ id: "bad-step", task: "invalid", provider: "opencode-go", model: "missing-model" },
 					],
 				}),
-			/dbx\/missing-model/,
+			/opencode-go\/missing-model/,
 		);
 
 		assert.equal(h.spawnedRpc.length, 0);

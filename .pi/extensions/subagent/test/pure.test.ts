@@ -118,9 +118,9 @@ test("resolveModel inherits the parent provider and model", () => {
 
 test("resolveModel prefers explicit overrides over inherited values", () => {
 	const ctx = { model: { provider: "dbx-claude", id: "model_service.models.1adp-sonnet-5-5" } } as never;
-	assert.deepEqual(resolveModel(ctx, "dbx", "model_service.models.1adp-deepseek-4-1-flash"), {
+	assert.deepEqual(resolveModel(ctx, "dbx", "deepseek-v4.1-flash"), {
 		provider: "dbx",
-		model: "model_service.models.1adp-deepseek-4-1-flash",
+		model: "deepseek-v4.1-flash",
 	});
 });
 
@@ -132,18 +132,18 @@ test("resolveModel splits a dbx/ prefixed model only when it is an explicit over
 		model: "model_service.models.1adp-sonnet-5-5",
 	});
 	// Explicit dbx/<id> with no provider selects dbx and strips it.
-	assert.deepEqual(resolveModel(ctx, undefined, "dbx/model_service.models.1adp-deepseek-4-1-flash"), {
-		provider: "dbx",
-		model: "model_service.models.1adp-deepseek-4-1-flash",
+	assert.deepEqual(resolveModel(ctx, undefined, "opencode-go/deepseek-v4.1-flash"), {
+		provider: "opencode-go",
+		model: "deepseek-v4.1-flash",
 	});
 });
 
 test("resolveModel honours environment overrides", async () => {
 	const ctx = { model: { provider: "dbx-claude", id: "model_service.models.1adp-sonnet-5-5" } } as never;
-	await withEnv({ PI_SUBAGENT_PROVIDER: "dbx", PI_SUBAGENT_MODEL: "model_service.models.1adp-gemini-4-hydrogen" }, () => {
+	await withEnv({ PI_SUBAGENT_PROVIDER: "dbx", PI_SUBAGENT_MODEL: "glm-5.3-flash" }, () => {
 		assert.deepEqual(resolveModel(ctx, undefined, undefined), {
 			provider: "dbx",
-			model: "model_service.models.1adp-gemini-4-hydrogen",
+			model: "glm-5.3-flash",
 		});
 	});
 	await withEnv({ PI_SUBAGENT_PROVIDER: "  ", PI_SUBAGENT_MODEL: "  " }, () => {
@@ -156,7 +156,7 @@ test("resolveModel honours environment overrides", async () => {
 
 test("resolveModel defaults the provider to dbx when the parent has no model", () => {
 	assert.deepEqual(resolveModel({} as never, undefined, "model_service.models.1adp-gemini-4-neon"), {
-		provider: "dbx",
+		provider: "opencode-go",
 		model: "model_service.models.1adp-gemini-4-neon",
 	});
 });

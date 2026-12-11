@@ -85,6 +85,33 @@ Maintenance:
   entry of the delegation config's `discoveryTools` to a `+name` entry in both
   files, so the promise can't silently rot again.
 
+Features:
+
+- **Coder dispatches get a turn ceiling floor and a finalize-on-ceiling hatch.**
+  The orchestrator now patches every `coder` subagent dispatch up to a
+  `coderMaxTurnsFloor` (default `60`, only raised — an explicit higher
+  `maxTurns` is kept) and appends a `finalizeHatch` suffix to the task brief
+  (default: a stop-exploring-and-emit-your-final-report instruction; empty
+  string disables, idempotent on re-entry) so a ceiling-bound worker wraps up
+  with honest statuses instead of being killed mid-run. Both are new
+  delegation-config knobs with merge branches, pinned by
+  `orchestrator-delegation.test.ts`.
+- **Reviewer runs are concurrency-capped and rate-limit failures auto-resume
+  once.** `PI_SUBAGENT_REVIEWER_MAX_CONCURRENT` (default `2`) caps active
+  `reviewer`/`security-reviewer` runs — over-cap reviewers stay `queued` and
+  are admitted when a slot frees, without blocking non-reviewer dispatches.
+  A reviewer attempt that settles `failed` with a provider rate-limit error
+  (`429`/`rate limit`/`too many requests`) is auto-resumed exactly once with a
+  fixed continue-and-finalize prompt; auto-resumes run sequentially through the
+  same resume contract as `subagent_resume`, and a refused resume is dropped
+  silently, never looped (an `autoResumeAttempted` flag, inherited by resume
+  attempts, prevents repeats). Pinned by `lifecycle-failures.test.ts`.
+- **Default subagent/delegation provider is now `opencode-go`.**
+  `DEFAULT_PROVIDER` in the subagent extension and the built-in `explore`,
+  `research`, and `coder` role specs route to `opencode-go` (`deepseek-v4.1-flash` for
+  `explore`/`research`, `glm-5.3-flash` for `coder`) instead of `dbx`'s
+  `model_service.models.1adp-*` ids; explicit `dbx` overrides keep working.
+
 ## v3.1.0 — 2026-12-03
 
 Removed:

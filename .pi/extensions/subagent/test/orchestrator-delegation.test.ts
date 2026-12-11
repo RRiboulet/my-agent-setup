@@ -22,6 +22,7 @@ import {
 	evaluateDiscovery,
 	evaluateParentWrite,
 	evaluateSubagentCall,
+	applySubagentPatches,
 	explainReadOnlyBashBlock,
 	explainWorkerReadOnlyBashBlock,
 	extractEditInfo,
@@ -158,9 +159,13 @@ test("readDelegationConfig uses enforce default and merges global, trusted proje
 		// Defaults only
 		const baseline = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
 		assert.equal(baseline.config.mode, "enforce");
+		assert.equal(baseline.config.roles.coder?.provider, "opencode-go", "coder routes to opencode-go by default");
+		assert.equal(baseline.config.roles.coder?.model, "glm-5.3-flash");
+		assert.equal(baseline.config.roles.explore?.provider, "opencode-go", "explore routes to opencode-go by default");
+		assert.equal(baseline.config.roles.explore?.model, "deepseek-v4.1-flash");
 		assert.equal(baseline.warnings.length, 0);
-		assert.equal(baseline.config.roles.explore?.provider, "dbx");
-		assert.equal(baseline.config.roles.explore?.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(baseline.config.roles.explore?.provider, "opencode-go");
+		assert.equal(baseline.config.roles.explore?.model, "deepseek-v4.1-flash");
 		assert.equal(baseline.config.roles.explore?.configuredByUser, false);
 		assert.equal(baseline.config.roles.reviewer?.inheritModel, true);
 
@@ -1399,7 +1404,7 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		const host = await startOrchestrator(cwd, {
 			modelRegistry: {
 				getProviderAuthStatus: (provider: string) =>
-					provider === "dbx" ? { configured: true } : { configured: false },
+					provider === "opencode-go" ? { configured: true } : { configured: false },
 			},
 		});
 		await runPrompt(host, "Implement the feature");
@@ -1407,8 +1412,8 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		// Single-run explore role injects provider/model/thinking/tools
 		const exploreInput: Record<string, unknown> = { role: "explore", task: "find routes" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: exploreInput }), undefined);
-		assert.equal(exploreInput.provider, "dbx");
-		assert.equal(exploreInput.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(exploreInput.provider, "opencode-go");
+		assert.equal(exploreInput.model, "deepseek-v4.1-flash");
 		assert.equal(exploreInput.thinking, "medium");
 		assert.deepEqual(exploreInput.tools, ["read", "grep", "find", "ls", "bash"]);
 
@@ -1429,12 +1434,12 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: planInput }), undefined);
 		const tasks = planInput.tasks as Record<string, unknown>[];
-		assert.equal(tasks[0]?.provider, "dbx");
-		assert.equal(tasks[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(tasks[0]?.provider, "opencode-go");
+		assert.equal(tasks[0]?.model, "deepseek-v4.1-flash");
 		assert.equal(tasks[0]?.thinking, "low");
 		assert.deepEqual(tasks[0]?.tools, ["read", "grep", "find", "ls", "bash"]);
-		assert.equal(tasks[1]?.provider, "dbx");
-		assert.equal(tasks[1]?.model, "model_service.models.1adp-gemini-4-hydrogen");
+		assert.equal(tasks[1]?.provider, "opencode-go");
+		assert.equal(tasks[1]?.model, "glm-5.3-flash");
 		assert.equal(tasks[1]?.thinking, "high");
 
 		// Unknown role rejected cleanly
@@ -1477,16 +1482,16 @@ test("subagent tool_call resolves roles in-place, guards explicit overrides, han
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: directOverride }), undefined);
 		const directRouted: Record<string, unknown> = { role: "explore", task: "search" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: directRouted }), undefined);
-		assert.equal(directRouted.provider, "dbx");
-		assert.equal(directRouted.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(directRouted.provider, "opencode-go");
+		assert.equal(directRouted.model, "deepseek-v4.1-flash");
 
 		// Role routing still resolves even when mode: "off"
 		await host.runCommand("delegation", "off");
 		await runPrompt(host, "Normal prompt");
 		const offRouted: Record<string, unknown> = { role: "coder", task: "write code" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: offRouted }), undefined);
-		assert.equal(offRouted.provider, "dbx");
-		assert.equal(offRouted.model, "model_service.models.1adp-gemini-4-hydrogen");
+		assert.equal(offRouted.provider, "opencode-go");
+		assert.equal(offRouted.model, "glm-5.3-flash");
 	});
 });
 
@@ -2427,8 +2432,8 @@ test("Fix 3 (review): evaluateSubagentCall allows role + explicit provider/model
 
 	const coderInput: Record<string, unknown> = {
 		role: "coder",
-		provider: "dbx",
-		model: "model_service.models.1adp-gemini-4-hydrogen",
+		provider: "opencode-go",
+		model: "glm-5.3-flash",
 		task: "implement ticket",
 	};
 
@@ -2450,7 +2455,7 @@ test("Fix 3 (review): evaluateSubagentCall allows role + explicit provider/model
 	// Role with tools default still patches missing tools while preserving explicit provider/model
 	const exploreInput: Record<string, unknown> = {
 		role: "explore",
-		provider: "dbx",
+		provider: "opencode-go",
 		model: "model_service.models.1adp-gemini-4-neon",
 		task: "triage",
 	};
@@ -2603,8 +2608,8 @@ test("Ticket 02 (RB-2): warn and off modes preserve valid sibling patches in tas
 		assert.equal(unknownFirst.allowed, true);
 		assert.equal(unknownFirst.patches.length, 1);
 		assert.equal(unknownFirst.patches[0]?.role, "explore");
-		assert.equal(unknownFirst.patches[0]?.provider, "dbx");
-		assert.equal(unknownFirst.patches[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(unknownFirst.patches[0]?.provider, "opencode-go");
+		assert.equal(unknownFirst.patches[0]?.model, "deepseek-v4.1-flash");
 		assert.match(unknownFirst.reason ?? "", /wizard/);
 
 		// Valid role BEFORE unknown role
@@ -2635,8 +2640,8 @@ test("Ticket 02 (RB-2): warn and off modes preserve valid sibling patches in tas
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: warnInput }), undefined);
 		const warnTasks = warnInput.tasks as Record<string, unknown>[];
-		assert.equal(warnTasks[1]?.provider, "dbx");
-		assert.equal(warnTasks[1]?.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(warnTasks[1]?.provider, "opencode-go");
+		assert.equal(warnTasks[1]?.model, "deepseek-v4.1-flash");
 		assert.equal(warnTasks[1]?.thinking, "medium");
 		assert.deepEqual(warnTasks[1]?.tools, ["read", "grep", "find", "ls", "bash"]);
 		assert.ok(host.notifications.some((n) => n.type === "warning" && /wizard/.test(n.message)));
@@ -2651,8 +2656,8 @@ test("Ticket 02 (RB-2): warn and off modes preserve valid sibling patches in tas
 		};
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: offInput }), undefined);
 		const offTasks = offInput.tasks as Record<string, unknown>[];
-		assert.equal(offTasks[0]?.provider, "dbx");
-		assert.equal(offTasks[0]?.model, "model_service.models.1adp-deepseek-4-1-flash");
+		assert.equal(offTasks[0]?.provider, "opencode-go");
+		assert.equal(offTasks[0]?.model, "deepseek-v4.1-flash");
 	});
 });
 
@@ -2736,12 +2741,12 @@ test("Ticket 02 (RB-3): handoff: 'fork' is gated in enforce mode unless !direct 
 
 		const allowedLineage: Record<string, unknown> = { role: "explore", task: "search", handoff: "lineage" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: allowedLineage }), undefined);
-		assert.equal(allowedLineage.provider, "dbx");
+		assert.equal(allowedLineage.provider, "opencode-go");
 
 		await runPrompt(host, "!direct fork worker");
 		const allowedDirect: Record<string, unknown> = { role: "explore", task: "search", handoff: "fork" };
 		assert.equal(await host.fire("tool_call", { toolName: "subagent", input: allowedDirect }), undefined);
-		assert.equal(allowedDirect.provider, "dbx");
+		assert.equal(allowedDirect.provider, "opencode-go");
 	});
 });
 
@@ -3199,6 +3204,141 @@ test("formatDelegationSection separates worktrees from orchestrator_reserve and 
 });
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
+
+// --- Coder dispatch floors & finalize hatch ---------------------------------
+
+const DEFAULT_FINALIZE_HATCH =
+	" If you approach your turn ceiling, stop exploring and emit your final report with honest statuses now.";
+
+function freshEnforceState(): ReturnType<typeof createDelegationState> {
+	const state = createDelegationState();
+	resetTurnState(state, classifyTurn("Implement the feature", DEFAULT_DELEGATION_CONFIG));
+	return state;
+}
+
+test("evaluateSubagentCall: coder entry with no maxTurns gets the 60 floor and the finalize hatch", () => {
+	const res = evaluateSubagentCall(freshEnforceState(), DEFAULT_DELEGATION_CONFIG, {
+		role: "coder",
+		task: "build it",
+	});
+	assert.equal(res.allowed, true);
+	assert.equal(res.patches.length, 1);
+	assert.equal(res.patches[0]?.maxTurns, 60);
+	assert.equal(res.patches[0]?.taskSuffix, DEFAULT_FINALIZE_HATCH);
+
+	// Applying the patch raises maxTurns and appends the hatch exactly once,
+	// even when the same patch set is applied twice (idempotent).
+	applySubagentPatches(res.patches);
+	applySubagentPatches(res.patches);
+	const entry = res.patches[0]?.target as Record<string, unknown>;
+	assert.equal(entry.maxTurns, 60);
+	assert.equal(typeof entry.task, "string");
+	assert.equal(String(entry.task).split(DEFAULT_FINALIZE_HATCH).length - 1, 1);
+});
+
+test("evaluateSubagentCall: coder maxTurns above the floor is kept (patch only raises)", () => {
+	const res = evaluateSubagentCall(freshEnforceState(), DEFAULT_DELEGATION_CONFIG, {
+		role: "coder",
+		task: "build it",
+		maxTurns: 80,
+	});
+	assert.equal(res.allowed, true);
+	assert.equal(res.patches[0]?.maxTurns, undefined, "no patch when the entry already exceeds the floor");
+	applySubagentPatches(res.patches);
+	assert.equal((res.patches[0]?.target as Record<string, unknown>).maxTurns, 80);
+});
+
+test("evaluateSubagentCall: coder maxTurns below the floor is raised to the floor", () => {
+	const res = evaluateSubagentCall(freshEnforceState(), DEFAULT_DELEGATION_CONFIG, {
+		role: "coder",
+		task: "build it",
+		maxTurns: 30,
+	});
+	assert.equal(res.allowed, true);
+	assert.equal(res.patches[0]?.maxTurns, 60);
+	applySubagentPatches(res.patches);
+	assert.equal((res.patches[0]?.target as Record<string, unknown>).maxTurns, 60);
+});
+
+test("evaluateSubagentCall: non-coder roles get no maxTurns patch and no finalize hatch", () => {
+	for (const role of ["explore", "research", "reviewer", "security-reviewer"]) {
+		const res = evaluateSubagentCall(freshEnforceState(), DEFAULT_DELEGATION_CONFIG, {
+			role,
+			task: "look around",
+		});
+		assert.equal(res.allowed, true, `role ${role} should be allowed`);
+		const patch = res.patches[0];
+		assert.ok(patch, `role ${role} should produce a patch`);
+		assert.equal(patch.maxTurns, undefined, `role ${role} must not get a maxTurns patch`);
+		assert.equal(patch.taskSuffix, undefined, `role ${role} must not get a taskSuffix`);
+	}
+});
+
+test("evaluateSubagentCall: finalize hatch is not appended when the task already carries it", () => {
+	const res = evaluateSubagentCall(freshEnforceState(), DEFAULT_DELEGATION_CONFIG, {
+		role: "coder",
+		task: `build it.${DEFAULT_FINALIZE_HATCH}`,
+	});
+	assert.equal(res.allowed, true);
+	assert.equal(res.patches[0]?.taskSuffix, DEFAULT_FINALIZE_HATCH);
+	applySubagentPatches(res.patches);
+	const entry = res.patches[0]?.target as Record<string, unknown>;
+	assert.equal(String(entry.task).split(DEFAULT_FINALIZE_HATCH).length - 1, 1, "hatch appended at most once");
+});
+
+test("evaluateSubagentCall: fan-out patches every coder task entry", () => {
+	const res = evaluateSubagentCall(freshEnforceState(), DEFAULT_DELEGATION_CONFIG, {
+		tasks: [
+			{ id: "s1", task: "a", role: "coder" },
+			{ id: "s2", task: "b", role: "coder" },
+		],
+	});
+	assert.equal(res.allowed, true);
+	assert.equal(res.patches.length, 2);
+	for (const patch of res.patches) {
+		assert.equal(patch.maxTurns, 60);
+		assert.equal(patch.taskSuffix, DEFAULT_FINALIZE_HATCH);
+	}
+	applySubagentPatches(res.patches);
+	for (const patch of res.patches) {
+		const entry = patch.target as Record<string, unknown>;
+		assert.equal(entry.maxTurns, 60);
+		assert.equal(String(entry.task).split(DEFAULT_FINALIZE_HATCH).length - 1, 1);
+	}
+});
+
+test("readDelegationConfig: coderMaxTurnsFloor and finalizeHatch have defaults and merge without unknown-key warnings", async () => {
+	await withTempDir(async (root) => {
+		const agentDir = path.join(root, "agent");
+		const projectDir = path.join(root, "project");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(path.join(projectDir, ".pi"), { recursive: true });
+
+		const baseline = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(baseline.warnings.length, 0);
+		assert.equal(baseline.config.coderMaxTurnsFloor, 60);
+		assert.equal(baseline.config.finalizeHatch, DEFAULT_FINALIZE_HATCH);
+
+		await writeFile(
+			path.join(agentDir, DELEGATION_CONFIG_BASENAME),
+			JSON.stringify({ coderMaxTurnsFloor: 90, finalizeHatch: " Wrap up now." }),
+		);
+		const withGlobal = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.equal(withGlobal.warnings.length, 0, "the new keys must be recognized, not warned as unknown");
+		assert.equal(withGlobal.config.coderMaxTurnsFloor, 90);
+		assert.equal(withGlobal.config.finalizeHatch, " Wrap up now.");
+
+		// Empty finalizeHatch disables the hatch; an invalid floor warns and keeps the default.
+		await writeFile(
+			path.join(agentDir, DELEGATION_CONFIG_BASENAME),
+			JSON.stringify({ coderMaxTurnsFloor: 0, finalizeHatch: "" }),
+		);
+		const invalid = readDelegationConfig(projectDir, { trusted: true, agentDir, env: {} });
+		assert.match(invalid.warnings.join(" "), /coderMaxTurnsFloor/);
+		assert.equal(invalid.config.coderMaxTurnsFloor, 60, "invalid floor keeps the default");
+		assert.equal(invalid.config.finalizeHatch, "", "empty finalizeHatch disables the hatch");
+	});
+});
 
 test("every delegation discoveryTool is enabled via +name in both settings files' defaultTools", () => {
 	// "read" is a pi base tool exposed without a "+" entry, so it is accepted

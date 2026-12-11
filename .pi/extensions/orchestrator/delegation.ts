@@ -78,6 +78,13 @@ export interface DelegationConfig {
 	discoveryReclassifyRefill: boolean;
 	steerUnlockThreshold: number;
 	settleAttemptCap: number;
+	/** Minimum maxTurns enforced on `coder` subagent dispatches (positive int,
+	 *  default 60). The patch only raises: an explicit entry maxTurns above the
+	 *  floor is kept. */
+	coderMaxTurnsFloor: number;
+	/** Suffix appended to `coder` task briefs at dispatch (default: a
+	 *  finalize-on-ceiling instruction). Empty string disables the hatch. */
+	finalizeHatch: string;
 	reviewThresholdFiles: number;
 	reviewThresholdLines: number;
 	exemptExtensions: string[];
@@ -146,8 +153,8 @@ export interface DelegationState {
 
 export const DEFAULT_ROLES: Readonly<Record<string, RoleSpec>> = {
 	explore: {
-		provider: "dbx",
-		model: "model_service.models.1adp-deepseek-4-1-flash",
+		provider: "opencode-go",
+		model: "deepseek-v4.1-flash",
 		inheritModel: false,
 		thinking: "medium",
 		tools: ["read", "grep", "find", "ls", "bash"],
@@ -155,8 +162,8 @@ export const DEFAULT_ROLES: Readonly<Record<string, RoleSpec>> = {
 		configuredByUser: false,
 	},
 	research: {
-		provider: "dbx",
-		model: "model_service.models.1adp-deepseek-4-1-flash",
+		provider: "opencode-go",
+		model: "deepseek-v4.1-flash",
 		inheritModel: false,
 		thinking: "low",
 		tools: ["read", "grep", "find", "ls", "bash"],
@@ -164,8 +171,8 @@ export const DEFAULT_ROLES: Readonly<Record<string, RoleSpec>> = {
 		configuredByUser: false,
 	},
 	coder: {
-		provider: "dbx",
-		model: "model_service.models.1adp-gemini-4-hydrogen",
+		provider: "opencode-go",
+		model: "glm-5.3-flash",
 		inheritModel: false,
 		thinking: "high",
 		description: "Mid-tier implementation, multi-file edits, and running tests/linters",
@@ -205,6 +212,8 @@ export const DEFAULT_DELEGATION_CONFIG: DelegationConfig = {
 	discoveryReclassifyRefill: true,
 	steerUnlockThreshold: 2,
 	settleAttemptCap: 2,
+	coderMaxTurnsFloor: 60,
+	finalizeHatch: " If you approach your turn ceiling, stop exploring and emit your final report with honest statuses now.",
 	reviewThresholdFiles: 2,
 	reviewThresholdLines: 50,
 	exemptExtensions: [".md", ".txt", ".rst", ".adoc"],
@@ -486,6 +495,21 @@ function mergeDelegationLayer(
 
 	const settleCap = mergeNonNegativeInt(rawLayer.settleAttemptCap, `${sourceLabel}: settleAttemptCap`, warnings);
 	if (settleCap !== undefined) target.settleAttemptCap = settleCap;
+
+	const coderFloor = mergePositiveInt(
+		rawLayer.coderMaxTurnsFloor,
+		`${sourceLabel}: coderMaxTurnsFloor`,
+		warnings,
+	);
+	if (coderFloor !== undefined) target.coderMaxTurnsFloor = coderFloor;
+
+	if (rawLayer.finalizeHatch !== undefined) {
+		if (typeof rawLayer.finalizeHatch === "string") {
+			target.finalizeHatch = rawLayer.finalizeHatch;
+		} else {
+			warnings.push(`${sourceLabel}: finalizeHatch must be a string (empty string disables the hatch)`);
+		}
+	}
 
 	const revFiles = mergePositiveInt(rawLayer.reviewThresholdFiles, `${sourceLabel}: reviewThresholdFiles`, warnings);
 	if (revFiles !== undefined) target.reviewThresholdFiles = revFiles;
@@ -2027,6 +2051,10 @@ export interface SubagentPatch {
 	thinking?: string;
 	tools?: string[];
 	fallbackWarning?: string;
+	/** Only raises the entry's maxTurns (never lowers); see applySubagentPatches. */
+	maxTurns?: number;
+	/** Appended to the entry's string task, idempotently. */
+	taskSuffix?: string;
 }
 
 export interface SubagentCallEvaluation {
@@ -2190,6 +2218,16 @@ export function evaluateSubagentCall(
 			patch.tools = [...spec.tools];
 		}
 
+		if (roleName === "coder") {
+			const entryMaxTurns =
+				typeof entry.maxTurns === "number" && Number.isFinite(entry.maxTurns) ? entry.maxTurns : undefined;
+			const floor = config.coderMaxTurnsFloor;
+			if (entryMaxTurns === undefined || entryMaxTurns < floor) {
+				patch.maxTurns = Math.max(entryMaxTurns ?? 0, floor);
+			}
+			if (config.finalizeHatch) patch.taskSuffix = config.finalizeHatch;
+		}
+
 		patches.push(patch);
 	}
 
@@ -2209,6 +2247,16 @@ export function applySubagentPatches(patches: readonly SubagentPatch[]): void {
 		if (patch.model !== undefined) patch.target.model = patch.model;
 		if (patch.thinking !== undefined) patch.target.thinking = patch.thinking;
 		if (patch.tools !== undefined) patch.target.tools = [...patch.tools];
+		if (patch.maxTurns !== undefined) {
+			const current = typeof patch.target.maxTurns === "number" ? patch.target.maxTurns : undefined;
+			if (current === undefined || patch.maxTurns > current) patch.target.maxTurns = patch.maxTurns;
+		}
+		if (patch.taskSuffix !== undefined) {
+			const task = patch.target.task;
+			if (typeof task === "string" && !task.includes(patch.taskSuffix)) {
+				patch.target.task = task + patch.taskSuffix;
+			}
+		}
 	}
 }
 
