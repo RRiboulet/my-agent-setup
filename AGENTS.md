@@ -91,6 +91,14 @@ cd .worktrees/<slug> && PI_CODING_AGENT_DIR="$(bin/pi-agent-dir --print)" pi -p 
 
 The six management tools (`subagent_wait`, `subagent_status`, `subagent_cancel`, `subagent_interrupt`, `subagent_resume`, `subagent_clean`) are hidden behind `tool_search` / `codemode` while `subagent` stays declared: call `tool_search` then invoke, or call `tools.subagent_*` in codemode. Pass `role` (`explore`, `research`, `coder`, `reviewer`, `security-reviewer`) and optional `tools` (`--tools` CLI allowlist) on `subagent`; Pragmatic Orchestrator routing and RPC capability escalation details: `docs/harness/subagents.md`.
 
+### Dispatch guidance (2026-12-05 retro)
+
+- Heavy coder subagents (multi-suite builds, sweeps): dispatch with `maxTurns` 60+ AND end the brief with a finalize-on-ceiling escape hatch: "If you approach your turn ceiling, stop exploring and emit your final report with honest statuses now."
+- Frontier-model reviewers (`reviewer` / `security-reviewer`): run at most 2 concurrently; on a 429 rate-limit death, resume the failed transcripts sequentially via codemode `tools.subagent_resume` — it works untouched; the top-level function tool does not (rejected in enforce mode).
+- Before calling `orchestrator_record_review`, reserve one direct read/discovery call for the post-edit diff inspection; if the discovery budget is exhausted, ask the user for a fresh turn or `!direct` rather than burning retries.
+
+Run evidence and remaining upstream fixes: `docs/harness/subagent-friction-handoff.md`.
+
 ## Asking the user to choose
 
 When a turn ends by asking the user to pick between options, the question shares the screen with your own prose — a verbose closing message pushes the choices out of view. Keep any message that ends in a choice short: a one-sentence lead-in, then the options as a numbered list (recommended option first and marked), at most 5 options, one per line, and nothing after the list. Context, findings, and reasoning go in earlier messages — never between the lead-in and the options. If a choice needs more than a line, summarize it and offer to expand on request.

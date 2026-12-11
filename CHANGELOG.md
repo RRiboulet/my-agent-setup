@@ -35,6 +35,24 @@ Fixed:
 
 Maintenance:
 
+- **The kit's own container now runs on its canonical library, and the
+  phantom my-agent-setup version record is gone.** The kit's postCreate
+  consumed inline copies of the shared setup blocks it also hosts canonically
+  under `.devcontainer/kit/`, so the library could drift from the very
+  container that ships it. The postCreate now runs the canonical blocks in
+  place — `prepare-pi-config-volume.sh` first (ownership repair, exact-match
+  dangling-link pruning, atomic seeds), then the zsh/Powerlevel10k, theme,
+  trust, OSC52-clipboard, gh and model-catalog blocks — while its repo-specific
+  parts (MCP catalogue seeding, package-free settings filter, version-policy
+  gate, store seeding, git identity) stay. The assert loop's
+  `my-agent-setup` subject is removed here and from the resolver (the
+  checkout IS the package; nothing consumed the record), so a fresh clone no
+  longer fails postCreate on a file whose absence changed nothing (spec R7).
+  `devc`'s config stamp now hashes the library's block scripts, so an edit to
+  the canonical library rebuilds the kit's own container (it did not, because
+  the library sits one level below the stamp's `.devcontainer/` walk).
+  The drift checker gains a self-consumer mode and is enforced with
+  `--strict` in CI, together with the kit's three offline suites.
 - **Turn-ending choice questions now have a screen-space convention.** When a
   turn ends by asking the user to pick between options, a verbose closing
   message pushed the choices out of view. AGENTS.md gains an "Asking the user
